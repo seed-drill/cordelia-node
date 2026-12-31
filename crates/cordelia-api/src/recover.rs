@@ -1925,7 +1925,10 @@ pub async fn progress(
             .reading()
             .iter()
             .map(|at| {
-                json!({ "relay": at.relay, "done": at.done, "of": at.of, "bytes": at.bytes })
+                json!({
+                    "relay": at.relay, "done": at.done, "of": at.of, "bytes": at.bytes,
+                    "away": at.away,
+                })
             })
             .collect::<Vec<_>>(),
     })))

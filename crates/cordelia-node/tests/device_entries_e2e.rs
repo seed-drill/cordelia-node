@@ -6717,6 +6717,7 @@ async fn a_turn_of_short_entries_is_one_page() {
         done: 0,
         of: 1,
         bytes: 0,
+        away: false,
     }]);
     let mut place = LeftPlace::START;
     let mut turns = Vec::new();

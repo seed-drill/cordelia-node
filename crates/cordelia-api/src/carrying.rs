@@ -187,6 +187,7 @@ pub async fn read_in_turns(
         done: 0,
         of: channels.iter().filter(|of| of.is_read_at(relay)).count(),
         bytes: 0,
+        away: false,
     };
     own.set_reading(relays.iter().map(begins).collect());
     let reads = relays.iter().map(|(relay, lately)| -> ReadsAt<'_> {
@@ -258,6 +259,8 @@ struct InTurns {
     ended: Option<LeftRead>,
     /// Whether the time was over when it ended.
     out_of_time: bool,
+    /// Whether the relay was not reached when it was last asked for it.
+    away: bool,
 }
 
 impl InTurns {
@@ -270,6 +273,7 @@ impl InTurns {
             not_answered: None,
             ended: None,
             out_of_time: false,
+            away: false,
         }
     }
 
@@ -288,6 +292,7 @@ impl InTurns {
             None => (LeftRead::NotRead(NO_ANSWER_CAME.into()), None),
         };
         self.key = key.or(self.key);
+        self.away = read == LeftRead::NotReached;
         match read {
             LeftRead::Read {
                 entries,
@@ -400,6 +405,7 @@ async fn read_in_turns_at(
         let again = again && channel.can_be_proved_again_at(relay) && Instant::now() < until;
         let answered = of_it.take(turn, again);
         of_it.out_of_time = Instant::now() >= until;
+        state.own_channels.is_away_now(relay, of_it.away);
         match of_it.ended {
             Some(_) => state.own_channels.read_one_more_at(relay),
             None => {
@@ -416,6 +422,7 @@ async fn read_in_turns_at(
         read: of_it.ended.unwrap_or(LeftRead::NotReached),
         key: of_it.key,
         out_of_time: of_it.out_of_time,
+        away: of_it.away,
     };
     at.into_iter()
         .enumerate()
@@ -625,7 +632,9 @@ pub(crate) async fn fetched_new(state: &AppState, deadline: Instant) -> NewRead 
 /// channel's cap** (decision 2026-10-17 §3.3): each entry's content and
 /// ENTRY_OVERHEAD_BYTES, so that a recovery that reads on says how far
 /// it has read. **An entry that a relay handed twice in one read counts
-/// once** (decision 2026-10-17 (recovery), rule 14.6).
+/// once** (decision 2026-10-17 (recovery), rule 14.6). Of a read in part it
+/// is said whether the time was over (`out_of_time`), and whether the relay
+/// was away then (`away`).
 pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
     let mut entries: Vec<CheckedEntry> = Vec::new();
     let mut said = Vec::new();
@@ -665,8 +674,12 @@ pub fn handed(read: &[LeftAt]) -> (Vec<CheckedEntry>, Vec<serde_json::Value>) {
             "entries": of_the_channel,
             "bytes": bytes,
         });
-        if at.out_of_time && matches!(at.read, LeftRead::Read { whole: false, .. }) {
-            of_it["out_of_time"] = true.into();
+        if matches!(at.read, LeftRead::Read { whole: false, .. }) {
+            for (field, is_so) in [("out_of_time", at.out_of_time), ("away", at.away)] {
+                if is_so {
+                    of_it[field] = true.into();
+                }
+            }
         }
         // The key of the connection that it was read on, as a key is
         // written (decision 2026-10-19 §4, rule 10).
@@ -2586,6 +2599,7 @@ mod tests {
             read,
             key: None,
             out_of_time: false,
+            away: false,
         };
         let read_as = |entries: &[Vec<u8>], whole: bool| LeftRead::Read {
             entries: entries.to_vec(),
@@ -2642,6 +2656,7 @@ mod tests {
             read: read_as(&wire, true),
             key: Some([7; 32]),
             out_of_time: false,
+            away: false,
         }];
         let (_, said) = handed(&on_one);
         let written = cordelia_crypto::bech32::encode_public_key(&[7; 32]).unwrap();
@@ -4121,7 +4136,7 @@ mod tests {
                 // A turn each, and the time was over in the third's: what
                 // it handed is kept, in part.
                 Slow::Stalls(..) => assert_eq!(of_slow, ["part", "part", "part"]),
-                Slow::Hands(..) | Slow::Away(..) => unreachable!(),
+                Slow::Hands(..) | Slow::Away(..) | Slow::Goes(..) => unreachable!(),
                 Slow::NeverAnswers => assert_eq!(
                     of_slow,
                     [NO_ANSWER_CAME, NO_TURN_CAME, NO_TURN_CAME]
@@ -4180,6 +4195,43 @@ mod tests {
         own.relays_connected(&[], Instant::now());
         let read = read_at(Instant::now() + Duration::from_secs(30)).await;
         assert_eq!(handed(&read[0]).1[0]["read"], "whole", "{read:?}");
+    }
+
+    /// **A relay that is gone is told from one that is slow** (decision
+    /// 2026-10-17 (recovery), rules 14.6 and 14.8). Each hands an entry, and
+    /// is read in part when the time is over. The one that was away then is
+    /// said so of, while the node reads and at the end.
+    #[actix_web::test]
+    async fn test_a_relay_that_went_away_is_told_from_a_slow_one() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        let (node, channels, held) = one_filled_of_three();
+        let entry = held[0][0].to_wire();
+        for (slow, away) in [
+            (
+                Slow::Goes(Arc::new(AtomicUsize::new(1)), entry.clone()),
+                true,
+            ),
+            (Slow::Stalls(Duration::from_millis(700), entry), false),
+        ] {
+            *node.slow.lock().unwrap() = Some(slow);
+            let state = Arc::clone(&node.state);
+            let asked = channels[..1].to_vec();
+            let until = Instant::now() + Duration::from_secs(2);
+            let reads = tokio::spawn(async move { read_in_turns(&state, &asked, until).await });
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let reading = node.state.own_channels.reading();
+            let slow = reading.iter().find(|at| at.relay == "slow").unwrap();
+            assert_eq!((slow.done, slow.away), (0, away));
+            let said = handed(&reads.await.unwrap()[0]).1;
+            assert_eq!(
+                (&said[1]["read"], &said[1]["entries"]),
+                (&json!("part"), &json!(1))
+            );
+            assert_eq!(said[1]["out_of_time"], true);
+            assert_eq!(said[1].get("away"), away.then_some(&json!(true)));
+            assert_eq!(said[0].get("away"), None);
+        }
     }
 
     /// Which relays fell short in a reading (decision 2026-10-17
@@ -4283,6 +4335,7 @@ mod tests {
             },
             key: None,
             out_of_time: true,
+            away: false,
         };
         let (entries, said) = handed(&[at]);
         assert_eq!(said[0]["out_of_time"], true);

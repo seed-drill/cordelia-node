@@ -2192,23 +2192,31 @@ const FILLING: u16 = 110;
 /// keeps, which fill the channel as a relay counts it. `device` is
 /// stopped.
 fn fills_the_personal_channel(relay: &Node, device: &Node) {
-    use cordelia_crypto::entry::{Entry, Inside, Value};
-    let (identity, _, personal, rev) = signs_in_the_personal_channel(device);
-    let words: Vec<_> = (0..FILLING)
-        .map(|n| {
-            let inside = Inside {
-                name: format!("words/{n}"),
-                value: Value::Other(vec![0x5a; 50_000]),
-                chain: Some(Vec::new()),
-            };
-            Entry::seal(&personal, &identity, rev, &inside)
-                .unwrap()
-                .check()
-                .unwrap()
-        })
-        .collect();
+    let words = words_of_no_name(device, FILLING, 50_000);
     assert_eq!(words[0].content.len(), 64 * 1024);
     relay_takes(relay, &words);
+}
+
+/// `count` entries that `device`, which is stopped, signs in the personal
+/// channel of the change it has applied, each of `bytes` before it is
+/// padded: words under names that hold nothing a reader keeps.
+fn words_of_no_name(
+    device: &Node,
+    count: u16,
+    bytes: usize,
+) -> Vec<cordelia_crypto::entry::CheckedEntry> {
+    use cordelia_crypto::entry::{Entry, Inside, Value};
+    let (identity, _, personal, rev) = signs_in_the_personal_channel(device);
+    let word = |n| {
+        let inside = Inside {
+            name: format!("words/{n}"),
+            value: Value::Other(vec![0x5a; bytes]),
+            chain: Some(Vec::new()),
+        };
+        let entry = Entry::seal(&personal, &identity, rev, &inside).unwrap();
+        entry.check().unwrap()
+    };
+    (0..count).map(word).collect()
 }
 
 /// A person's two devices, which a relay of the test's own was sent
@@ -2315,82 +2323,120 @@ fn a_recovery_reads_a_personal_channel_larger_than_one_read_to_its_end() {
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
 }
 
-/// **A recovery whose personal channel stays read in part goes on to its
-/// yes and to the look** (decision 2026-10-17 §3.2, §3.3; §1, properties
-/// 10 and 11). The relay holds some 7 MiB of the personal channel, and
-/// is stopped once the recovery says that it reads on: the relay is not
-/// reached at the round it was stopped in, or at the next, or not read
-/// there where its connection still looked open, and is not asked again,
-/// so the reading ends there and not at the bound. The command says that
-/// it read the channel in part at that relay, and why;
-/// says before its yes what a read in part costs; and, the relay started
-/// again, takes the yes, and the look carries what was read.
-#[test]
-fn a_recovery_whose_personal_channel_stays_read_in_part_goes_on_to_the_look() {
-    let (mut relay, two) = a_personal_channel_larger_than_one_read();
-    relay.start();
-    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
-    let new = device_at("new", &[&relay]);
-    let named = format!("127.0.0.1:{}", relay.p2p);
+/// A page of a channel, as a stand-in for a relay hands it.
+type Page = Vec<cordelia_crypto::entry::Entry>;
+
+/// **A recovery whose relay goes away while it reads on says that it was not
+/// reached, and goes on to its yes and to the look** (decision 2026-10-17
+/// §3.2, §3.3; §1, properties 10 and 11; rule 14.6). The first round reads
+/// the personal channel in part. In the second the relay hands `then`, a
+/// page each, and goes away: what it handed fixes where it stops, and no
+/// clock. It is waited for until that round ends, and is not asked again.
+/// The command says that it read the channel in part there, and why; says
+/// before its yes what a read in part costs; and, the relay back again,
+/// takes the yes, and the look carries what was read.
+///
+/// `parts` is given what is in the channel, and an entry that no reader
+/// keeps. It gives the page of the first round, and `then`.
+fn a_recovery_whose_relay_goes_away_goes_on_to_the_look(
+    parts: impl FnOnce(Page, Page) -> (Page, Vec<Page>),
+) {
+    use cordelia_crypto::entry::Entry;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let goes = rt.block_on(async { stand_in_relay() });
+    let relay = relay_started();
+    let mut two = two_devices(&[&relay], None);
+    let kept = two
+        .laptop
+        .post("/api/v1/carry/phrase/look", json!({ "name": "lab" }));
+    let change = hex::decode(kept["entry"].as_str().unwrap()).unwrap();
+    let change = Entry::from_wire(&change).unwrap();
+    two.laptop.stop();
+    two.desktop.stop();
+    let (_, lab) = channel_of(&two.laptop, "lab");
+    let (_, _, personal, _) = signs_in_the_personal_channel(&two.laptop);
+    let personal = cordelia_crypto::derive::channel_id(&personal).unwrap();
+    let in_it = entries_of(&two.laptop, &personal);
+    goes.serves(lab, &entries_of(&two.laptop, &lab));
+    goes.serves(personal, &in_it);
+    goes.serves(change.channel, std::slice::from_ref(&change));
+    let word = words_of_no_name(&two.laptop, 1, 50).remove(0);
+    let (first, then) = parts(in_it, vec![word.into_entry()]);
+    // A page of another channel's entry ends a turn, at the place before it.
+    // It is asked for twice: in the turn of the first page, which is less
+    // than a turn's, and in the next, where the place has not moved. That
+    // ends the round before its time, in part.
+    let mut pages = vec![first, vec![change.clone()], vec![change]];
+    pages.extend(then);
+    goes.hands_and_goes(personal, pages);
+
+    let named = format!("127.0.0.1:{}", goes.port);
+    let mut new = node_with_relays(
+        "new",
+        "personal",
+        &[(named.clone(), Some(goes.key.clone()))],
+    );
+    new.start();
+    wait_for("new healthy", &[&new], 30, || healthy(&new));
+    let connected = || {
+        let set_up = relays_of(&new);
+        (set_up.len() == 1 && set_up[0]["state"] == "connected").then_some(())
+    };
+    wait_for("the new machine reaches the relay", &[&new], 90, connected);
     let mut at = recovers_and_reads_on(&new, &two.words, &named);
-    let stopped = std::time::Instant::now();
-    relay.stop();
-    at.says(&format!("  {named}: read in part, "));
-    // Not asked again once it was not reached: the reading ended within
-    // the round it was stopped in, or at the next, which ends at once.
-    let took = stopped.elapsed();
+    let began = std::time::Instant::now();
+    // Whoever waits is told that the relay is gone, and not slow.
+    at.says("  Cordelia waits for ").says("not reached now): ");
+    at.says(&format!("  {named}: "))
+        .says(", because it was not reached.");
+    // It was not asked in another round.
+    let took = began.elapsed();
     let round = Duration::from_secs(cordelia_core::protocol::CARRY_READ_MAX_SECS);
     assert!(took < round + Duration::from_secs(60), "{took:?}");
-    relay.start();
-    wait_for("relay healthy again", &[&relay], 30, || healthy(&relay));
+    goes.comes_back();
     // The look reads over the connections that the node has: one with a
     // session, as the node says it of the relay.
-    wait_for(
-        "the new machine reaches the relay again",
-        &[&relay, &new],
-        120,
-        || {
-            let said = new.post("/api/v1/carry/sessions", json!({}));
-            let sessions = said["sessions"].as_array()?;
-            let reached = |at: &Value| at["relay"] == named && at["session"].is_string();
-            let relays = relays_of(&new);
-            let connected =
-                !relays.is_empty() && relays.iter().all(|relay| relay["state"] == "connected");
-            (connected && sessions.iter().any(reached)).then_some(())
-        },
-    );
+    wait_for("the new machine reaches it again", &[&new], 120, || {
+        let said = new.post("/api/v1/carry/sessions", json!({}));
+        let sessions = said["sessions"].as_array()?;
+        let reached = |at: &Value| at["relay"] == named && at["session"].is_string();
+        sessions.iter().any(reached).then(connected)?
+    });
     answers_and_yes(&mut at, &["lost", "lost"]);
     at.says("The change is made (change 2)")
         .says("The copy is done.");
     let said = at.done();
     println!("{said}");
-    // Why its reading stopped is one of the two that the record gives a
-    // relay stopped in a read (§3.3): where the node had seen its
-    // connection close when the next round began, it was not reached;
-    // where the connection still looked open, the round's first request
-    // failed, and it was not read, with why the request failed.
-    let at = format!(
-        "Cordelia read the list of devices and names of change 1 to its end at no relay. It read \
-         it in part at {named} (it was "
-    );
-    let warned = said.find(&at).unwrap_or_else(|| panic!("{said}"));
-    // Why a request failed may hold parentheses of its own ("closed by
-    // peer: shutdown (code 0)"): the reason ends where the line goes on.
-    let rest = &said[warned + at.len()..];
-    let goes_on = "). Devices added since that change, and names, are possibly not in what \
-                   Cordelia read. A relay that sends it too slowly for a full list, or stops, \
-                   leaves it in part.";
-    let why = &rest[..rest.find(goes_on).unwrap_or_else(|| panic!("{said}"))];
-    let stopped_so = why == "not reached"
-        || (why.starts_with("not read: ")
-            && why != cordelia_api::carrying::CONNECTION_CHANGED
-            && why != "not read: the node cannot go on");
-    assert!(stopped_so, "{why}: {said}");
+    let warned = said
+        .find(&format!(
+            "Cordelia read the list of devices and names of change 1 to its end at no relay. It \
+             read it in part at {named} (it was not reached). Devices added since that change, \
+             and names, are possibly not in what Cordelia read. A relay that sends it too slowly \
+             for a full list, or stops, leaves it in part."
+        ))
+        .unwrap_or_else(|| panic!("{said}"));
     let yes = said.find("Recover on this machine?").unwrap();
     assert!(warned < yes, "{said}");
+    assert!(!said.contains("it sends too little"), "{said}");
     assert!(said.contains("  1 name: lab"), "{said}");
     assert_eq!(text_of(&new, "a.md").as_deref(), Some(ON_THE_LAPTOP));
     assert_eq!(text_of(&new, "b.md").as_deref(), Some(ON_THE_DESKTOP));
+}
+
+/// [`a_recovery_whose_relay_goes_away_goes_on_to_the_look`], where the relay
+/// goes away before it hands a page in the second round.
+#[test]
+fn a_recovery_whose_relay_stops_before_a_page_says_that_it_was_not_reached() {
+    a_recovery_whose_relay_goes_away_goes_on_to_the_look(|in_it, _| (in_it, Vec::new()));
+}
+
+/// [`a_recovery_whose_relay_goes_away_goes_on_to_the_look`], where the relay
+/// goes away after one page of the second round, long before the time is
+/// over: that page holds everything that a reader keeps, and what it brought
+/// is kept. It is little, and the relay is not one that is slow.
+#[test]
+fn a_recovery_whose_relay_stops_after_a_page_says_that_it_was_not_reached() {
+    a_recovery_whose_relay_goes_away_goes_on_to_the_look(|in_it, word| (word, vec![in_it]));
 }
 
 /// How long a test waits for a recovery's wait that waits out a relay's

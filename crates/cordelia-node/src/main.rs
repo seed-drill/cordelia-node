@@ -4687,6 +4687,7 @@ mod tests {
                 "fn in_part(",
                 "fn made_all_reads(",
                 "const TOO_LITTLE",
+                "const NOT_REACHED",
                 "fn read_on(",
                 "fn read_as(",
                 "fn at_with_why(",

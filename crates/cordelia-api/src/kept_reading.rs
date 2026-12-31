@@ -105,6 +105,8 @@ struct AtOne {
     /// Whether nothing more is to be had there.
     done: bool,
     out_of_time: bool,
+    /// Whether it was not reached when it was last asked.
+    away: bool,
     key: Option<Value>,
     /// What it handed in the last reading, that it had not handed before.
     last: u64,
@@ -167,6 +169,7 @@ impl Over {
             at.bytes += at.last;
             at.stands(&one.read, said[0]["read"].as_str().unwrap_or_default());
             at.out_of_time = one.out_of_time;
+            at.away = one.away;
             if !said[0]["key"].is_null() {
                 at.key = Some(said[0]["key"].clone());
             }
@@ -192,6 +195,7 @@ impl AtOne {
             read: String::new(),
             done: false,
             out_of_time: false,
+            away: false,
             key: None,
             last: 0,
         }
@@ -228,6 +232,9 @@ impl AtOne {
         });
         if self.out_of_time && self.read == "part" {
             said["out_of_time"] = true.into();
+        }
+        if self.away && self.read == "part" {
+            said["away"] = true.into();
         }
         if let Some(key) = &self.key {
             said["key"] = key.clone();
@@ -673,6 +680,7 @@ mod tests {
             },
             key: None,
             out_of_time: true,
+            away: false,
         };
         let (over, of_it) = (&mut kept.over[0], &mut kept.left[0]);
         over.takes(&[again(5)], &mut of_it.entries, |_| Ok(true))
@@ -683,6 +691,20 @@ mod tests {
             .unwrap();
         assert_eq!(over.at[1].last, 0);
         assert_eq!(of_it.entries.len(), 5);
+
+        // It is said of one that was away as the last reading ended, and
+        // no more once it hands something.
+        let away = LeftAt {
+            read: LeftRead::NotReached,
+            away: true,
+            ..again(10)
+        };
+        for (reading, is_away) in [(away, Some(&json!(true))), (again(15), None)] {
+            over.takes(&[reading], &mut of_it.entries, |_| Ok(true))
+                .unwrap();
+            let said = &over.said()[1];
+            assert_eq!((&said["read"], said.get("away")), (&json!("part"), is_away));
+        }
     }
 
     /// The last few readings are kept, each by its number: the one of

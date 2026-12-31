@@ -1261,6 +1261,7 @@ impl DeviceEntries {
                             read: read_as,
                             key: None,
                             out_of_time: false,
+                            away: false,
                         });
                         continue;
                     };
@@ -1273,6 +1274,7 @@ impl DeviceEntries {
                             read: read_as,
                             key,
                             out_of_time: false,
+                            away: false,
                         });
                         continue;
                     }
@@ -1305,6 +1307,7 @@ impl DeviceEntries {
                             read: read_as,
                             key,
                             out_of_time: false,
+                            away: false,
                         });
                         continue;
                     };
@@ -1319,6 +1322,7 @@ impl DeviceEntries {
                             read,
                             key,
                             out_of_time: false,
+                            away: false,
                         }
                     }));
                 }

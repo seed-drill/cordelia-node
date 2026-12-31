@@ -5,7 +5,7 @@
 // Each test file uses a different part of this.
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -2445,6 +2445,9 @@ pub struct HeardOnAStream {
     pub request: Option<WireMessage>,
 }
 
+/// The entries of a page, each as it travels.
+type Page = Vec<Vec<u8>>;
+
 /// What a stand-in for a relay holds, and how it answers.
 pub struct Script {
     /// Whether it has room. Without room it takes no entry: one that is
@@ -2470,6 +2473,13 @@ pub struct Script {
     /// Whether it answers no show as one to go by: a device has no leave
     /// there.
     pub no_leave: bool,
+    /// A channel that it serves, with the pages that it still hands of it,
+    /// one a pull, each the entries as they travel. **At the pull after the
+    /// last it goes away:** it closes every connection and takes no other,
+    /// until it comes back ([`StandIn::comes_back`]).
+    pub then_goes: Option<([u8; 32], VecDeque<Page>)>,
+    /// Whether it is away.
+    pub away: bool,
 }
 
 /// A stand-in for a relay. It completes the handshake as a relay does,
@@ -2517,6 +2527,8 @@ pub fn stand_in_relay() -> StandIn {
             serves: Default::default(),
             stalls: None,
             no_leave: false,
+            then_goes: None,
+            away: false,
         })),
         connections: Arc::default(),
     };
@@ -2530,6 +2542,10 @@ pub fn stand_in_relay() -> StandIn {
     tokio::spawn(async move {
         let _manager = manager; // keeps the endpoint's context alive
         while let Some(incoming) = endpoint.accept().await {
+            if script.lock().unwrap().away {
+                incoming.refuse();
+                continue;
+            }
             let ctx = ctx.clone();
             let (streams, heard, script) = (streams.clone(), heard.clone(), script.clone());
             let connections = connections.clone();
@@ -2540,7 +2556,16 @@ pub fn stand_in_relay() -> StandIn {
                 connections.lock().unwrap().push(outcome.conn.clone());
                 while let Ok((send, recv)) = outcome.conn.accept_bi().await {
                     let (streams, heard, script) = (streams.clone(), heard.clone(), script.clone());
-                    tokio::spawn(StandIn::answers(streams, heard, script, send, recv));
+                    let answers = StandIn::answers(streams, heard, script.clone(), send, recv);
+                    let connections = connections.clone();
+                    tokio::spawn(async move {
+                        answers.await;
+                        if script.lock().unwrap().away {
+                            for connection in connections.lock().unwrap().drain(..) {
+                                connection.close(0u32.into(), b"shutdown");
+                            }
+                        }
+                    });
                 }
             });
         }
@@ -2626,6 +2651,25 @@ impl StandIn {
                         mark: [1; 8],
                     }))
                 }
+                Some(WireMessage::EntryPull(pull))
+                    if script
+                        .then_goes
+                        .as_ref()
+                        .is_some_and(|(of, _)| *of == pull.channel) =>
+                {
+                    let page = script
+                        .then_goes
+                        .as_mut()
+                        .and_then(|(_, pages)| pages.pop_front());
+                    script.away = page.is_none();
+                    page.map(|page| {
+                        WireMessage::EntryPulled(EntryPulled {
+                            next: pull.after + 1,
+                            entries: page.into_iter().map(serde_bytes::ByteBuf::from).collect(),
+                            mark: [1; 8],
+                        })
+                    })
+                }
                 Some(WireMessage::EntryShow(show)) => {
                     taken(&mut script, &show.entry).map(|became| {
                         let answer = match became {
@@ -2709,6 +2753,20 @@ impl StandIn {
     pub fn serves(&self, channel: [u8; 32], entries: &[Entry]) {
         let wire = entries.iter().map(|entry| entry.to_wire()).collect();
         self.script.lock().unwrap().serves.insert(channel, wire);
+    }
+
+    /// From now on it hands `pages` of the channel `channel`, which it
+    /// serves, one a pull, and then goes away ([`Script::then_goes`]).
+    pub fn hands_and_goes(&self, channel: [u8; 32], pages: Vec<Vec<Entry>>) {
+        let wire = |page: Vec<Entry>| page.iter().map(|entry| entry.to_wire()).collect();
+        let pages = pages.into_iter().map(wire).collect();
+        self.script.lock().unwrap().then_goes = Some((channel, pages));
+    }
+
+    /// It takes connections again, and hands what it serves.
+    pub fn comes_back(&self) {
+        let mut script = self.script.lock().unwrap();
+        (script.then_goes, script.away) = (None, false);
     }
 
     /// From now on it has no room for the channel `channel`, and room for
