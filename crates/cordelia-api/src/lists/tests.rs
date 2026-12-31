@@ -4583,7 +4583,7 @@ fn a_recovery_names_a_channel_past_its_bound_and_does_not_make_it_anew() {
     let devices: Vec<([u8; 32], String)> = keys.iter().map(|key| (*key, String::new())).collect();
 
     let at_a_recovery = crate::shared_anew::shared_at_a_recovery;
-    let all = at_a_recovery(&lists, &devices, &[], &[])
+    let all = at_a_recovery(&lists, &devices, &[], &[], &[])
         .unwrap()
         .waits
         .join("\n");
@@ -4610,7 +4610,9 @@ fn a_recovery_names_a_channel_past_its_bound_and_does_not_make_it_anew() {
     assert!(!filed_in(&written).contains(&review.id));
     assert_eq!(filed_in(&past), [review.id]);
 
-    let lines = at_a_recovery(&lists, &[], &[], &devices).unwrap().waits;
+    let lines = at_a_recovery(&lists, &[], &[], &[], &devices)
+        .unwrap()
+        .waits;
     assert!(
         !lines
             .iter()

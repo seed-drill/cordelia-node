@@ -879,7 +879,7 @@ fn a_recovery_takes_and_names_the_acts_of_a_device_in_someone_elses_hands() {
     let gone = vec![(s.key(0), "laptop".to_string())];
     let have = vec![(s.key(1), "desktop".to_string())];
     let hands = [s.key(0)];
-    let said = shared_at_a_recovery(&lists, &gone, &hands, &have).unwrap();
+    let said = shared_at_a_recovery(&lists, &gone, &[], &hands, &have).unwrap();
     // Before the yes, what comes back, once, and nothing of how to undo it.
     let brings = said.brings.join("\n");
     assert_eq!(said.brings[0], "  1 shared channel: \"review\"");
@@ -909,7 +909,7 @@ fn a_recovery_takes_and_names_the_acts_of_a_device_in_someone_elses_hands() {
     assert!(said.waits[1].contains("\"desk\" filed"), "{:?}", said.waits);
     assert!(!brings.contains("desk") && !undone.contains("desk"));
     // Where the laptop is lost, what it did is the person's own.
-    let lost = shared_at_a_recovery(&lists, &gone, &[], &have).unwrap();
+    let lost = shared_at_a_recovery(&lists, &gone, &[], &[], &have).unwrap();
     assert_eq!((&lost.brings, &lost.waits), (&said.brings, &said.waits));
     assert!(lost.undone.is_empty(), "{:?}", lost.undone);
     // The new machine takes the laptop's acts, and not the desktop's.
@@ -2229,7 +2229,7 @@ fn a_recovery_takes_no_act_of_a_device_another_change_removed() {
         ..Default::default()
     };
     in_one(conn, || {
-        crate::recover::shared_recovered(conn, &s[0].identity, &lists, &shown, now)
+        crate::recover::shared_recovered(conn, &s[0].identity, &lists, (&shown, &[]), now)
     })
     .unwrap();
     let filed: Vec<String> = sharing::filed(conn)
@@ -4803,7 +4803,7 @@ fn the_test_of_a_channel_made_clears_no_mark_of_a_recovery() {
         ..Default::default()
     };
     in_one(conn, || {
-        crate::recover::shared_recovered(conn, &s[0].identity, &lists, &shown, now)
+        crate::recover::shared_recovered(conn, &s[0].identity, &lists, (&shown, &[]), now)
     })
     .unwrap();
     assert!(is_not_clean(conn, &review.id).unwrap());
@@ -6947,4 +6947,67 @@ fn a_thiefs_key_named_as_a_friends_is_shown_where_it_stays() {
     let plan = plan.unwrap().unwrap();
     sharing::make_label(&on.conn, &on.identity, &plan.what, now).unwrap();
     assert_eq!(who_stays(&s), [nobody("plans"), nobody("review")]);
+}
+
+/// **What a laptop did in the shared channels that was replaced before the recovery
+/// comes back** (decision 2026-10-10 §3.5). It named Alice's key and subscribed an agent,
+/// and was removed on the desktop, whose list has both acts in force. Then the desktop
+/// is lost. Where a device can be in someone else's hands, each is said at the end with
+/// what undoes it.
+#[test]
+fn a_recovery_brings_back_the_acts_of_a_device_removed_before_it() {
+    let mut s = bob(3);
+    let now = s.now + 10;
+    let desk = holds(&s, 1, 8, "desk", now);
+    s.meet(&[0, 1]);
+    crate::lists::follow(&s[0].conn, &s[0].identity, now).unwrap();
+    let alice = Label {
+        key: member(1).public_key(),
+        label: Some("alice".into()),
+    };
+    acts(&s, 0, Do::Label(alice), now);
+    let agent = Subscription {
+        channel: desk.id,
+        agent: "github.com/owner/repo".into(),
+        subscribed: true,
+    };
+    acts(&s, 0, Do::Subscribe(agent), now);
+    s.meet(&[0, 1]);
+    crate::lists::follow(&s[1].conn, &s[1].identity, now).unwrap();
+    s.now += 86_400;
+    let at = s.now;
+    s.change(1, &[1, 2], &[0]);
+    crate::lists::follow(&s[1].conn, &s[1].identity, at + 5).unwrap();
+
+    let personal = s[1].personal();
+    let lists = crate::lists::lists_in(&s[1].stored(), &personal, &[s.key(1)]).unwrap();
+    let desktop = [(s.key(1), "desktop".to_string())];
+    let laptop = [s.key(0)];
+    let said = shared_at_a_recovery(&lists, &desktop, &laptop, &[], &[]).unwrap();
+    let brings = said.brings.join("\n");
+    for one in ["desk", "alice", "github.com/owner/repo"] {
+        assert!(brings.contains(one), "{one}: {brings}");
+    }
+    assert!(said.undone.is_empty(), "{:?}", said.undone);
+    let hands = [s.key(1)];
+    let said = shared_at_a_recovery(&lists, &desktop, &laptop, &hands, &[]).unwrap();
+    // The words before them, the desktop's own act and the laptop's two.
+    assert_eq!(said.undone.len(), 4, "{:?}", said.undone);
+
+    // The machine that makes the recovery's change has them in its own list.
+    s.meet(&[1, 2]);
+    s.change(2, &[2], &[1]);
+    let (now, on) = (s.now + 20, &s[2]);
+    let shown = crate::recover::Shown {
+        gone: desktop.to_vec(),
+        ..Default::default()
+    };
+    in_one(&on.conn, || {
+        crate::recover::shared_recovered(&on.conn, &on.identity, &lists, (&shown, &laptop), now)
+    })
+    .unwrap();
+    let own = crate::lists::lists_in(&on.stored(), &on.personal(), &[on.key()]).unwrap();
+    let by_the_laptop = |act: &&AnyAct| act.maker() == laptop[0];
+    let written = lists::acts_of(&own[0].1);
+    assert_eq!(written.iter().filter(by_the_laptop).count(), 2);
 }

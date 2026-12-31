@@ -4111,3 +4111,74 @@ fn a_phone_that_a_stolen_device_added_too_comes_back() {
         "{said}"
     );
 }
+
+/// **What a laptop wrote that was replaced long ago comes back at a recovery** (decision
+/// 2026-10-24 (removal), rule 6). The person removed it on the desktop, which has all
+/// that it wrote. The desktop is lost later, and they recover on a new machine. It has
+/// the laptop's file, one that the desktop edited since, as it is now, and the index, with
+/// no other command.
+#[test]
+fn a_recovery_brings_back_what_a_laptop_that_was_replaced_wrote() {
+    let relay = relay_started();
+    let mut two = two_devices(&[&relay], None);
+    let all = [&relay, &two.laptop, &two.desktop];
+    let writes = |from: &Path, to: &Path, file: &str, said: &str| {
+        std::fs::write(from.join(file), said).unwrap();
+        wait_for(&format!("the other has {file}"), &all, 180, || {
+            let there = std::fs::read_to_string(to.join(file)).ok()?;
+            (there == said).then_some(())
+        });
+    };
+    let (laptop, desktop) = (&two.laptop_memory, &two.desktop_memory);
+    writes(laptop, desktop, "c.md", "its first text, on the laptop\n");
+    writes(desktop, laptop, "c.md", "edited since, on the desktop\n");
+    writes(laptop, desktop, "MEMORY.md", "- [A](a.md): of the laptop\n");
+    let index = "- [A](a.md): of the laptop\n- [B](b.md): of the desktop\n";
+    writes(desktop, laptop, "MEMORY.md", index);
+    two.laptop.stop();
+    two.desktop.stop();
+    // The desktop has had the laptop's file for an hour: the removal cuts what came in
+    // its last ten minutes.
+    let db = rusqlite::Connection::open(two.desktop.data_dir().join("cordelia.db")).unwrap();
+    let an_hour_ago = "UPDATE file_arrivals_stored SET stored_at = stored_at - 3600";
+    assert!(db.execute(an_hour_ago, []).unwrap() > 0);
+    drop(db);
+    two.desktop.start();
+    wait_for("healthy", &[&two.desktop], 60, || healthy(&two.desktop));
+    let sent = || has_sent_everything(&two.desktop);
+    wait_for(
+        "the desktop has sent all",
+        &[&relay, &two.desktop],
+        120,
+        sent,
+    );
+    let mut at = two
+        .desktop
+        .at_terminal(&["remove-device", &key_of(&two.laptop)]);
+    at.says("Type list to list this machine").types("list");
+    at.says("Type yes to go on").types("yes");
+    at.says(ASKS_THE_PHRASE).types(&two.words);
+    at.says("The change is made");
+    drop(at);
+    has_applied(&two.desktop, 2, &[&relay, &two.desktop]);
+    wait_for(
+        "the desktop has sent all",
+        &[&relay, &two.desktop],
+        180,
+        sent,
+    );
+    let all_of = |n: &Node| ["a.md", "b.md", "c.md", "MEMORY.md"].map(|file| text_of(n, file));
+    let there = all_of(&two.desktop);
+    assert!(there.iter().all(Option::is_some), "{there:?}");
+    two.desktop.stop();
+
+    let new = device_started("new", &relay);
+    let mut at = recovers(&new, None, &two.words, &["lost"]);
+    at.says("The change is made (change 3)")
+        .says("The copy is done.");
+    let said = at.done();
+    // Nothing was left out, so no command is shown for the rest.
+    let (_, after) = said.split_once("The copy is done.").unwrap();
+    assert!(!after.contains("--from"), "{said}");
+    assert_eq!(all_of(&new), there, "{said}");
+}

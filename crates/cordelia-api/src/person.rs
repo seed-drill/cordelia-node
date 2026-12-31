@@ -2920,6 +2920,35 @@ pub fn follow_recovered(
     })
 }
 
+/// Note the change in `entry`, one that the recovery which this device made
+/// just now was made from: a device added since would note it as it reads it, and
+/// this machine never followed it. **Without it nothing here says which keys were
+/// removed before the recovery,** and all that they ever wrote would be cut, also
+/// what another device carried past their removal (decision 2026-10-24 (removal),
+/// rule 6).
+///
+/// It is passed over where the phrase did not make it. Then more is cut, and that
+/// fails safe. Returns the keys that it lists as removed.
+pub(crate) fn note_recovered_from(
+    conn: &Connection,
+    entry: &CheckedEntry,
+) -> Result<Vec<[u8; 32]>, PersonError> {
+    let held = held(conn)?.ok_or(PersonError::FollowsNoPhrase)?;
+    let following = &held.following;
+    let before = change_entry::open_statement(
+        entry,
+        &following.phrase_key,
+        &following.phrase_channel,
+        &following.statement_key,
+    );
+    let Ok(before) = before else {
+        tracing::warn!("what this recovery is said to be made from is no change of the phrase's");
+        return Ok(Vec::new());
+    };
+    note_change(conn, Some(&entry.content), &before.statement)?;
+    Ok(before.statement.removed)
+}
+
 /// Whether the change's entry is its statement's own, under what the
 /// device follows: it is opened as the phrase's change entry, and the
 /// statement key opens it to this very statement.

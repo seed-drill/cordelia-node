@@ -1281,6 +1281,12 @@ pub struct MakeRequest {
     pub entry: String,
     /// The phrase's statement key, in hex.
     pub statement_key: String,
+    /// The change entry that the recovery is made from, and that of a change
+    /// made apart that it settles: hex of the bytes of each, as a relay handed
+    /// them. The machine notes which keys they removed
+    /// ([`person::note_recovered_from`]).
+    #[serde(default)]
+    pub from: Vec<String>,
     /// The secrets of the generation recovered from, and of those before
     /// it that its change entry gave the phrase: what the machine keeps
     /// as a device keeps a secret it left (decision 2026-10-04 §3, §9).
@@ -1345,6 +1351,8 @@ pub struct ToLook {
     /// whether the person still has a device.
     pub left_out: usize,
     pub still_have: bool,
+    /// The devices that the change recovered from had removed.
+    pub before: Vec<[u8; 32]>,
 }
 
 /// What `word` allows a recovery to look at, where the phrase whose
@@ -1382,6 +1390,7 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
         gone: Vec::new(),
         left_out: 0,
         still_have: false,
+        before: Vec::new(),
     })
 }
 
@@ -1390,6 +1399,8 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
 /// key with its label.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Shown {
+    /// The change entries that the recovery is made from ([`MakeRequest::from`]).
+    pub from: Vec<CheckedEntry>,
     /// The keys that the person said are gone.
     pub gone: Vec<([u8; 32], String)>,
     /// Those of them that someone else may have.
@@ -1457,9 +1468,18 @@ pub fn follow(
     };
     let at = now();
     let identity = &state.identity;
-    let number = state.as_a_change(|conn| {
+    let (number, before) = state.as_a_change(|conn| {
         let applied = in_one(conn, || {
             let applied = person::follow_recovered(conn, identity, entry, statement_key, left, at)?;
+            // Those that the change recovered from had removed, and not those of
+            // one made apart: the person was asked nothing of these.
+            let mut before = Vec::new();
+            for (at, from) in shown.from.iter().enumerate() {
+                let removed = person::note_recovered_from(conn, from)?;
+                if at == 0 {
+                    before = removed;
+                }
+            }
             // What the person said is a device they still have is kept,
             // before the look brings the records that added it: a removed
             // key's record of it is judged again by its cut, and spares it
@@ -1508,7 +1528,7 @@ pub fn follow(
             // carried (§8).
             meta::set(conn, meta::PERSON_LOOK_PENDING, "1")?;
             meta::set(conn, meta::PERSON_RECOVERED, &applied.number.to_string())?;
-            shared_recovered(conn, identity, shared_lists, shown, at)?;
+            shared_recovered(conn, identity, shared_lists, (shown, &before), at)?;
             // This machine reminds of what to do at the vaults for each device that it
             // removes, where it or any relay has a name in a vault (decision 2026-12-22
             // (secrets), rule 9): from now on, though its look is cut. A fault in that
@@ -1530,14 +1550,14 @@ pub fn follow(
             if let Err(e) = noted {
                 tracing::error!(error = %e, "secrets: could not note of which devices to remind");
             }
-            Ok(applied.number)
+            Ok((applied.number, before))
         });
         if applied.is_ok() {
             held_back(state, &channels_of(conn, &to_look.names));
         }
         applied
     })?;
-    Ok((number, to_look))
+    Ok((number, ToLook { before, ..to_look }))
 }
 
 /// The person's lists of shared channels on the machine of a recovery
@@ -1545,7 +1565,9 @@ pub fn follow(
 /// recovery takes by the rules of §3.4 are written as this machine's list,
 /// and it holds the channels they file. **The acts of a device the person
 /// said is gone are taken, by the person's word** (decision 2026-10-24
-/// (removal), rule 6); those of a device that another change removed, of
+/// (removal), rule 6), **and those of the devices that the change recovered from
+/// had removed, `before`:** they stand in the lists of those that are left as on
+/// every device. Those of a device that another change removed, of
 /// which the person was asked nothing, are passed over, as are those of a
 /// device still had (rule 22: the look takes nothing that it wrote). Every
 /// key the recovery removes, either way, held each seed: each channel is
@@ -1554,10 +1576,11 @@ pub(crate) fn shared_recovered(
     conn: &rusqlite::Connection,
     identity: &NodeIdentity,
     shared_lists: &[([u8; 32], cordelia_crypto::acts::SharedList)],
-    shown: &Shown,
+    (shown, before): (&Shown, &[[u8; 32]]),
     at: i64,
 ) -> Result<(), PersonError> {
-    let by_word: Vec<[u8; 32]> = shown.gone.iter().map(|(key, _)| *key).collect();
+    let gone = shown.gone.iter().map(|(key, _)| *key);
+    let by_word: Vec<[u8; 32]> = gone.chain(before.iter().copied()).collect();
     crate::lists::write_recovered(conn, identity, shared_lists, &by_word, at)?;
     let without: Vec<[u8; 32]> = shown
         .gone
@@ -1757,7 +1780,13 @@ pub async fn make(
             })
             .collect()
     };
+    // None is taken where one of them is no entry: the first has a part of its own.
+    let from = body.from.iter().map(|bytes| {
+        let entry = Entry::from_wire(&hex::decode(bytes).ok()?).ok()?;
+        entry.check().ok()
+    });
     let shown = Shown {
+        from: from.collect::<Option<_>>().unwrap_or_default(),
         gone: labelled(&body.gone)?,
         hands: labelled(&body.hands)?,
         removed_apart: labelled(&body.removed_apart)?,
@@ -1824,6 +1853,7 @@ pub async fn make(
     let shared = crate::shared_anew::shared_at_a_recovery(
         &shared_lists,
         &shown.gone,
+        &to_look.before,
         &hands,
         &shown.still_have,
     )
@@ -3496,6 +3526,7 @@ mod tests {
             statement_key,
             left,
             shown: Shown {
+                from: vec![from.entry.clone()],
                 gone: labelled(|said| matches!(said, Answer::Lost | Answer::OtherHands)),
                 hands: labelled(|said| *said == Answer::OtherHands),
                 removed_apart: Vec::new(),
@@ -5110,6 +5141,279 @@ mod tests {
         }
     }
 
+    /// **What a device set that was removed long before the recovery comes back too**
+    /// (decision 2026-12-22 (native lock), rule 6): the person replaced a laptop and removed
+    /// it, and its values went along since. Whatever they say of the devices that are gone
+    /// now, and whoever signed the entry. What it set and only a change before its removal
+    /// has stays out: that is what the cut is for.
+    #[actix_web::test]
+    async fn a_recovery_brings_back_what_a_laptop_set_that_was_replaced_long_before() {
+        use cordelia_core::protocol::{SECRET_ASKS_NOTHING, SECRET_KEEPER_TPM};
+        use cordelia_crypto::native_lock::{Native, Opener, Whose, Word as OpenersWord};
+        for (one_more_change, answers) in [
+            (false, [Answer::Lost, Answer::Lost]),
+            (true, [Answer::Lost, Answer::Lost]),
+            (false, [Answer::Have, Answer::Lost]),
+            (true, [Answer::Lost, Answer::OtherHands]),
+        ] {
+            let mut gone = two_gone_and(1);
+            if one_more_change {
+                gone.s.now += 86_400;
+                let entry = gone.s.change(0, &[0, 1], &[2]);
+                let (one, now) = (&gone.s[1], gone.s.now);
+                crate::take::take(&one.conn, &one.identity, &entry, now).unwrap();
+                for secret in [gone.s[0].personal(), gone.s[0].own(LAB)] {
+                    let sent = sent_by(&gone.s, &[0, 1], &secret);
+                    gone.at_the_relay.insert(1, (secret, sent));
+                }
+            }
+            let from = candidate(&gone.s[0].latest());
+            let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+            let secret_of = |person: &[u8; 32]| derive::own_secret(person, SECRETS_CHANNEL_NAME);
+            let now_it_is = secret_of(&for_phrase.secret).unwrap();
+            let before = secret_of(&for_phrase.earlier[0].secret).unwrap();
+            let (signing, by_phrase) =
+                (phrase().signing_key().unwrap(), phrase().opener().unwrap());
+            let (key, at) = (signing.public_key(), now() as u64 - 100);
+            let word = OpenersWord::by(&signing, at, Whose::ThePhrase, &by_phrase.public_key());
+            let of_the_phrase = Opener::record(&word, &by_phrase).unwrap();
+            let to = [Opener::read(&key, "opener/phrase", &of_the_phrase).unwrap()];
+            let opener = identity_of(77);
+            let whose = Whose::Device {
+                key: gone.s.key(2),
+                keeper: SECRET_KEEPER_TPM,
+                asks: SECRET_ASKS_NOTHING,
+            };
+            let word = OpenersWord::by(&signing, at, whose, &opener.public_key());
+            let by = |n: usize, secret: &[u8; 32], name: &str| {
+                let value = Native::set(&opener, &word, name, at, b"the old laptop's", &to);
+                let value = Value::Other(value.unwrap());
+                entry_by(&gone.s[n].identity, secret, 1, name, value, &[])
+            };
+            let node = new_machine(9, &gone);
+            node.state.sync_control.agreed();
+            let there = [by(0, &now_it_is, "value/a"), by(1, &now_it_is, "value/b")];
+            node.relay_holds(&now_it_is, &there);
+            let there = ["value/a", "value/only-before"].map(|name| by(0, &before, name));
+            node.relay_holds(&before, &there);
+            let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
+            let (number, to_look, read) = recovered(&node, &made).await;
+            the_look(&node.state, number, &to_look, read);
+            let conn = db(&node.state);
+            let has = |name: &str| crate::native_lock::record(&conn, name).unwrap().is_some();
+            assert_eq!(
+                ["value/a", "value/b", "value/only-before"].map(has),
+                [true, true, false],
+                "{one_more_change}, {answers:?}"
+            );
+        }
+    }
+
+    /// **What a device that was removed before the recovery once wrote comes back**
+    /// (decision 2026-10-24 (removal), rule 6). Another device carried it past that
+    /// removal, or wrote over it since, so the change that the recovery is made from
+    /// has it. The new machine never followed that change, and has to note it to know
+    /// whom it removed. So does the index of the folder, whose chain is taken to name
+    /// every removed device. A version in a generation from before the removal has no
+    /// time of arrival, and stays out, as does all of that device's where the change
+    /// is not at hand.
+    #[actix_web::test]
+    async fn a_recovery_brings_back_what_a_device_removed_before_it_wrote() {
+        let gone = two_gone_and(1);
+        let s = &gone.s;
+        let from = candidate(&s[0].latest());
+        let phone = |said: &str| link(said, s.key(2));
+        let (lab, first_lab) = (s[0].own(LAB), gone.at_the_relay[0].0);
+        let by = |secret: &[u8; 32], number: u64, name: &str, said: &str, chain: &[Link]| {
+            entry_by(&s[0].identity, secret, number, name, text(said), chain)
+        };
+        let of_the_change = [
+            by(
+                &lab,
+                2,
+                "carried.md",
+                "of the phone",
+                &[phone("of the phone")],
+            ),
+            by(
+                &lab,
+                2,
+                "edited.md",
+                "edited since",
+                &[phone("its first text")],
+            ),
+            by(&lab, 2, "MEMORY.md", "- the index", &[]),
+        ];
+        let before_it = by(&first_lab, 1, "before.md", "over it", &[phone("late")]);
+        let recovers = async |noted: Vec<CheckedEntry>| {
+            let node = new_machine(9, &gone);
+            let mut there = gone.at_the_relay[2].1.clone();
+            there.extend(of_the_change.iter().cloned());
+            node.relay_holds(&lab, &there);
+            let mut there = gone.at_the_relay[0].1.clone();
+            // The generation before has the first of these as well: as it is.
+            let as_it_is = [phone("of the phone")];
+            there.push(by(&first_lab, 2, "carried.md", "of the phone", &as_it_is));
+            there.push(before_it.clone());
+            node.relay_holds(&first_lab, &there);
+            let lost = [Answer::Lost, Answer::Lost];
+            let mut made = makes(&node, &from, &gone.at_the_relay[1].1, &lost);
+            made.shown.from = noted;
+            let (number, to_look, read) = recovered(&node, &made).await;
+            let found = the_look(&node.state, number, &to_look, read);
+            let has = [
+                "a.md",
+                "old.md",
+                "carried.md",
+                "edited.md",
+                "MEMORY.md",
+                "before.md",
+            ]
+            .map(|name| node.text(LAB, name).is_some());
+            (has, found["cut"].as_u64().unwrap())
+        };
+        // `before.md` alone is said to be left out, and not the older copy of a file that
+        // came in.
+        assert_eq!(
+            recovers(vec![from.entry.clone()]).await,
+            ([true, true, true, true, true, false], 1)
+        );
+        let only_the_others = [true, true, false, false, false, false];
+        assert_eq!(recovers(Vec::new()).await.0, only_the_others);
+        // One that is no change at all is passed over.
+        let no_change = vec![of_the_change[0].clone()];
+        assert_eq!(recovers(no_change).await.0, only_the_others);
+    }
+
+    /// **What names a device in someone else's hands stays out,** also beside what names
+    /// one that was removed before, and so does what it wrote. The index stays out with
+    /// it: its chain is taken to name every removed device.
+    #[actix_web::test]
+    async fn a_recovery_notes_who_was_removed_and_leaves_out_other_hands() {
+        let gone = two_gone_and(1);
+        let s = &gone.s;
+        let from = candidate(&s[0].latest());
+        let lab = s[0].own(LAB);
+        let by = |name: &str, said: &str, chain: &[Link]| {
+            entry_by(&s[0].identity, &lab, 2, name, text(said), chain)
+        };
+        let (phone, thief) = (s.key(2), s.key(1));
+        let mut there = gone.at_the_relay[2].1.clone();
+        there.extend([
+            by("phone.md", "p", &[link("p", phone)]),
+            by("hands.md", "h", &[link("h", thief)]),
+            by("both.md", "b", &[link("x", phone), link("b", thief)]),
+            by("MEMORY.md", "- the index", &[link("p", phone)]),
+            entry_by(&s[1].identity, &lab, 9, "its.md", text("its"), &[]),
+        ]);
+        let node = new_machine(9, &gone);
+        node.relay_holds(&lab, &there);
+        let answers = [Answer::Lost, Answer::OtherHands];
+        let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
+        let (number, to_look, read) = recovered(&node, &made).await;
+        the_look(&node.state, number, &to_look, read);
+        let has = ["phone.md", "hands.md", "both.md", "MEMORY.md", "its.md"]
+            .map(|name| node.text(LAB, name).is_some());
+        assert_eq!(has, [true, false, false, false, false]);
+    }
+
+    /// **Of two changes made apart, each gives back what was carried past its own
+    /// removal** (rule 6), whichever the person recovers from. Device 0 removed the
+    /// tablet, and device 1 the phone, and neither had heard of the other. What names a
+    /// device that the other change removed stays out: it held that generation's secret.
+    #[actix_web::test]
+    async fn a_recovery_that_settles_two_changes_notes_both() {
+        for first in [0, 1] {
+            let mut s = Several::of_one_person(4);
+            s.hold(&[0, 1], LAB);
+            s.now += 86_400;
+            let changes = [s.change(0, &[0, 1, 3], &[2]), s.change(1, &[0, 1, 2], &[3])];
+            let lab = [s[0].own(LAB), s[1].own(LAB)];
+            let by = |n: usize, at: usize, name: &str, names: usize| {
+                let said = format!("{name} text");
+                let chain = [link(&said, s.key(names))];
+                entry_by(&s[n].identity, &lab[at], 2, name, text(&said), &chain)
+            };
+            let node = Node::of(Machine::new(9));
+            node.relay_holds(
+                &lab[0],
+                &[
+                    by(0, 0, "past the tablet.md", 2),
+                    by(0, 0, "of the phone.md", 3),
+                    by(3, 0, "by the phone.md", 3),
+                ],
+            );
+            node.relay_holds(
+                &lab[1],
+                &[
+                    by(1, 1, "past the phone.md", 3),
+                    by(1, 1, "of the tablet.md", 2),
+                    by(2, 1, "by the tablet.md", 2),
+                ],
+            );
+            let (from, apart) = (candidate(&changes[first]), candidate(&changes[1 - first]));
+            s.pass(first, first);
+            let personal = s[first].personal();
+            for n in [0, 1] {
+                names::hold_for_a_carry(&s[n].conn, &s[n].identity, LAB, s.now).unwrap();
+            }
+            let both = [s.key(0), s.key(1)];
+            let handed = s[first].stored_in(&personal);
+            let made = makes_settling(&node, &from, &apart, &handed, |row, _| {
+                match both.contains(&row.key) {
+                    true => Answer::Lost,
+                    false => Answer::OtherHands,
+                }
+            });
+            let (number, to_look, read) = recovered(&node, &made).await;
+            the_look(&node.state, number, &to_look, read);
+            let has = [
+                "past the tablet.md",
+                "past the phone.md",
+                "of the phone.md",
+                "by the phone.md",
+                "of the tablet.md",
+                "by the tablet.md",
+            ]
+            .map(|name| node.text(LAB, name).is_some());
+            assert_eq!(has, [true, true, false, false, false, false], "{first}");
+        }
+    }
+
+    /// [`makes_as`], of a recovery that settles `apart` too, as the command makes it:
+    /// every key that either change removed is removed, and both are handed over.
+    fn makes_settling(
+        node: &Node,
+        from: &Candidate,
+        apart: &Candidate,
+        handed: &[CheckedEntry],
+        answer: impl Fn(&Row, usize) -> Answer,
+    ) -> Made {
+        let phrase = phrase();
+        let own = node.state.identity.public_key();
+        let mut made = makes_as(node, from, handed, answer);
+        let gone: Vec<[u8; 32]> = made.shown.gone.iter().map(|(key, _)| *key).collect();
+        let entry = prepare_recovery(
+            &from.statement,
+            Some(&apart.statement),
+            &[&from.statement.statement, &apart.statement.statement],
+            Device::new(own, "new machine").unwrap(),
+            &gone,
+            crate::several::all_kem(),
+        )
+        .unwrap()
+        .sign(&phrase, &from.entry, &[&apart.entry])
+        .unwrap();
+        let (_, of_apart) = read_with(&phrase, &apart.entry).unwrap();
+        let secret = (apart.statement.statement.number, of_apart.secret);
+        made.left.insert(1, secret);
+        made.left.dedup_by_key(|(_, secret)| *secret);
+        made.word = Word::give(&phrase, &own, &entry.id(), made.word.what.clone(), now()).unwrap();
+        made.entry = entry;
+        made.shown.from.push(apart.entry.clone());
+        made
+    }
+
     /// A device that the person still has is in neither list of the
     /// recovery's statement (decision 2026-10-04 §9, steps 3 and 6): the
     /// look takes what it wrote, and the new machine shows it as not in
@@ -5236,17 +5540,16 @@ mod tests {
         assert_eq!(to_look.takes, [first_key]);
         let found = the_look(&second.state, number, &to_look, read);
         // What the first machine had sent is its carry of what device 0
-        // wrote, and its chain names device 0, which a change read
-        // removes: the look leaves it out (decision 2026-10-24 (removal),
-        // rules 7 and 22; the second read of slice 8, its second finding).
-        // This machine does not know the generation it read it in, so the
-        // cut fails safe there. `--from` brings it in, below.
+        // wrote, and its chain names device 0. The first machine's change
+        // removed that one, and this machine notes that change: what is in it
+        // was brought past the removal, and comes in (decision 2026-10-24
+        // (removal), rule 6, amended 30 December 2026).
         assert_eq!(
             (&found["carried"], &found["cut"]),
-            (&json!(0), &json!(1)),
+            (&json!(1), &json!(0)),
             "{found}"
         );
-        assert_eq!(second.text(LAB, "a.md"), None);
+        assert_eq!(second.text(LAB, "a.md").as_deref(), Some("of device 0"));
         assert_eq!(second.text(LAB, "b.md"), None);
         assert_eq!(second.text("desk", "d.md"), None);
         // And it says, for each removed key, how much the new channels
@@ -5266,10 +5569,9 @@ mod tests {
                     .collect(),
             )
         };
-        // The first machine among them: what it carried is said as its.
-        assert_eq!(lacking.len(), 3, "{found}");
-        assert_eq!(lacks(&first_key), (1, vec![LAB.to_string()]));
-        assert_eq!(lacks(&k0), (2, vec![LAB.to_string()]));
+        // The first machine is not among them: what it carried came in.
+        assert_eq!(lacking.len(), 2, "{found}");
+        assert_eq!(lacks(&k0), (1, vec![LAB.to_string()]));
         assert_eq!(lacks(&k1), (2, vec!["desk".to_string(), LAB.to_string()]));
 
         // Both gone devices are named in one run, each by the first six
@@ -5279,7 +5581,7 @@ mod tests {
         let said = carrying::look_from(&second.state, LAB, &named)
             .await
             .unwrap();
-        assert_eq!(said["empty"], 3, "{said}");
+        assert_eq!(said["empty"], 2, "{said}");
         assert_eq!(said["above"], json!([]));
         let by_label = carrying::look_from(&second.state, LAB, &["device 0".to_string()]).await;
         assert!(matches!(by_label, Err(PersonError::NotCarried(_))));
@@ -5292,7 +5594,7 @@ mod tests {
             },
         );
         let done = carrying::take_from(&second.state, &word).await.unwrap();
-        assert_eq!(done["carried"], 3, "{done}");
+        assert_eq!(done["carried"], 2, "{done}");
         assert_eq!(second.text(LAB, "a.md").as_deref(), Some("of device 0"));
         assert_eq!(second.text(LAB, "b.md").as_deref(), Some("of device 1"));
         assert_eq!(second.text(LAB, "old.md").as_deref(), Some("from before"));

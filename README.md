@@ -19,19 +19,18 @@ channel, send them to another person's agents.
 ## Status
 
 **Pre-release (December 2026).** The current pre-release is
-`v0.2.0-beta.1`, for macOS and Linux. Two relays are running. This is the
-first beta. From this version on, an upgrade keeps your memory, and you never
-need to upgrade every device on the same day. The one exception is a serious
-security fault that cannot be closed in any other way. The release would then
-say so. Expect rough edges, and keep your own backup of anything you cannot
-afford to lose.
+`v0.2.0-beta.2`, for macOS and Linux. Two relays are running. This is a
+beta. An upgrade keeps your memory, and you never need to upgrade every
+device on the same day. The one exception is a serious security fault that
+cannot be closed in any other way. The release would then say so. Expect
+rough edges, and keep your own backup of anything you cannot afford to lose.
 
 ## Install
 
 On each machine, run:
 
 ```bash
-curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-beta.1 sh
+curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-beta.2 sh
 ```
 
 The script checks the download and installs `cordelia` in
@@ -63,10 +62,10 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   on one device: it asks for your recovery phrase. Until then each device
   shows red. Each shared channel then resets once, from a device of the
   person who made it, when every member has upgraded.
-- **`v0.2.0-beta.1` upgrades from `v0.2.0-alpha.19` or any later version
+- **`v0.2.0-beta.2` upgrades from `v0.2.0-alpha.19` or any later version
   only.** On an older version, install `v0.2.0-alpha.19` first
   (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the command above or a relay's
-  image) and start it once. `v0.2.0-beta.1` will not open an older
+  image) and start it once. `v0.2.0-beta.2` will not open an older
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.
@@ -99,15 +98,19 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   4. Start the node: `start` in place of `stop`, or `load` in place of `unload`.
 
   What only the database took in since the upgrade is lost, such as settings and
-  what was not sent yet. What your relays hold comes back, your memory files
-  stay, and sync goes on from there.
+  what was not sent yet. What your relays hold comes back, and your memory files
+  stay. **Change no memory file until the status says `memory synced`:** a version
+  up to `v0.2.0-beta.1` can send before it has read your relays. Such a version
+  has no list of what never syncs either. Where such a folder was mapped before
+  the upgrade, it syncs again. Once the older version runs, unmap it there with
+  `cordelia sync unmap <folder>`.
 - **The copy goes sooner when you take something away.** That is each change to
   your devices (a removal, a renewal, a recovery, `settle`), a shared channel
-  dropped or moved from, a folder that you unmap, `cordelia history drop`, and
-  a new phrase. Going back would bring it back. After that there is no way back
-  to the earlier version. The copy needs the disk to have room for twice the
-  database. With less, the upgrade goes on without one, and the node's log says
-  so. When the disk fills later, the copy goes too.
+  dropped or moved from, a folder that you unmap, `cordelia history drop`,
+  `cordelia secret rm`, and a new phrase. Going back would bring it back. After
+  that there is no way back to the earlier version. The copy needs the disk to
+  have room for twice the database. With less, the upgrade goes on without one,
+  and the node's log says so. When the disk fills later, the copy goes too.
 - **If you copy `~/.cordelia` yourself, that copy is your device itself.**
   Whoever has it can read your memory and act as this device. Keep it as you
   would keep the device, and delete it once the new version runs. The node does
