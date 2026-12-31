@@ -15,8 +15,8 @@
 //!    (`cordelia_crypto::native_lock::setup`), of what the node holds by then.
 //! 7. The node keeps all of it in one call, or nothing.
 //!
-//! The seed is new each time. So a second laptop, a chip that was cleared, and a thief who was
-//! on the machine are one command.
+//! The seed is new each time. So this one command is what a person runs on a second laptop,
+//! after a chip was cleared, and after a thief was on the machine.
 
 use std::time::{Duration, Instant};
 
