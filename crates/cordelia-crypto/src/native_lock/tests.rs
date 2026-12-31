@@ -52,7 +52,10 @@ impl Person {
             .chain(&self.of_a_device)
             .map(|(opener, word)| {
                 let name = word.entry_name(&self.key).unwrap();
-                (name, Opener::record(word, opener).unwrap())
+                (
+                    name,
+                    Opener::record(word, &opener.signed_kem_key().unwrap()).unwrap(),
+                )
             })
             .collect()
     }
@@ -171,19 +174,27 @@ fn only_the_phrase_makes_an_opener_and_each_in_its_own_slot() {
     // By another phrase, and by the device itself.
     for other in [identity(50), identity(1)] {
         let opener = identity(101);
-        let forged = Opener::record(&of_device(&other, 1, &opener), &opener).unwrap();
+        let forged = Opener::record(
+            &of_device(&other, 1, &opener),
+            &opener.signed_kem_key().unwrap(),
+        )
+        .unwrap();
         assert!(read(&records[1].0, &forged).is_none());
     }
     // The same record stands for whoever follows that other phrase.
     let (other, opener) = (identity(50), identity(101));
-    let theirs = Opener::record(&of_device(&other, 1, &opener), &opener).unwrap();
+    let theirs = Opener::record(
+        &of_device(&other, 1, &opener),
+        &opener.signed_kem_key().unwrap(),
+    )
+    .unwrap();
     assert!(Opener::read(&other.public_key(), &records[1].0, &theirs).is_some());
     // A true word beside another key's ML-KEM key.
     let word = &person.of_a_device[0].1;
     let theirs = identity(102).signed_kem_key().unwrap().to_bytes();
     let mixed = [&[SECRET_FORM_OPENER][..], &word.to_bytes(), &theirs].concat();
     assert!(read(&records[1].0, &mixed).is_none());
-    assert!(Opener::record(word, &identity(102)).is_err());
+    assert!(Opener::record(word, &identity(102).signed_kem_key().unwrap()).is_err());
     // Of a form that this version does not know.
     let mut later = records[1].1.clone();
     later[0] = 2;
@@ -198,7 +209,7 @@ fn only_the_phrase_makes_an_opener_and_each_in_its_own_slot() {
             asks,
         };
         let word = Word::by(&person.phrase, START, whose, &opener.public_key());
-        let record = Opener::record(&word, &opener).unwrap();
+        let record = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
         let name = format!("opener/{laptop}/{asks}");
         assert_eq!(word.entry_name(&person.key).unwrap(), name);
         // One that asks 0 is none.
@@ -243,7 +254,7 @@ fn an_opener_of_a_kind_that_is_not_known_is_an_opener() {
         };
         word.signature = person.phrase.sign(&word.signed());
         let name = word.entry_name(&person.key).unwrap();
-        let record = Opener::record(&word, &seed).unwrap();
+        let record = Opener::record(&word, &seed.signed_kem_key().unwrap()).unwrap();
         let opener = Opener::read(&person.key, &name, &record).unwrap();
         // Only one that is a device's goes with a device.
         let device = (of == SECRET_OPENER_OF_A_DEVICE).then_some(key.public_key());
@@ -284,7 +295,7 @@ fn an_opener_that_is_gone_is_none_and_its_last_word_signs_nothing() {
     };
     let word = by_hand(2, START);
     let name = word.entry_name(&person.key).unwrap();
-    let record = Opener::record(&word, &seed).unwrap();
+    let record = Opener::record(&word, &seed.signed_kem_key().unwrap()).unwrap();
     let gone = word.gone(&person.phrase, START + 1);
     assert!(gone == by_hand(0, START + 1) && gone.is_gone() && !word.is_gone());
     assert_eq!(gone.gone_record().len(), SECRET_GONE_RECORD_BYTES);
@@ -314,7 +325,7 @@ fn an_opener_that_is_gone_is_none_and_its_last_word_signs_nothing() {
     }
     let value = Native::removed(&seed, &gone, TOKEN, START + 5).unwrap();
     assert!(person.reads(TOKEN, &value).is_none());
-    let again = Opener::record(&by_hand(2, START + 2), &seed).unwrap();
+    let again = Opener::record(&by_hand(2, START + 2), &seed.signed_kem_key().unwrap()).unwrap();
     let again = stands(&again).unwrap();
     assert_eq!(judge(Some(&again), Some(&after), now), Judged::Later);
 }
@@ -659,7 +670,8 @@ fn an_openers_record_is_no_value_of_a_later_version() {
     for asks in [1, 100, 200, 255] {
         let read = |(word, opener): (Word, &NodeIdentity)| {
             let name = word.entry_name(&person.key).unwrap();
-            let record = Value::Other(Opener::record(&word, opener).unwrap());
+            let record =
+                Value::Other(Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap());
             Stands::read(&person.key, &name, &record).unwrap()
         };
         for (old, new) in [
@@ -1024,7 +1036,10 @@ fn an_openers_record_goes_by_the_date_in_its_word() {
         let (opener, whose) = (identity(seed), unasked(1, SECRET_KEEPER_TPM));
         let word = Word::by(&person.phrase, date, whose, &opener.public_key());
         let name = word.entry_name(&person.key).unwrap();
-        (name, Value::Other(Opener::record(&word, &opener).unwrap()))
+        (
+            name,
+            Value::Other(Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap()),
+        )
     };
     let (name, old) = made(START, 101);
     let (_, new) = made(START + 1, 102);

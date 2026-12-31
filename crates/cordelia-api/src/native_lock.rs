@@ -365,13 +365,8 @@ impl<'a> Lock<'a> {
         Ok(all)
     }
 
-    /// Whom a value that asks `asks` is sealed to now, of `all`: the phrase, and each
-    /// opener that asks the same, is the person's own or of a device that counts, and is
-    /// not gone. Those that ask for more would fill the places of a value that asks nothing.
-    ///
-    /// **At most `SECRET_OPENERS_MAX`,** the phrase and those with the earliest words. Two
-    /// devices that were set up apart can make one too many, and nobody could seal a
-    /// value to all of them. So every device leaves out the same one, until there is a place.
+    /// Whom a value that asks `asks` is sealed to now, of `all` ([`Opener::for_what_asks`]):
+    /// of the openers that are the person's own or of a device that counts, and are not gone.
     fn openers(&self, all: &[Held], asks: u8) -> Vec<Opener> {
         let counts = |stands: &Stands| stands.is_the_persons || self.counting.counts(&stands.by);
         let read = |one: &Held| {
@@ -379,16 +374,7 @@ impl<'a> Lock<'a> {
             Opener::read(&self.phrase_key, &one.version.name, bytes)
         };
         let of_one = all.iter().filter(|one| counts(&one.stands));
-        let mut openers: Vec<Opener> = of_one
-            .filter_map(read)
-            .filter(|one| one.is_the_phrase() || one.word().asks() == asks)
-            .collect();
-        openers.sort_by_key(|one| {
-            let word = one.word();
-            (!one.is_the_phrase(), word.date(), *word.opener())
-        });
-        openers.truncate(SECRET_OPENERS_MAX);
-        openers
+        Opener::for_what_asks(asks, of_one.filter_map(read))
     }
 }
 

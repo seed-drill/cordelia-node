@@ -3275,7 +3275,7 @@ fn a_native_value_stays_on_every_device_whatever_a_thief_sends() {
     let (signing, by_phrase) = (phrase.signing_key().unwrap(), phrase.opener().unwrap());
     let date = now as u64;
     let its_word = Word::by(&signing, date, Whose::ThePhrase, &by_phrase.public_key());
-    let of_the_phrase = Opener::record(&its_word, &by_phrase).unwrap();
+    let of_the_phrase = Opener::record(&its_word, &by_phrase.signed_kem_key().unwrap()).unwrap();
     let to = [Opener::read(&signing.public_key(), "opener/phrase", &of_the_phrase).unwrap()];
     let (opener, key) = (NodeIdentity::generate().unwrap(), own.public_key());
     let whose = Whose::Device {

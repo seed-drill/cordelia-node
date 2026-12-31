@@ -5179,7 +5179,8 @@ mod tests {
                 (phrase().signing_key().unwrap(), phrase().opener().unwrap());
             let (key, at) = (signing.public_key(), now() as u64 - 100);
             let word = OpenersWord::by(&signing, at, Whose::ThePhrase, &by_phrase.public_key());
-            let of_the_phrase = Opener::record(&word, &by_phrase).unwrap();
+            let of_the_phrase =
+                Opener::record(&word, &by_phrase.signed_kem_key().unwrap()).unwrap();
             let to = [Opener::read(&key, "opener/phrase", &of_the_phrase).unwrap()];
             let opener = identity_of(77);
             let whose = Whose::Device {
@@ -5839,7 +5840,7 @@ mod tests {
         let key = signing.public_key();
         let at = now() as u64 - 100;
         let word = OpenersWord::by(&signing, at, Whose::ThePhrase, &by_phrase.public_key());
-        let of_the_phrase = Opener::record(&word, &by_phrase).unwrap();
+        let of_the_phrase = Opener::record(&word, &by_phrase.signed_kem_key().unwrap()).unwrap();
         let to = [Opener::read(&key, "opener/phrase", &of_the_phrase).unwrap()];
         let opener = identity_of(77);
         let whose = Whose::Device {
@@ -5850,7 +5851,7 @@ mod tests {
         let word = OpenersWord::by(&signing, at, whose, &opener.public_key());
         let of_a_device = (
             word.entry_name(&key).unwrap(),
-            Opener::record(&word, &opener).unwrap(),
+            Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap(),
         );
         let value = |name: &str, date: u64, said: &str| {
             Native::set(&opener, &word, name, date, said.as_bytes(), &to).unwrap()

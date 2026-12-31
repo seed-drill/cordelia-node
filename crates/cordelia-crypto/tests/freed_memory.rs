@@ -253,7 +253,7 @@ fn a_value_of_the_native_lock_is_left_in_no_memory_that_is_freed() {
     let phrase = Phrase::generate().unwrap();
     let (signing, opener) = (phrase.signing_key().unwrap(), phrase.opener().unwrap());
     let word = Word::by(&signing, 1, Whose::ThePhrase, &opener.public_key());
-    let record = Opener::record(&word, &opener).unwrap();
+    let record = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
     let key = signing.public_key();
     let to = [Opener::read(&key, "opener/phrase", &record).unwrap()];
     let mut value = Vec::new();

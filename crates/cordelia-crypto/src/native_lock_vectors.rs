@@ -144,7 +144,10 @@ fn vectors(from: &Json) -> Json {
         .iter()
         .map(|(opener, word)| {
             let name = word.entry_name(&key).unwrap();
-            (name, Opener::record(word, opener).unwrap())
+            (
+                name,
+                Opener::record(word, &opener.signed_kem_key().unwrap()).unwrap(),
+            )
         })
         .collect();
     let of_openers: Vec<Json> = openers
@@ -277,7 +280,7 @@ fn vectors(from: &Json) -> Json {
         refused(
             "another phrase signed the word",
             &records[1].0,
-            &Opener::record(&own_word, &stranger).unwrap(),
+            &Opener::record(&own_word, &stranger.signed_kem_key().unwrap()).unwrap(),
         ),
         refused(
             "another phrase signed the writer's word",

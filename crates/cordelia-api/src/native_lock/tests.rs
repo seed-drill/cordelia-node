@@ -51,13 +51,16 @@ impl Openers {
     fn record(&self, n: usize) -> (String, Vec<u8>) {
         let (opener, word) = &self.of_a_device[n];
         let name = word.entry_name(&self.phrase.public_key()).unwrap();
-        (name, Opener::record(word, opener).unwrap())
+        (
+            name,
+            Opener::record(word, &opener.signed_kem_key().unwrap()).unwrap(),
+        )
     }
 
     fn of_the_phrase(&self) -> Vec<u8> {
         let (opener, phrase) = (&self.of_the_phrase, &self.phrase);
         let word = Word::by(phrase, 1, Whose::ThePhrase, &opener.public_key());
-        Opener::record(&word, opener).unwrap()
+        Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap()
     }
 
     /// The record of `said`, set by the opener of device `by` at `date`, sealed to
@@ -86,7 +89,7 @@ impl Openers {
     fn sealed_again(&self, name: &str, record: &[u8], at: u64) -> Vec<u8> {
         let (opener, phrase) = (&self.of_the_phrase, &self.phrase);
         let word = Word::by(phrase, at, Whose::ThePhrase, &opener.public_key());
-        let own = Opener::record(&word, opener).unwrap();
+        let own = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
         let to = [Opener::read(&phrase.public_key(), "opener/phrase", &own).unwrap()];
         let value = Native::read(&phrase.public_key(), name, record).unwrap();
         value.sealed_again(opener, &word, name, &to).unwrap()
@@ -139,7 +142,10 @@ impl Openers {
     fn asking_record(&self, n: usize, asks: u8, date: u64) -> (String, Vec<u8>) {
         let (opener, word) = self.asking(n, asks, date);
         let name = word.entry_name(&self.phrase.public_key()).unwrap();
-        (name, Opener::record(&word, &opener).unwrap())
+        (
+            name,
+            Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap(),
+        )
     }
 
     /// A record of a later version, by device `by`: it asks for `asks`, by an opener that
@@ -218,7 +224,7 @@ fn keeps(s: &mut Several, n: usize, name: &str, record: Vec<u8>) -> Kept {
     let now = s.tick();
     let (phrase, opener) = (s.phrase.signing_key().unwrap(), s.phrase.opener().unwrap());
     let word = Word::by(&phrase, 1, Whose::ThePhrase, &opener.public_key());
-    let its = Value::Other(Opener::record(&word, &opener).unwrap());
+    let its = Value::Other(Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap());
     given(s, n, &planted(s, n, n, 1, "opener/phrase", its));
     keep(&s[n].conn, &s[n].identity, name, record, agreed(now)).unwrap()
 }
@@ -1201,7 +1207,7 @@ fn a_device_has_an_opener_of_each_kind() {
             Whose::ThePhrase,
             &opener.public_key(),
         );
-        let record = Opener::record(&word, opener).unwrap();
+        let record = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
         assert_eq!(keeps(&mut s, 0, "opener/phrase", record), Kept::Yes);
     }
     let named = |s: &Several| {
@@ -1299,7 +1305,7 @@ fn the_phrase_has_its_place_among_the_openers_of_each_kind() {
     // whose word is the latest, and those with the earliest words.
     let opener = &openers.of_the_phrase;
     let word = Word::by(&openers.phrase, 100, Whose::ThePhrase, &opener.public_key());
-    let phrase = Opener::record(&word, opener).unwrap();
+    let phrase = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
     let phrase = ("opener/phrase".to_string(), phrase);
     assert_eq!(keeps_it(&mut s, phrase), Kept::Yes);
     for asks in [1, 100, 200] {
@@ -1347,7 +1353,7 @@ fn one_opener_too_many_is_left_out_by_every_device() {
             Whose::ThePhrase,
             &opener.public_key(),
         );
-        let record = Opener::record(&word, opener).unwrap();
+        let record = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
         keeps_it(&mut s, on, ("opener/phrase".into(), record));
     }
     s.meet(&[0, 1]);
@@ -1472,7 +1478,7 @@ fn what_a_later_version_set_is_kept_and_carried() {
     let native = Native::read(&openers.phrase.public_key(), TOKEN, &held).unwrap();
     let (opener, phrase) = (&openers.of_the_phrase, &openers.phrase);
     let word = Word::by(phrase, at + 9, Whose::ThePhrase, &opener.public_key());
-    let its = Opener::record(&word, opener).unwrap();
+    let its = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
     let to = [Opener::read(&phrase.public_key(), "opener/phrase", &its).unwrap()];
     assert!(native.sealed_again(opener, &word, TOKEN, &to).is_err());
 
