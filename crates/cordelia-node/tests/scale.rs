@@ -1107,7 +1107,7 @@ fn a_node_goes_when_the_harness_that_started_it_goes() {
     let alive = || {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
             stat.rsplit_once(')')
-                .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+                .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
         })
     };
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
