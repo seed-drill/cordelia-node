@@ -9,9 +9,12 @@
 > **v1 status.** The default bootnodes (`FALLBACK_PEERS`) are
 > the two relays, `relay1` and `relay2.cordelia.seeddrill.ai:9474`. QUIC binds
 > to the host part of `listen_addr` (a host name is resolved) on `p2p_port`.
-> A personal node does not listen: it dials out from a port the system picks
-> on that host address, and `p2p_port` is unused unless `listen` is set
-> (§2.2).
+> A personal node does not listen, and `p2p_port` is unused unless `listen`
+> is set (§2.3). It dials out from a port that the system picks. Where
+> `listen_addr` names no address (`0.0.0.0`, as `init` writes it, or `[::]`),
+> it dials IPv4 and IPv6 from one socket. Where the system has no such
+> socket, it dials IPv4 alone. An address that `listen_addr` names is kept
+> (decision 2026-12-31, rule 5).
 > The sync adapter's settings are not in this file: `cordelia sync claude`
 > and `cordelia sync map` store them in the node's database. The `[memory]`
 > and `[search]` sections (§2.7, §2.8) belong to archived specs
@@ -106,7 +109,7 @@ P2P networking: listen address, node role, bootnode addresses, DNS discovery.
 
 | Parameter | Type | Default | Valid Values | Description | Source |
 |-----------|------|---------|--------------|-------------|--------|
-| `listen_addr` | string | `"0.0.0.0:9474"` | `<ip>:<port>` | P2P listen address (UDP, QUIC). | operations.md SS5.1, network-protocol.md SS12.2 |
+| `listen_addr` | string | `"0.0.0.0:9474"` | `<ip>:<port>` | P2P listen address (UDP, QUIC). A personal node that does not listen dials from it: from `0.0.0.0` or `[::]` it dials IPv4 and IPv6. | operations.md SS5.1, network-protocol.md SS12.2; decision 2026-12-31 |
 | `listen` | boolean | unset | `true`, `false` | Whether to accept inbound connections. Unset: every role listens except `personal`, which only dials out and opens no listening socket. A personal node told to listen still turns away every inbound connection: the trusted peers and swarm that it listened for are gone (decision 2026-11-10 (older kind), rule 2). | decision 2026-09-30 §4.6 |
 | `role` | string | `"personal"` | `"personal"`, `"bootnode"`, `"relay"` | Node role. Affects governor targets, push behaviour, and relay/bootstrap duties. A personal node never becomes a relay by default -- operators must set this explicitly. **Any other value is refused when the configuration is loaded**, with a line that names the roles this version takes. | network-protocol.md SS8, SS12.2; decision 2026-10-17 §5 |
 | `dns_discovery` | string | `""` | any | **No longer used (2026-10-02).** A node learns of no relay from DNS: its relays are the ones it is configured with. The setting is still read, so that older configurations load. | decision 2026-09-30 §4.6 |
@@ -129,7 +132,7 @@ key = "cordelia_pk1..."
 | `addr` | string | (required) | The relay's address as `<hostname>:<port>`. With none configured, a personal node uses the two default relays. | decision 2026-09-30 §4.6 |
 | `key` | string | unset | The relay's public key (`cordelia_pk1...`, as `cordelia id` prints on the relay). When set, any other key answering at `addr` is refused. The default relays' keys are compiled in and need not be given. Without a key, whichever node answers is accepted, and the node warns at start. A key that does not parse stops the node from starting. **On a relay, a relay listed with its key is one it works together with:** the two pass the entries of channels from their secrets between them without the proof, tell each other which channels they hold, and are not counted against each other's limits. A relay listed by address alone is not one for that: whoever came from that address would be handed every channel. | decision 2026-09-30 §4.6; decision 2026-10-04 §2.4, item 6 |
 
-**Two relays at one address.** Every relay listed is kept, also where two names resolve to one address. Only one key answers at an address: a relay there that was given another key fails its own handshake, and `cordelia peers` and `cordelia status` list it with the wrong key. Once one relay is connected at the address, the node does not dial it again for the other. The node says in its log which relays share an address. Two names are one relay only where both are given the same key: the second is listed as "same relay", and the device counts, paces and passes the relay once. A relay given no key is always a relay of its own: where its name resolves to the address of a relay listed with a key, or that relay's key answers at its address, it is listed as unreachable, is not dialled while a connection is open there, and is never known to hold the change; give it that relay's key to make the two names one, or remove it. Two names given no key at one address are two relays on the one connection. A relay that another key answers for at its address stays counted, as one out of reach (decision 2026-10-17 §1).
+**Two relays at one address.** Every relay listed is kept, also where two names resolve to one address. Only one key answers at an address: a relay there that was given another key fails its own handshake, and `cordelia peers` and `cordelia status` list it with the wrong key. Once one relay is connected at the address, the node does not dial it again for the other. The node says in its log which relays share an address. Two names are one relay only where both are given the same key: the second is listed as "same relay", and the device counts, paces and passes the relay once. A relay given no key is always a relay of its own: where its name resolves to the address of a relay listed with a key, or that relay's key answers at its address, it is listed as unreachable, is not dialled while a connection is open there, and is never known to hold the change; give it that relay's key to make the two names one, or remove it. Two names given no key at one address are two relays on the one connection. On a personal node a relay can have an IPv4 and an IPv6 address: all this holds for each of them, and the relay is still dialled at one that it does not share (decision 2026-12-31, rule 3). A relay that another key answers for at its address stays counted, as one out of reach (decision 2026-10-17 §1).
 
 **Contradiction resolved:** operations.md SS5.1 uses a flat string array (`bootnodes = ["host:port", ...]`) and places governor parameters under `[network]`. network-protocol.md SS12.2 uses `[[network.bootnodes]]` array-of-tables and places governor parameters under `[governor]`. This document follows network-protocol.md SS12.2 as canonical: bootnodes use array-of-tables (extensible for future fields like `role`, `priority`), and governor parameters live under `[governor]` (SS2.4 below).
 

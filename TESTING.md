@@ -320,6 +320,11 @@ menus again: read the difference before you commit it.
 `crates/cordelia-node/tests/common/mod.rs` is the harness they share: it
 starts a node, runs a command against it, and asks its local API.
 
+**A relay with an IPv4 and an IPv6 address** is a name that gives 127.0.0.1
+and `::1` (decision 2026-12-31). The harness takes `localhost`, or
+`relay.localhost`, which systemd-resolved gives both (`name_of_both`). Where
+neither has both, the test fails and says which line `/etc/hosts` needs.
+
 **Commands are run at a pseudo-terminal.** A command that asks a yes, or the
 recovery phrase, asks at a terminal, and refuses where its input is not one.
 So a test runs the built `cordelia` binary with a pseudo-terminal for its
