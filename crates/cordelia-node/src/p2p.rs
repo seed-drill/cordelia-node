@@ -576,16 +576,13 @@ pub fn post_connect(
     }
 
     // Step 8: Spawn stream handler
-    if let Some(conn) = conn_mgr.get_connection(node_id) {
+    // The peer's requests are counted, for as long as the connection lasts,
+    // under the address that it was made from (decision 2026-10-04 §16;
+    // decision 2026-10-22 (memory), rule 16).
+    let made_from = conn_mgr.address_of(node_id);
+    if let (Some(conn), Some(made_from)) = (conn_mgr.get_connection(node_id), made_from) {
         let conn = conn.clone();
         let peer_id = node_id.clone();
-        // The address that the peer's requests are counted under, for as
-        // long as the connection lasts: the one it was made from, read
-        // once (decision 2026-10-04 §16; decision 2026-10-22 (memory),
-        // rule 16).
-        let made_from = conn_mgr.address_of(node_id).unwrap_or_else(|| {
-            cordelia_network::rate_limit::counted_under(conn.remote_address().ip())
-        });
         let db_state = state.clone();
         let peers_ref = shared_peers.clone();
         let role = node_role;
@@ -1642,8 +1639,8 @@ fn publish_peers(
             }
             .into(),
             address: conn_mgr
-                .get_connection(&p.node_id)
-                .map(|c| c.remote_address().to_string())
+                .made_at(&p.node_id)
+                .map(|at| at.to_string())
                 .or_else(|| p.addrs.first().cloned())
                 .unwrap_or_default(),
             connected_secs: p.connected_since.map_or(0, |t| t.elapsed().as_secs()),
@@ -2510,15 +2507,7 @@ fn key_at(
     conn_mgr: &cordelia_network::connection::ConnectionManager,
     addr: std::net::SocketAddr,
 ) -> Option<[u8; 32]> {
-    conn_mgr
-        .connected_peers()
-        .into_iter()
-        .find(|peer| {
-            conn_mgr
-                .get_connection(peer)
-                .is_some_and(|conn| conn.remote_address() == addr)
-        })
-        .map(|peer| peer.0)
+    conn_mgr.peer_at(addr).map(|peer| peer.0)
 }
 
 /// The keys of the relays configured by key at `from` (decision
@@ -2684,11 +2673,7 @@ fn relay_connected(
 ) -> bool {
     match relay.key {
         Some(key) => conn_mgr.is_connected(&NodeId(key)),
-        None => conn_mgr.connected_peers().iter().any(|p| {
-            conn_mgr
-                .get_connection(p)
-                .is_some_and(|c| c.remote_address() == relay.addr)
-        }),
+        None => conn_mgr.peer_at(relay.addr).is_some(),
     }
 }
 
@@ -2870,16 +2855,10 @@ fn one_relay_each_now(
         .zip(&addrs)
         .map(|(relay, addr)| match relay.key {
             Some(key) => conn_mgr.get_connection(&NodeId(key)).map(|_| NodeId(key)),
-            None => addr.and_then(|addr| {
-                conn_mgr.connected_peers().into_iter().find(|peer| {
-                    conn_mgr
-                        .get_connection(peer)
-                        .is_some_and(|conn| conn.remote_address() == addr)
-                })
-            }),
+            None => addr.and_then(|addr| conn_mgr.peer_at(addr)),
         })
         .collect();
-    let at = |peer: &NodeId| conn_mgr.get_connection(peer).map(|c| c.remote_address());
+    let at = |peer: &NodeId| conn_mgr.made_at(peer);
     let one = one_relay_each(set_up, &peers, &addrs, &at);
     // A relay given no key at another's address is reached by no
     // connection there.
@@ -3010,7 +2989,7 @@ fn is_configured_relay(
     let Ok(relays) = relay_addrs.read() else {
         return false;
     };
-    let remote = conn_mgr.get_connection(node_id).map(|c| c.remote_address());
+    let remote = conn_mgr.made_at(node_id);
     relays.iter().any(|r| match r.key {
         Some(key) => key == node_id.0,
         None => remote

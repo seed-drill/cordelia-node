@@ -170,12 +170,18 @@ mod tests {
         })
     }
 
-    /// The lines of `source` that call one of WAYS_OUT, with their
+    /// The lines of `source` that call one of WAYS_OUT, with their numbers
+    /// ([`lines_calling`]).
+    fn ways_out(source: &str) -> Vec<(usize, String)> {
+        lines_calling(source, WAYS_OUT)
+    }
+
+    /// The lines of `source` that call one of `ways`, with their
     /// numbers. A comment line is not read, nor a module compiled for
     /// tests alone: `#[cfg(test)]` at a line's start, then `mod` and its
     /// name, to the `}` that closes it at a line's start (as rustfmt
     /// writes it). A test there plays a peer, and writes as one.
-    fn ways_out(source: &str) -> Vec<(usize, String)> {
+    fn lines_calling(source: &str, ways: &[&str]) -> Vec<(usize, String)> {
         let mut found = Vec::new();
         let mut cfg_test = false;
         let mut in_tests = false;
@@ -203,7 +209,7 @@ mod tests {
             if line.trim_start().starts_with("//") {
                 continue;
             }
-            if WAYS_OUT.iter().any(|way| calls(line, way)) {
+            if ways.iter().any(|way| calls(line, way)) {
                 found.push((n + 1, line.trim().to_string()));
             }
         }
@@ -247,6 +253,57 @@ mod tests {
              p2p: entry content leaves a node by outbound.rs alone\n{}",
             stray.join("\n")
         );
+    }
+
+    /// **The address of a connection is the one kept when it was made**
+    /// (decision 2026-12-31, rule 7). quinn's `remote_address()` is read
+    /// where a connection arrives, and where one that moved is closed, and
+    /// nowhere else in any crate: on a socket for IPv4 and IPv6 it gives an
+    /// IPv4 address written into IPv6, and a check that compares that with a
+    /// relay's address finds no relay.
+    #[test]
+    fn the_address_of_a_connection_is_read_where_it_was_kept() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(crates).unwrap() {
+            let src = entry.unwrap().path().join("src");
+            if src.is_dir() {
+                sources(&src, &mut files);
+            }
+        }
+        files.sort();
+        // The function that holds a line: the last one begun above it.
+        let within = |source: &str, line: usize| -> String {
+            let above: Vec<&str> = source.lines().take(line).collect();
+            let head = above.iter().rev().find(|line| calls(line, "fn "));
+            let name = head.and_then(|head| head.split("fn ").nth(1));
+            let name = name.and_then(|name| name.split(['(', '<']).next());
+            name.unwrap_or_default().to_string()
+        };
+        let mut read = Vec::new();
+        for file in &files {
+            let source = std::fs::read_to_string(file).unwrap();
+            let named = file.strip_prefix(crates).unwrap().display().to_string();
+            for (n, line) in lines_calling(&source, &["remote_address("]) {
+                let arrives = line.contains("incoming.remote_address()");
+                read.push((named.clone(), within(&source, n), arrives));
+            }
+        }
+        let stray: Vec<_> = read
+            .iter()
+            .filter(|(_, function, arrives)| !arrives && function != "close_moved")
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "read ConnectionManager::made_at: {stray:?}"
+        );
+        // The scan saw both.
+        let network = "cordelia-network/src/connection.rs";
+        assert!(
+            read.contains(&(network.into(), "close_moved".into(), false)),
+            "{read:?}"
+        );
+        assert!(read.iter().any(|(_, _, arrives)| *arrives), "{read:?}");
     }
 
     /// The scan sees a call, of a method or of a path, outside a test
