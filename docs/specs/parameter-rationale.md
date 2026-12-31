@@ -4592,7 +4592,7 @@ secret can sit out.
 more often for nothing. **If you raise it:** such a device hears of the first
 secret later.
 
-### SECRETS_HELD_MAX = 1296
+### SECRETS_HELD_MAX = 1384
 
 **Rationale:** the most names of any kind that a device holds in the channel of
 the names (rule 8). A device that was taken over can sign as many as it likes,
@@ -4693,7 +4693,7 @@ time, and leaves as many again.
 **If you lower it:** the login that works can be one that was not noted, for a
 person who logs in often. **If you raise it:** a thief can make the list longer.
 
-### SECRET_PLACES_SEEN_MAX = 1296
+### SECRET_PLACES_SEEN_MAX = 1384
 
 **Rationale:** the most places of the names of secrets that a device keeps of each
 key that signed them, those that it saw first (rule 9). A removal asks to change the
@@ -4924,7 +4924,8 @@ use is good for no other, and no label begins another
 **Rationale:** the names in `:secrets` that the lock judges (rule 4). A name with
 a `/` in it is no secret's name, and no older version writes one. The phrase has
 a slot with a word in the place of a key, so that a writer finds it with no
-search, and so that no device's record can stand there.
+search, and so that no device's record can stand there. A device's opener has what it
+asks after the device's key, as a number: a device is to have one of each kind.
 
 **If you change it:** a device of another version holds what it does not judge.
 
@@ -4960,9 +4961,32 @@ refuses a longer one.
 **Derivation:** chosen: seven machines with a chip are more than one person has.
 
 **If you lower it:** `setup` refuses sooner. **If you raise it:** each value is
-longer, and a reader of today refuses a record with more than 8.
+longer. A reader of today takes up to `SECRET_COPIES_READ_MAX`.
 
-#### SECRETS_LOCKED_MAX = 272
+#### SECRET_COPIES_READ_MAX = 32
+
+**Rationale:** the most copies in a value's record that is read (rule 1). It is more
+than is written, since a reader comes first (decision 2026-12-24 (no clean break)): a
+version that refused a ninth copy would keep the value from before, and say nothing.
+
+**Derivation:** `MAX_CHANGE_DEVICES`: as many as a person can have devices. The record
+is 43,186 bytes then, and fits in an entry (`MAX_ENTRY_NAME_AND_VALUE_BYTES`).
+
+**If you lower it:** a later version cannot write more. **If you raise it:** over 47
+copies the longest value does not fit in an entry.
+
+#### SECRET_OPENERS_CARRIED_MAX = 96
+
+**Rationale:** the most openers that go along at a change of devices (rule 4). Each is
+the phrase's own word, so no thief can add one.
+
+**Derivation:** `SECRET_COPIES_READ_MAX` for each of three kinds: one that opens unasked,
+one for a touch that lasts for a day, and one for a touch each time (section 5).
+
+**If you lower it:** a person whose devices have openers of three kinds loses some at a
+change. **If you raise it:** `SECRETS_LOCKED_MAX` has to follow.
+
+#### SECRETS_LOCKED_MAX = 360
 
 **Rationale:** the places that the names of the lock have for themselves in
 `:secrets`: above `SECRETS_HELD_MAX` at the door of a device, and beside every
@@ -4970,9 +4994,9 @@ other bound at a change of devices. A value that Cordelia keeps itself stands
 nowhere else, so no flood under another name may keep one out.
 
 **Derivation:** `SECRETS_MAX` values, as many removed names,
-`SECRET_OPENERS_MAX` openers, and as many that are gone. Removed names are counted apart, as deletes are among
-the names of secrets, so that a person who has set and removed 128 names can set
-another.
+`SECRET_OPENERS_CARRIED_MAX` openers, and `SECRET_OPENERS_MAX` that are gone. Removed
+names are counted apart, as deletes are among the names of secrets, so that a person
+who has set and removed 128 names can set another.
 
 **If you lower it:** a device that is full of other names takes no new value.
 **If you raise it:** it reads more entries for each list.
@@ -5002,35 +5026,38 @@ phrase signed it. It takes it for one that goes with no device.
 
 #### SECRET_KEEPER_TPM = 1, SECRET_KEEPER_ENCLAVE = 2, SECRET_KEEPER_PHRASE = 3
 
-**Rationale:** what keeps an opener's seed, in the phrase's word (rule 3). It is in
-the record from the start, so that a later version can seal a value to openers of one
-kind alone. One thing goes by it: what opens unasked, 1 and 2, may say of a value only
-that it asks nothing (rule 5).
+**Rationale:** what keeps an opener's seed, in the phrase's word (rule 3). It is to be
+shown, and nothing goes by it.
 
 **Derivation:** the first numbers. A reader does not refuse another.
 
-#### SECRET_ASKS_NOTHING = 1
+#### SECRET_ASKS_NOTHING = 1, SECRET_ASKS_THE_PHRASE = 255
 
-**Rationale:** what a secret asks before it opens (rules 1 and 5): nothing. The byte
-is in the record from the start, so that a secret which asks for a touch needs no
-name of its own, and no name has two values.
+**Rationale:** what a secret asks before it opens, and what an opener asks (rules 1, 3
+and 5): nothing, or that the phrase is typed. The byte is in both records from the
+start. So a secret that asks for a touch needs no name of its own, and no opener says of
+a value that it asks for more than the opener does. A higher number asks for more, and
+of two records of one name the higher number counts.
 
-**Derivation:** the first number. 0 is no value's. A reader judges, keeps and carries a
-value with any other, and opens none.
+**Derivation:** the first number and the last. 0 is no value's and no opener's. Between
+them there is room for each kind in its order: the plan is 100 for a touch that lasts for
+a day and 200 for a touch each time, and only the order binds. A reader judges, keeps and
+carries a value with any number, and one of today opens 1 alone.
 
-#### SECRET_WORD_BYTES = 138, SECRET_OPENER_RECORD_BYTES = 1388, SECRET_GONE_RECORD_BYTES = 139, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 14097
+#### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 43186
 
 **Derivation:** the sums of their fields. A word is a date (8), whose it is (32),
-two bytes, a key (32) and a signature (64). An opener's record is a form (1), the
+three bytes, a key (32) and a signature (64). An opener's record is a form (1), the
 word, and a signed ML-KEM key (`SIGNED_KEM_KEY_BYTES`, 1,249). That of one that is gone
 is the form and the word. A copy is an opener's
 key (32) and the value's key under a hybrid seal (32 and 1,148). A value's record is a
 form (1), a word, who set it (32), what it asks (1), a date (8), a count (1), a hash
-(32), the value under its key (4,096 and 28), 8 copies, and a signature (64).
+(32), the value under its key (4,096 and 28), 32 copies, and a signature (64). With the
+8 copies that this version writes it is 14,098.
 
 ---
 
 *Spec version: 1.8*
 *Created: 2026-03-16*
-*Updated: 2026-12-30*
+*Updated: 2026-12-31*
 *Cross-refs: network-protocol.md §4.9, §9, §12; network-behaviour.md §2.2, §5; data-formats.md §9, §12; decisions/2026-10-04-a-persons-devices.md; decisions/2026-10-09-messages-between-your-own-agents.md; decisions/2026-10-10-a-shared-channel-for-messages.md; decisions/2026-12-22-secrets.md; decisions/2026-12-22-secrets-native-lock.md*

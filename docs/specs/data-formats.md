@@ -872,7 +872,7 @@ Each is the name of an entry, inside the ciphertext, in the channel named.
 | `:secrets` | `<a secret's name>` | A form byte, 1, and where the value is: the vault, the mount, the path and the field, each with a newline after it | 2026-12-22 (secrets), rules 1 and 8 |
 | `:secrets` | `device/<the device's key>` | A form byte, 1, and what the device used, in lines: `vault <name>`, and under it `login <accessor> <when it ends, in seconds>` and `ran <a secret's name>`, each kind in order. A word that is spelled in any other way is no word | 2026-12-22 (secrets), rule 9 |
 | `:secrets` | `value/<a secret's name>` | The record of a value that Cordelia keeps itself, or of its removal (§9.14). Never an ordinary delete | 2026-12-22 (native lock), rules 1 and 4 |
-| `:secrets` | `opener/<a device's key>`, `opener/phrase` | The record of an opener (§9.14). Never an ordinary delete | 2026-12-22 (native lock), rules 3 and 4 |
+| `:secrets` | `opener/<a device's key>/<what it asks>`, `opener/phrase` | The record of an opener (§9.14). Never an ordinary delete | 2026-12-22 (native lock), rules 3 and 4 |
 | A key channel | `kem` | The same signed ML-KEM key, at revision 1 | 2026-12-16 (post-quantum seals), rule 7 |
 | The phrase's | `change` | The change entry (§9.6). The name gives the slot, and the content holds no name | §2.2, §4.6 |
 | A pair channel | `hand-over` | The hand-over (§9.8) | §2.2, §6 |
@@ -1074,7 +1074,7 @@ person's openers: each device whose chip keeps a seed for secrets, and the
 recovery phrase (`native_lock.rs`). Each value below is tagged as other bytes.
 An opener's keys come from its seed as a device's come from `identity.key`.
 
-**The phrase's word for an opener,** 138 bytes, stands inside both records:
+**The phrase's word for an opener,** 139 bytes, stands inside both records:
 
 ```text
 date       8    when the phrase gave it, in seconds since 1970
@@ -1083,33 +1083,37 @@ whose      32   the key of the device whose the opener is, or the phrase's own
 of         1    0 the opener is gone, 1 a device's, 2 the person's own
 keeper     1    what keeps the seed: 1 a TPM, 2 a Secure Enclave, 3 the
                 recovery phrase
+asks       1    what the opener asks before it opens: 1 nothing, 255 that the
+                phrase is typed. A higher number asks for more
 opener     32   the opener's key
-signature  64   the phrase's, over `cordelia v2 opener` and the 74 bytes above
+signature  64   the phrase's, over `cordelia v2 opener` and the 75 bytes above
 ```
 
-**The record of an opener,** 1,388 bytes (`SECRET_OPENER_RECORD_BYTES`):
+**The record of an opener,** 1,389 bytes (`SECRET_OPENER_RECORD_BYTES`):
 
 ```text
 form       1    1
-word       138  the phrase's word for it
+word       139  the phrase's word for it
 kem        1249 the opener's ML-KEM key, signed by the opener as a device
                 signs its own (§9.7, `kem/`)
 ```
 
-**The record that an opener is gone,** 139 bytes, under the same name: the form (1)
+**The record that an opener is gone,** 140 bytes, under the same name: the form (1)
 and a later word for it, whose `of` is 0.
 
-**The record of a value,** 245 to 14,097 bytes
+**The record of a value,** 246 to 43,186 bytes
 (`SECRET_NATIVE_RECORD_MAX_BYTES`):
 
 ```text
 form       1    1
-word       138  the phrase's word for the opener that signed the record
+word       139  the phrase's word for the opener that signed the record
 set by     32   the key of the device that set the value
-asks       1    what the secret asks before it opens: 1 is nothing
+asks       1    what the secret asks before it opens, by the numbers of the
+                word: 1 is nothing
 date       8    when the value was set, in seconds since 1970
-count      1    how many copies: 1 to 8. 0 is a name that was removed, and then
-                the signature follows
+count      1    how many copies: 1 to 32, of which this version writes 8 at
+                most. 0 is a name that was removed, and then the signature
+                follows
 hash       32   SHA-256 of `cordelia v2 secret hash`, the value's key (32
                 random bytes) and the value
 value           what is left: AES-256-GCM under that key, a nonce (12), the
@@ -1122,7 +1126,7 @@ signature  64   the opener's, over `cordelia v2 secret signed`, the hash of the
 
 - **The hash of the name** is SHA-256 of the entry's whole name, `value/` with
   it. The seal of the value has as its additional data `cordelia v2 secret
-  value`, the same hash and the 213 bytes above the value. The purpose of a
+  value`, the same hash and the 214 bytes above the value. The purpose of a
   copy's seal is `cordelia v2 secret key`, the opener's key and the same hash.
 - **No length is written:** the copies are the last 1,212 bytes for each, and the
   value is what is between them and the hash.
@@ -1132,24 +1136,26 @@ signature  64   the opener's, over `cordelia v2 secret signed`, the hash of the
   for the name that the record is under, and the opener signed the ML-KEM key. One
   whose word has `of` 0 has no ML-KEM key, and any other has one.
   The name is `opener/phrase` where `whose` is the phrase's key, and else
-  `opener/` and `whose`, written `cordelia_pk1...`.
+  `opener/`, `whose`, written `cordelia_pk1...`, `/` and `asks` as a decimal number
+  with nothing before it: `opener/cordelia_pk1.../1`.
 - **A value stands** where the phrase signed the word, and the opener of that
-  word signed the record for this name, and the word's `of` is not 0. `set by` is
+  word signed the record for this name, the word's `of` is not 0, and the record's
+  `asks` is not 0 and no more than the word's. `set by` is
   `whose` of the word, but under the phrase's own, where it is what the record says. So
   whoever has the phrase's public key can judge it. What comes after `value/` is a
   secret's name.
-- **Refused:** a form that is not 1, `asks` 0, any `asks` but 1 where the word's
-  `keeper` is 1 or 2, an opener's key that is not a
-  usable public key, two copies for one opener, and a value of no bytes. A value
-  of `of` or `keeper` that a reader does not know is not refused: the phrase
-  signed it. Nor is one of `asks`: it is judged, kept and carried, and not opened.
-- **Of two that stand under one name,** one that `asks` for something (any but 1)
-  counts over one that does not, then the one with the later date counts, then
-  the one whose word is later, and then the one whose bytes have the higher
-  hash. The entry's revision says nothing of it. An opener's record has the date
-  of its word alone. One with a date more than a day after the time that another
-  node agreed to (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet
-  (`native_lock::judge`).
+- **Refused:** a form that is not 1, a word whose `asks` is 0, an opener's key that
+  is not a usable public key, two copies for one opener, and a value of no bytes. An
+  `of`, a `keeper` or an `asks` of a word that a reader does not know is not refused:
+  the phrase signed it. Nor is a value with such an `asks`: it is judged, kept and
+  carried, and not opened.
+- **Of two that stand under one name,** the one whose `asks` is the higher number
+  counts, then the one with the later date, then the one whose word is later, and then
+  the one with the higher SHA-256 of the whole record, as a number of 32 bytes, the
+  higher byte first. The entry's revision says nothing of it. An opener's record has
+  the `asks` and the date of its word, one that is gone too. One whose date, or the date
+  of whose word, is more than a day after the time that another node agreed to
+  (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet (`native_lock::judge`).
 - **A device's store keeps an entry under such a name that says the value that
   counts,** and at most its own last one beside it. Under any other name it keeps the
   last entry of each key (§10.1).
