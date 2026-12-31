@@ -14,8 +14,12 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::chip::{Does, StandInChip};
-use common::{BIN, guarded};
+use common::*;
+use cordelia_api::native_lock::setup::its_block;
+use cordelia_api::native_lock::{Kept, When, keep, openers, record};
 use cordelia_crypto::identity::{NodeIdentity, SignedKemKey};
+use cordelia_crypto::native_lock::{Native, NotOpened, Opener};
+use cordelia_crypto::phrase::Phrase;
 
 /// Start `command`, ask it `question`, and close its input.
 fn asked(mut command: Command, question: &[u8]) -> Child {
@@ -151,5 +155,222 @@ fn the_short_process_answers_nothing_else() {
         .output()
         .unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("logout") && !help.contains("seed"), "{help}");
+    assert!(help.contains("logout"), "{help}");
+    assert!(!help.contains("seed") && !help.contains("setup"), "{help}");
+}
+
+// ── `cordelia secret setup` ──────────────────────────────────────────
+
+const TOKEN: &str = "value/github-token";
+const VALUE: &[u8] = b"an invented value";
+
+/// A device with secrets on, which `relay` knows, started with `vars`.
+fn with_secrets_on(name: &'static str, relay: &Node, vars: &[(&str, &str)]) -> Node {
+    let mut device = node(name, "personal", Some(relay.p2p));
+    let mut config = std::fs::read_to_string(device.config()).unwrap();
+    config.push_str("[secrets]\nenabled = true\n");
+    std::fs::write(device.config(), config).unwrap();
+    device.start_given(vars);
+    wait_for("healthy", &[&device], 30, || healthy(&device));
+    device
+}
+
+/// `cordelia secret setup` on `device` at a terminal, by the program at `program`, with `chip`
+/// in the place of the service.
+fn sets_up(device: &Node, chip: &StandInChip, program: &str, vars: &[(&str, &str)]) -> AtTerminal {
+    let own = device.command_for(vars, &["secret", "setup"]);
+    let arguments: Vec<&str> = own.get_args().map(|one| one.to_str().unwrap()).collect();
+    let mut command = chip.in_the_place_of_the_service(program, &arguments);
+    for (variable, value) in own.get_envs() {
+        match value {
+            Some(value) => command.env(variable, value),
+            None => command.env_remove(variable),
+        };
+    }
+    AtTerminal::running(device.name, command, &[], None)
+}
+
+fn db_of(device: &Node) -> rusqlite::Connection {
+    cordelia_storage::db::open(&device.data_dir().join("cordelia.db")).unwrap()
+}
+
+/// The opener whose seed `chip` was given last.
+fn opener_of(chip: &StandInChip) -> NodeIdentity {
+    let seed: [u8; 32] = chip.seeds().last().unwrap()[..].try_into().unwrap();
+    NodeIdentity::from_seed(seed).unwrap()
+}
+
+/// What `opener` reads of the value on `device`.
+fn opens(device: &Node, phrase: &Phrase, opener: &NodeIdentity) -> Result<Vec<u8>, NotOpened> {
+    let record = record(&db_of(device), TOKEN).unwrap().unwrap();
+    let value = Native::read(&phrase.public_key().unwrap(), TOKEN, &record).unwrap();
+    value.open(opener).map(|value| value.to_vec())
+}
+
+/// The opener on `device` whose key is that of `opener`.
+fn named_on(device: &Node, opener: &NodeIdentity) -> Option<Opener> {
+    let named = openers(&db_of(device)).unwrap().into_iter();
+    let mut its = named.filter(|one| *one.word().opener() == opener.public_key());
+    its.next()
+}
+
+/// The processes that `pid` started, with the command line of each.
+fn started_by(pid: u32) -> Vec<(u32, String)> {
+    let of = Command::new("ps")
+        .args(["-o", "pid=,args=", "--ppid", &pid.to_string()])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(of.stdout).unwrap();
+    let one = |line: &str| {
+        let (pid, args) = line.trim().split_once(' ')?;
+        Some((pid.parse().ok()?, args.trim().to_string()))
+    };
+    said.lines().filter_map(one).collect()
+}
+
+/// Send `signal` to the process of `node`, which this test started.
+fn send(node: &Node, signal: libc::c_int) {
+    let pid = node.child.as_ref().unwrap().id() as libc::pid_t;
+    assert!(pid > 1);
+    // SAFETY: a signal to one process that is this test's own.
+    assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+}
+
+/// **`setup` on a first laptop, from end to end** (rules 2 and 3), with real nodes: the chip
+/// first, then the relay, then the phrase, and the node keeps all of it. The command is
+/// guarded, and so is the short process that it starts, which is the very program that runs,
+/// also where an update has taken it from the disk meanwhile. The seed is in no file and in no
+/// word of either. A `setup` that finds no relay stops before the phrase, and the opener that
+/// was there still works.
+#[test]
+fn a_first_laptop_is_set_up_and_a_refused_setup_takes_nothing_from_it() {
+    let mut relay = relay_started();
+    let mut laptop = with_secrets_on("laptop", &relay, &[]);
+    let words = makes_a_phrase(&laptop, "laptop");
+
+    // The program is run from a second name of it, which goes while the command waits for its
+    // node, before it starts the short process.
+    let second = format!("cordelia-{}", std::process::id());
+    let second = std::path::Path::new(BIN).with_file_name(second);
+    std::fs::hard_link(BIN, &second).unwrap();
+    let chip = StandInChip::that(Does::as_a_chip());
+    chip.holds_its_answers();
+    send(&laptop, libc::SIGSTOP);
+    let mut at = sets_up(&laptop, &chip, second.to_str().unwrap(), &[]);
+    wait_for("the command runs", &[], 20, || {
+        let line = std::fs::read(format!("/proc/{}/cmdline", at.pid())).ok()?;
+        let program = second.to_str().unwrap().as_bytes();
+        line.starts_with(program).then_some(())
+    });
+    std::fs::remove_file(&second).unwrap();
+    send(&laptop, libc::SIGCONT);
+
+    chip.was_asked(1);
+    let short = started_by(at.pid());
+    assert_eq!(short.len(), 1, "{short:?}");
+    assert_eq!(short[0].1, "cordelia secret seed");
+    assert!(guarded(at.pid()).0 && guarded(short[0].0).0);
+    chip.goes_on();
+    at.says("No other device opens them.")
+        .says("type your recovery phrase");
+    at.types(&words);
+    let said = at.done();
+    assert!(said.contains("This device is set up."), "{said}");
+    assert!(said.contains("A relay has it"), "{said}");
+
+    let opener = opener_of(&chip);
+    let block = its_block(&db_of(&laptop)).unwrap().unwrap();
+    assert_eq!(block.key, opener.public_key());
+    assert!(chip.gave(&block.block));
+    let its = named_on(&laptop, &opener).expect("the opener counts");
+    assert_eq!((its.word().keeper(), its.word().asks()), (1, 1));
+    assert!(!has(said.as_bytes(), opener.seed()));
+    for (file, bytes) in files_under(laptop.dir.path()) {
+        assert!(!has(&bytes, opener.seed()), "{}", file.display());
+    }
+
+    // No relay: refused before the phrase, and nothing is changed.
+    relay.stop();
+    let before = record(&db_of(&laptop), "opener/phrase").unwrap();
+    let said = sets_up(&laptop, &chip, BIN, &[]).refused_within(Duration::from_secs(300));
+    assert!(said.contains("could not read any of your relays"), "{said}");
+    assert!(!said.contains("recovery phrase"), "{said}");
+    assert_eq!(chip.seeds().len(), 2);
+    assert_eq!(its_block(&db_of(&laptop)).unwrap().unwrap(), block);
+    assert_eq!(record(&db_of(&laptop), "opener/phrase").unwrap(), before);
+    assert!(named_on(&laptop, &opener).is_some());
+    laptop.stop();
+}
+
+/// **A second laptop opens what the first one set** (rule 3), with real nodes and a relay, where
+/// its clock is four minutes behind: one that is behind by less than five is a clock that a
+/// relay takes. Its words come a second after the first one's, and not four minutes before
+/// them. The first one still opens the value, sealed again, and with the wrong phrase
+/// nothing is done.
+#[test]
+fn a_second_laptop_whose_clock_is_behind_is_set_up() {
+    let relay = relay_started();
+    let mut laptop = with_secrets_on("laptop", &relay, &[]);
+    let words = makes_a_phrase(&laptop, "laptop");
+    let phrase = Phrase::parse(&words).unwrap();
+    let chips = [0, 1].map(|_| StandInChip::that(Does::as_a_chip()));
+    let sets = |device: &Node, chip: &StandInChip, vars: &[(&str, &str)], words: &str| {
+        let mut at = sets_up(device, chip, BIN, vars);
+        at.says("type your recovery phrase").types(words);
+        at
+    };
+    let said = sets(&laptop, &chips[0], &[], &words).done();
+    assert!(said.contains("This device is set up."), "{said}");
+    let first = opener_of(&chips[0]);
+
+    // As `cordelia secret set` is to do it, by the node of the laptop.
+    laptop.stop();
+    let (db, now) = (db_of(&laptop), chrono::Utc::now().timestamp());
+    let to = openers(&db).unwrap();
+    let word = *named_on(&laptop, &first).unwrap().word();
+    let value = Native::set(&first, &word, TOKEN, now as u64, VALUE, &to).unwrap();
+    let own = NodeIdentity::from_file(&laptop.data_dir().join("identity.key")).unwrap();
+    let agreed = Some(now);
+    let kept = keep(&db, &own, TOKEN, value, When { now, agreed }).unwrap();
+    assert_eq!(kept, Kept::Yes);
+    drop(db);
+    laptop.start();
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock_behind(dir.path(), 240);
+    let behind = [("LD_PRELOAD", clock.as_str())];
+    let desktop = with_secrets_on("desktop", &relay, &behind);
+    adds(&laptop, &desktop, "desktop");
+    let all = [&relay, &laptop, &desktop];
+    let own = fingerprint_words(&laptop);
+
+    let another = a_phrase_of_words_that_nothing_else_says();
+    let said = sets(&desktop, &chips[1], &behind, &another).refused();
+    assert!(
+        said.contains("not the one that this device is under"),
+        "{said}"
+    );
+    assert_eq!(its_block(&db_of(&desktop)).unwrap(), None);
+
+    // The command has the node read the relay first: nothing is waited for here.
+    let said = sets(&desktop, &chips[1], &behind, &words).done();
+    assert!(
+        said.contains(&own) && said.contains("opens 1 secret now"),
+        "{said}"
+    );
+    let second = opener_of(&chips[1]);
+    assert_eq!(opens(&desktop, &phrase, &second).unwrap(), VALUE);
+    let word = *named_on(&desktop, &second).unwrap().word();
+    let of_the_first = *named_on(&desktop, &first).unwrap().word();
+    assert_eq!(word.date(), of_the_first.date() + 1, "its clock is behind");
+    wait_for("the laptop has the new seal", &all, 90, || {
+        opens(&laptop, &phrase, &second).ok()
+    });
+    assert_eq!(opens(&laptop, &phrase, &first).unwrap(), VALUE);
+}
+
+/// The words of the ID of `device`, as another device names it.
+fn fingerprint_words(device: &Node) -> String {
+    let key = cordelia_crypto::bech32::decode_public_key(&key_of(device)).unwrap();
+    cordelia_crypto::fingerprint::shown(&key)
 }

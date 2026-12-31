@@ -95,7 +95,6 @@ fn makes(chip: &Chip) -> Result<Answer, Refused> {
 // ── The side that starts it ──────────────────────────────────────────
 
 /// An opener that was just made, by what is public of it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the command setup reads it"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
     /// What the chip opens to the seed. The node keeps it.
@@ -107,7 +106,6 @@ pub struct Made {
 }
 
 /// Have a new seed made in a process of its own, and kept by the chip of this machine.
-#[expect(dead_code, reason = "the command setup calls it")]
 pub fn make() -> Result<Made, Refused> {
     let program = this_program().map_err(|_| Refused::Failed)?;
     let mut process = Command::new(program);

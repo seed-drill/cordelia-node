@@ -483,6 +483,8 @@ impl Node {
                         | "PATH"
                         | "CORDELIA_LOG_FORMAT"
                         | "CORDELIA_METRICS_LISTEN"
+                        // Its clock ([`clock_behind`]).
+                        | "LD_PRELOAD"
                 ),
                 "{}: a test node may not be started with {variable}",
                 self.name
@@ -1617,6 +1619,28 @@ pub fn wait_for<T>(
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// What a node or a command is given, as `LD_PRELOAD`, to have the clock of a machine that is
+/// `secs` seconds behind: a library of the test's own, made in `dir`. Nothing else of the
+/// machine changes. The clock that measures how long something takes is as it was.
+#[cfg(target_os = "linux")]
+pub fn clock_behind(dir: &std::path::Path, secs: u64) -> String {
+    let (source, library) = (dir.join("clock.c"), dir.join("clock.so"));
+    let code = format!(
+        "#define _GNU_SOURCE\n#include <sys/syscall.h>\n#include <time.h>\n#include <unistd.h>\n\
+         int clock_gettime(clockid_t which, struct timespec *now) {{\n\
+         int done = syscall(SYS_clock_gettime, which, now);\n\
+         if (done == 0 && which == CLOCK_REALTIME) now->tv_sec -= {secs};\nreturn done;\n}}\n"
+    );
+    std::fs::write(&source, code).unwrap();
+    let made = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .args([&library, &source])
+        .output()
+        .expect("a C compiler, which the build needs too");
+    assert!(made.status.success(), "{made:?}");
+    library.to_str().unwrap().to_string()
 }
 
 /// Whether the node answers, and is not in the middle of the copy of its

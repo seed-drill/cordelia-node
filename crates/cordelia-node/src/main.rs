@@ -259,6 +259,7 @@ fn main() -> Result<(), Said> {
             SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
             SecretCommand::Clear { file } => secret_cmd::clear(&cli.config, &file),
             SecretCommand::Removed => secret_cmd::removed(&cli.config),
+            SecretCommand::Setup => secret_cmd::setup(&cli.config),
             SecretCommand::Seed => secret_cmd::answers_with_a_seed(),
         },
         Some(Commands::Msg { what }) => match what {
@@ -5216,6 +5217,34 @@ mod tests {
             "cordelia-node/src/secret_cmd/seed.rs",
             include_str!("secret_cmd/seed.rs"),
             &["pub fn answers("],
+        ),
+        (
+            "cordelia-node/src/secret_cmd/setup.rs",
+            include_str!("secret_cmd/setup.rs"),
+            &[
+                "const THE_CHIP_FIRST",
+                "fn reads_says(",
+                "macro_rules! carries_them_all_the_same",
+                "fn not_kept_says(",
+                "const NO_RELAY_WAS_READ",
+                "fn not_read_says(",
+                "const IF_ANOTHER_HAS_NONE",
+                "fn no_place_says(",
+                "fn about_says(",
+                "const ANOTHER_PHRASE",
+                "const CHANGED_MEANWHILE",
+                "const NOT_KNOWN",
+                "fn not_opened_says(",
+                "fn left_says(",
+                "const A_NEWER_VERSION",
+                "fn done_says(",
+                "fn sent_says(",
+            ],
+        ),
+        (
+            "cordelia-api/src/native_lock/setup.rs",
+            include_str!("../../cordelia-api/src/native_lock/setup.rs"),
+            &["const NO_AGREED_TIME", "const NOT_ONE", "fn not_kept_says("],
         ),
         // What a removal asks at a vault (the same, rule 9).
         (

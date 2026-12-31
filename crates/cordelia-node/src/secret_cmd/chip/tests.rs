@@ -152,6 +152,8 @@ fn an_error_or_what_cannot_be_read_keeps_nothing() {
     let taken = json!({ "blob": BASE64.encode(block()), "data": BASE64.encode(SEED) });
     for does in [
         says(r#"{"error":"io.systemd.Credentials.BadFormat"}"#),
+        // systemd 262 has no parameters there, and 257 empty ones.
+        says(r#"{"error":"io.systemd.Credentials.BadFormat","parameters":{}}"#),
         says(r#"{"error":"io.systemd.Credentials.BadFormat","parameters":null}"#),
         says(r#"{"error":"io.systemd.System","parameters":{"errno":131,"origin":"linux"}}"#),
         says(&json!({ "error": "one", "parameters": taken }).to_string()),

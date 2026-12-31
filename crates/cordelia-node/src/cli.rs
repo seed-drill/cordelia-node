@@ -847,6 +847,12 @@ pub(crate) enum SecretCommand {
     ///
     /// It works with secrets off too.
     Removed,
+    /// Have the chip of this machine open the secrets that Cordelia keeps itself
+    ///
+    /// Run it in a terminal. It asks for your recovery phrase. It is not in the help until
+    /// there is a command that sets such a secret (decision 2026-12-22 (native lock)).
+    #[command(hide = true)]
+    Setup,
     /// The short process that has the seed of this device as an opener of secrets
     ///
     /// Cordelia starts it itself, asks it by a pipe, and reads its answer by a pipe

@@ -160,6 +160,12 @@ impl StandInChip {
         self.seen.0.lock().unwrap().connections
     }
 
+    /// Whether `block` is one that it gave for the last seed that it was given.
+    pub fn gave(&self, block: &[u8]) -> bool {
+        let last = self.seeds().len().checked_sub(1);
+        last.is_some_and(|last| block.get(16).map(|place| usize::from(*place)) == Some(last))
+    }
+
     /// The seeds that it was given.
     pub fn seeds(&self) -> Vec<Vec<u8>> {
         self.seen.0.lock().unwrap().seeds.clone()

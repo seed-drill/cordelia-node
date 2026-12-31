@@ -27,7 +27,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// What keeps a seed here, as the phrase's word for an opener says it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the command setup reads it"))]
 pub const KEEPER: u8 = SECRET_KEEPER_TPM;
 
 /// Why no chip keeps a seed, or gives one back.
