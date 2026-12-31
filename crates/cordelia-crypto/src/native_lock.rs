@@ -458,16 +458,27 @@ impl<'a> Native<'a> {
         name: &str,
         to: &[Opener],
     ) -> Result<Vec<u8>, CryptoError> {
+        let opened = self
+            .opens(phrase)
+            .map_err(|why| refused(&why.to_string()))?;
+        self.seals_again(&opened, (phrase, word), name, to)
+    }
+
+    /// [`Self::sealed_again`], of what `phrase` opened it to.
+    fn seals_again(
+        &self,
+        (key, value): &(ValueKey, Zeroizing<Vec<u8>>),
+        (phrase, word): (&NodeIdentity, &Word),
+        name: &str,
+        to: &[Opener],
+    ) -> Result<Vec<u8>, CryptoError> {
         let mut phrases = to.iter().filter(|one| one.is_the_phrase());
         let is_the_phrase = phrases.any(|one| one.word.opener == phrase.public_key());
         if !is_the_phrase || hash_of(name) != Some(self.name_hash) {
             return Err(refused("not the recovery phrase, or another name"));
         }
-        let (key, value) = self
-            .opens(phrase)
-            .map_err(|why| refused(&why.to_string()))?;
         let of_it = (&self.set_by, self.date);
-        Self::sealed((phrase, word), name, of_it, (&key, &value), to)
+        Self::sealed((phrase, word), name, of_it, (key, value), to)
     }
 
     fn sealed(
@@ -836,6 +847,8 @@ pub fn judge(came: Option<&Stands>, held: Option<&Stands>, agreed: Option<i64>) 
         _ => Judged::NotYet { date, by: came.by },
     }
 }
+
+pub mod setup;
 
 #[cfg(test)]
 mod tests;

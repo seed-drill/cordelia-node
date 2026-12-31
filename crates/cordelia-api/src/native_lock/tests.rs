@@ -1385,6 +1385,92 @@ fn one_opener_too_many_is_left_out_by_every_device() {
     }
 }
 
+/// **What a `setup` makes is kept, in the order in which it makes it** (rule 3): the
+/// phrase's opener, the new one, and the values. Values that came first would have a copy
+/// for an opener that nobody knows yet. An opener that asks for a touch gets no copy, so
+/// what `setup` seals to and what the node takes are one rule. **And what changed between
+/// the two is seen:** a value that was set meanwhile, and a device that was removed.
+#[test]
+fn what_setup_makes_is_kept_in_its_order() {
+    use cordelia_crypto::native_lock::setup::{Named, NewOpener, SetUp, set_up};
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    let of_devices = [0, 1, 2].map(|n| openers.record(n));
+    let asks = openers.asking_record(1, 100, 5);
+    for (name, record) in of_devices.iter().chain([&asks]) {
+        assert_eq!(keeps(&mut s, 0, name, record.clone()), Kept::Yes, "{name}");
+    }
+    let sealed = |s: &Several, name: &str, date: u64, said: &[u8]| {
+        let to = super::openers(&s[0].conn).unwrap();
+        let (writer, word) = &openers.of_a_device[0];
+        Native::set(writer, word, name, date, said, &to).unwrap()
+    };
+    let names = ["value/z", "value/a"];
+    for name in names {
+        let value = sealed(&s, name, 90, b"a value");
+        assert_eq!(keeps(&mut s, 0, name, value), Kept::Yes);
+    }
+    let held = |s: &Several, names: &mut dyn Iterator<Item = &str>| -> Vec<Named> {
+        let of = |name: &str| {
+            record(&s[0].conn, name)
+                .unwrap()
+                .map(|it| (name.into(), it))
+        };
+        names.filter_map(of).collect()
+    };
+    let chip = NodeIdentity::from_seed([77; 32]).unwrap();
+    // `setup` on device 0, by what it holds now.
+    let made = |s: &Several| -> SetUp {
+        let new = NewOpener {
+            device: s.key(0),
+            keeper: SECRET_KEEPER_TPM,
+            key: chip.public_key(),
+            kem: chip.signed_kem_key().unwrap(),
+        };
+        let of_devices = of_devices.iter().chain([&asks]).map(|(name, _)| &name[..]);
+        let its = held(s, &mut ["opener/phrase"].into_iter().chain(of_devices));
+        let values = held(s, &mut names.into_iter());
+        set_up(&s.phrase, &new, s.now as u64, &its, &values).unwrap()
+    };
+
+    let its = made(&s);
+    let (name, value) = its.records.last().unwrap().clone();
+    assert_eq!(keeps(&mut s, 0, &name, value), Kept::ForAnother);
+    for (name, record) in its.records {
+        assert_eq!(keeps(&mut s, 0, &name, record), Kept::Yes, "{name}");
+    }
+    let opens = |s: &Several, name: &str| {
+        let held = record(&s[0].conn, name).unwrap().unwrap();
+        let value = Native::read(&openers.phrase.public_key(), name, &held).unwrap();
+        assert_eq!((value.date(), *value.set_by()), (90, s.key(0)), "{name}");
+        value.open(&chip).unwrap().to_vec()
+    };
+    for name in names {
+        assert_eq!(opens(&s, name), b"a value");
+    }
+
+    // A value that is set while the phrase is typed stays, and is not lost to its old one.
+    let its = made(&s);
+    let newer = sealed(&s, "value/a", 91, b"a newer value");
+    assert_eq!(keeps(&mut s, 0, "value/a", newer.clone()), Kept::Yes);
+    let kept: Vec<Kept> = its
+        .records
+        .into_iter()
+        .map(|(name, record)| keeps(&mut s, 0, &name, record))
+        .collect();
+    let not = Kept::Not(Judged::NotLater);
+    assert_eq!(kept, [Kept::Yes, Kept::Yes, Kept::Yes, not]);
+    assert_eq!(record(&s[0].conn, "value/a").unwrap(), Some(newer));
+
+    // And no value is kept that a device could open which was removed meanwhile.
+    let its = made(&s);
+    s.change(0, &[0, 1], &[2]);
+    let kept = its.records.into_iter().skip(2);
+    for (name, record) in kept.collect::<Vec<_>>() {
+        assert_eq!(keeps(&mut s, 0, &name, record), Kept::ForAnother, "{name}");
+    }
+}
+
 /// A record that was sealed before a removal is not kept after it, where it has a copy for
 /// the removed device (the review's ninth finding). And a value that a newer version of
 /// Cordelia set, which asks for something that this one does not know, is not written over

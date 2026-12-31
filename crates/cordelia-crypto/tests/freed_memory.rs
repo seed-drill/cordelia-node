@@ -13,6 +13,7 @@ use cordelia_crypto::change_entry::{Earlier, ForPhrase, entry_of, open_for_phras
 use cordelia_crypto::ecies::{EciesEnvelope, ecies_decrypt_for, hkdf_sha256};
 use cordelia_crypto::hybrid::{self, KemKeys, Purpose};
 use cordelia_crypto::identity::NodeIdentity;
+use cordelia_crypto::native_lock::setup::{NewOpener, set_up};
 use cordelia_crypto::native_lock::{Native, Opener, Whose, Word};
 use cordelia_crypto::phrase::Phrase;
 use cordelia_crypto::share::{Card, Relays, Share};
@@ -270,4 +271,20 @@ fn a_value_of_the_native_lock_is_left_in_no_memory_that_is_freed() {
     });
     assert!(opened);
     assert_eq!(left, 0, "opening a value");
+    // And where `setup` seals it again to a new opener (rule 3).
+    let chip = NodeIdentity::generate().unwrap();
+    let new = NewOpener {
+        device: [7; 32],
+        keeper: 1,
+        key: chip.public_key(),
+        kem: chip.signed_kem_key().unwrap(),
+    };
+    let openers = [("opener/phrase".to_string(), record)];
+    let values = [("value/token".to_string(), value.clone())];
+    let mut made = None;
+    let left = left_by(|| made = Some(set_up(&phrase, &new, 2, &openers, &values).unwrap()));
+    let again = &made.unwrap().records[2].1;
+    let again = Native::read(&key, "value/token", again).unwrap();
+    assert_eq!(again.open(&chip).unwrap()[..], SECRET);
+    assert_eq!(left, 0, "sealing a value again");
 }
