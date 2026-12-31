@@ -1101,7 +1101,7 @@ kem        1249 the opener's ML-KEM key, signed by the opener as a device
 **The record that an opener is gone,** 140 bytes, under the same name: the form (1)
 and a later word for it, whose `of` is 0.
 
-**The record of a value,** 246 to 43,186 bytes
+**The record of a value,** 246 to 52,882 bytes
 (`SECRET_NATIVE_RECORD_MAX_BYTES`):
 
 ```text
@@ -1111,7 +1111,7 @@ set by     32   the key of the device that set the value
 asks       1    what the secret asks before it opens, by the numbers of the
                 word: 1 is nothing
 date       8    when the value was set, in seconds since 1970
-count      1    how many copies: 1 to 32, of which this version writes 8 at
+count      1    how many copies: 1 to 40, of which this version writes 8 at
                 most. 0 is a name that was removed, and then the signature
                 follows
 hash       32   SHA-256 of `cordelia v2 secret hash`, the value's key (32
@@ -1155,7 +1155,8 @@ signature  64   the opener's, over `cordelia v2 secret signed`, the hash of the
   higher byte first. The entry's revision says nothing of it. An opener's record has
   the `asks` and the date of its word, one that is gone too. One whose date, or the date
   of whose word, is more than a day after the time that another node agreed to
-  (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet (`native_lock::judge`).
+  (`SECRET_DATE_AHEAD_MAX_SECS`) does not count yet. What has the same two dates as
+  what is held is not judged by the clock again (`native_lock::judge`).
 - **A device's store keeps an entry under such a name that says the value that
   counts,** and at most its own last one beside it. Under any other name it keeps the
   last entry of each key (§10.1).

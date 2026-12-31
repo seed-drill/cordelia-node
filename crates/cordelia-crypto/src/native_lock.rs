@@ -35,7 +35,7 @@
 //! That an opener is gone is a record under the same name, with a later word: the form
 //! and that word alone, 140 bytes.
 //!
-//! **A value's record** ([`Native`]), 246 to 43,186 bytes, under `value/` and
+//! **A value's record** ([`Native`]), 246 to 52,882 bytes, under `value/` and
 //! the secret's name. The value is sealed once, under a key of its own, and that
 //! key to each opener:
 //!
@@ -46,7 +46,7 @@
 //! asks       1    what the secret asks before it opens, no more than the opener
 //!                 that signed the record: 1 is nothing
 //! date       8    when the value was set, in seconds since 1970
-//! count      1    how many copies: 1 to 32, of which this version writes 8 at
+//! count      1    how many copies: 1 to 40, of which this version writes 8 at
 //!                 most. 0 is a name that was removed, and then the signature
 //!                 follows
 //! hash       32   the SHA-256 of `cordelia v2 secret hash`, the value's key and
@@ -792,7 +792,8 @@ pub enum Judged {
 ///   of what would count here. A value whose signer's word is dated far ahead would
 ///   else win every tie, and no `setup` could seal it to a new opener.
 /// - **Without an agreed time nothing new counts.** What this device holds is
-///   not judged by the time again: it was, when it came.
+///   not judged by the time again: it was, when it came. Nor is what has the same two
+///   dates as that.
 pub fn judge(came: Option<&Stands>, held: Option<&Stands>, agreed: Option<i64>) -> Judged {
     let Some(came) = came else {
         return Judged::DoesNotStand;

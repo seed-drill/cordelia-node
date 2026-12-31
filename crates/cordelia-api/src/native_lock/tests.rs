@@ -1303,7 +1303,7 @@ fn the_phrase_has_its_place_among_the_openers_of_each_kind() {
     let phrase = ("opener/phrase".to_string(), phrase);
     assert_eq!(keeps_it(&mut s, phrase), Kept::Yes);
     for asks in [1, 100, 200] {
-        for n in most..40 {
+        for n in most..50 {
             let (name, record) = openers.of_the_persons_own((n, asks), 2, 90 - u64::from(n));
             given(&s, 0, &planted(&s, 0, 1, 1, &name, Value::Other(record)));
         }
@@ -1312,11 +1312,11 @@ fn the_phrase_has_its_place_among_the_openers_of_each_kind() {
     s.change(0, &[0, 1], &[]);
     assert_eq!(named(&s), SECRET_OPENERS_MAX);
     let each = [1, 100, 200].into_iter();
-    let others = each.flat_map(|asks| (1..40).map(move |n| (n, asks)));
+    let others = each.flat_map(|asks| (1..50).map(move |n| (n, asks)));
     let others = others.filter(|(n, asks)| has(&s, *n, *asks)).count();
     assert_eq!(others, SECRET_OPENERS_CARRIED_MAX - 1);
     for asks in [1, 100, 200] {
-        assert!(has(&s, 1, asks) && has(&s, 39, asks) && !has(&s, most, asks));
+        assert!(has(&s, 1, asks) && has(&s, 49, asks) && !has(&s, most, asks));
     }
 }
 
@@ -1507,7 +1507,10 @@ fn values_and_names_do_not_push_each_other_out() {
     };
     keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, 90, "first"));
     // The channel is full of what nobody here knows, beside that and the phrase.
-    assert_eq!(floods(&s, "x/", 1_400), SECRETS_HELD_MAX - 2);
+    assert_eq!(
+        floods(&s, "x/", SECRETS_HELD_MAX + 20),
+        SECRETS_HELD_MAX - 2
+    );
     for n in 0..2 * SECRETS_MAX - 1 {
         let name = format!("value/n{n:03}");
         let record = match n < SECRETS_MAX - 1 {

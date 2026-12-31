@@ -784,8 +784,8 @@ fn a_count_or_a_length_past_its_bound_does_not_stand() {
     }
     // As many copies as this version writes, more, as many as it reads, and one more. One
     // opener twice.
-    let many: Vec<u8> = (0..=32).collect();
-    for (count, is_one) in [(8, true), (9, true), (32, true), (33, false)] {
+    let many: Vec<u8> = (0..=40).collect();
+    for (count, is_one) in [(8, true), (9, true), (40, true), (41, false)] {
         assert_eq!(stands(count, 4124, &many[..usize::from(count)]), is_one);
     }
     assert!(!stands(255, 29, &eight));
@@ -849,12 +849,12 @@ fn what_a_writer_may_not_seal_is_refused() {
     let twice = [all[0].clone(), all[1].clone(), all[1].clone()];
     assert!(set(b"x", &twice).is_err(), "one opener twice");
 
-    // The most of everything stands. The longest that is read has 24 copies more.
+    // The most of everything stands. The longest that is read has 32 copies more.
     let largest = set(&[7; 4096], &all[..8]).unwrap();
     assert_eq!(largest.len(), 14_098);
     assert_eq!(
         SECRET_NATIVE_RECORD_MAX_BYTES,
-        14_098 + 24 * SECRET_COPY_BYTES
+        14_098 + 32 * SECRET_COPY_BYTES
     );
     let value = person.reads(TOKEN, &largest).unwrap();
     assert_eq!(value.open(&person.of_the_phrase.0).unwrap()[..], [7; 4096]);

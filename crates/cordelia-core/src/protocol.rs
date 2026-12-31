@@ -3765,14 +3765,14 @@ pub const SECRET_NATIVE_VALUE_MAX_BYTES: usize = 4096;
 pub const SECRET_OPENERS_MAX: usize = 8;
 
 /// The most copies that a value's record may have where it is read (rule 1): one for each
-/// device that a person can have. It is more than this version writes
-/// ([`SECRET_OPENERS_MAX`]), so that a later one can write more, and this one does not
-/// refuse its values and keep the old ones.
-pub const SECRET_COPIES_READ_MAX: usize = 32;
+/// device that a person can have, and 8 for the phrase and keys of the person's own. It is
+/// more than this version writes ([`SECRET_OPENERS_MAX`]), so that a later one can write
+/// more, and this one does not refuse its values and keep the old ones.
+pub const SECRET_COPIES_READ_MAX: usize = MAX_CHANGE_DEVICES + SECRET_OPENERS_MAX;
 
-/// The most openers that go along at a change of devices (rule 4): as many as a record may
-/// have copies, of each kind. A device can have one of each, and three are planned
-/// (section 5).
+/// The most openers that go along at a change of devices (rule 4), counted in all: three
+/// times as many as a record may have copies. A device can have one of each kind, and
+/// three kinds are planned (section 5).
 pub const SECRET_OPENERS_CARRIED_MAX: usize = 3 * SECRET_COPIES_READ_MAX;
 
 /// What a secret asks before it opens, and what an opener asks (rules 1, 3 and 5):
@@ -3853,8 +3853,7 @@ pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
 const _: () = assert!(SECRET_WORD_BYTES == 139);
 const _: () = assert!(SECRET_OPENER_RECORD_BYTES == 1389);
 const _: () = assert!(SECRET_COPY_BYTES == 1212);
-const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 43_186);
-const _: () = assert!(SECRET_COPIES_READ_MAX == MAX_CHANGE_DEVICES);
+const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 52_882);
 const _: () = assert!(
     SECRET_VALUE_PREFIX.len() + SECRET_NAME_MAX_BYTES + SECRET_NATIVE_RECORD_MAX_BYTES
         <= MAX_ENTRY_NAME_AND_VALUE_BYTES
@@ -5785,15 +5784,15 @@ mod tests {
         assert_eq!(SECRETS_MAX, 128);
         assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
         assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
-        assert_eq!(SECRETS_HELD_MAX, 1384);
-        assert_eq!(SECRETS_LOCKED_MAX, 360);
+        assert_eq!(SECRETS_HELD_MAX, 1408);
+        assert_eq!(SECRETS_LOCKED_MAX, 384);
         assert_eq!(SECRETS_OTHERS_CARRIED_MAX, 512);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
         assert_eq!(SECRET_LOGINS_SEEN_MAX, 64);
-        assert_eq!(SECRET_PLACES_SEEN_MAX, 1384);
+        assert_eq!(SECRET_PLACES_SEEN_MAX, 1408);
         assert_eq!(SECRET_VAULTS_SHOWN_MAX, 16);
         assert_eq!(SECRET_FORM_DEVICE, 1);
         assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
@@ -5843,8 +5842,8 @@ mod tests {
         assert!(SECRET_PHRASE_OPENER_NAME.starts_with(SECRET_OPENER_PREFIX));
         assert_eq!((SECRET_FORM_NATIVE, SECRET_FORM_OPENER), (1, 1));
         assert_eq!(SECRET_NATIVE_VALUE_MAX_BYTES, 4096);
-        assert_eq!((SECRET_OPENERS_MAX, SECRET_COPIES_READ_MAX), (8, 32));
-        assert_eq!(SECRET_OPENERS_CARRIED_MAX, 96);
+        assert_eq!((SECRET_OPENERS_MAX, SECRET_COPIES_READ_MAX), (8, 40));
+        assert_eq!(SECRET_OPENERS_CARRIED_MAX, 120);
         assert_eq!((SECRET_ASKS_NOTHING, SECRET_ASKS_THE_PHRASE), (1, u8::MAX));
         assert_eq!(SECRET_DATE_AHEAD_MAX_SECS, 24 * 60 * 60);
         assert_eq!(
@@ -5869,7 +5868,7 @@ mod tests {
         assert_eq!(SECRET_COPY_BYTES, 1212);
         assert_eq!(
             SECRET_NATIVE_RECORD_MAX_BYTES,
-            246 + 60 + SECRET_NATIVE_VALUE_MAX_BYTES + 32 * SECRET_COPY_BYTES
+            246 + 60 + SECRET_NATIVE_VALUE_MAX_BYTES + 40 * SECRET_COPY_BYTES
         );
         // Two honest clocks are far closer than a day (rule 4).
         const { assert!(SECRET_DATE_AHEAD_MAX_SECS > 100 * MAX_CLOCK_SKEW_SECS) };

@@ -4592,7 +4592,7 @@ secret can sit out.
 more often for nothing. **If you raise it:** such a device hears of the first
 secret later.
 
-### SECRETS_HELD_MAX = 1384
+### SECRETS_HELD_MAX = 1408
 
 **Rationale:** the most names of any kind that a device holds in the channel of
 the names (rule 8). A device that was taken over can sign as many as it likes,
@@ -4693,7 +4693,7 @@ time, and leaves as many again.
 **If you lower it:** the login that works can be one that was not noted, for a
 person who logs in often. **If you raise it:** a thief can make the list longer.
 
-### SECRET_PLACES_SEEN_MAX = 1384
+### SECRET_PLACES_SEEN_MAX = 1408
 
 **Rationale:** the most places of the names of secrets that a device keeps of each
 key that signed them, those that it saw first (rule 9). A removal asks to change the
@@ -4963,30 +4963,35 @@ refuses a longer one.
 **If you lower it:** `setup` refuses sooner. **If you raise it:** each value is
 longer. A reader of today takes up to `SECRET_COPIES_READ_MAX`.
 
-#### SECRET_COPIES_READ_MAX = 32
+#### SECRET_COPIES_READ_MAX = 40
 
 **Rationale:** the most copies in a value's record that is read (rule 1). It is more
 than is written, since a reader comes first (decision 2026-12-24 (no clean break)): a
 version that refused a ninth copy would keep the value from before, and say nothing.
 
-**Derivation:** `MAX_CHANGE_DEVICES`: as many as a person can have devices. The record
-is 43,186 bytes then, and fits in an entry (`MAX_ENTRY_NAME_AND_VALUE_BYTES`).
+**Derivation:** `MAX_CHANGE_DEVICES` and `SECRET_OPENERS_MAX`: one for each device that a
+person can have (32), and 8 for the phrase and keys of the person's own. The record is
+52,882 bytes then, and fits in an entry (`MAX_ENTRY_NAME_AND_VALUE_BYTES`).
 
 **If you lower it:** a later version cannot write more. **If you raise it:** over 47
-copies the longest value does not fit in an entry.
+copies the longest value does not fit in an entry. **A version that writes
+many more than 8** has to look at a relay's room first: with more than about 25 copies
+an entry takes 64 KB, there can be 128 values, each device sends its own copy of each,
+and a channel has 16 MB at a relay.
 
-#### SECRET_OPENERS_CARRIED_MAX = 96
+#### SECRET_OPENERS_CARRIED_MAX = 120
 
 **Rationale:** the most openers that go along at a change of devices (rule 4). Each is
 the phrase's own word, so no thief can add one.
 
 **Derivation:** `SECRET_COPIES_READ_MAX` for each of three kinds: one that opens unasked,
-one for a touch that lasts for a day, and one for a touch each time (section 5).
+one for a touch that lasts for a day, and one for a touch each time (section 5). They
+are counted in all, and not by kind.
 
 **If you lower it:** a person whose devices have openers of three kinds loses some at a
 change. **If you raise it:** `SECRETS_LOCKED_MAX` has to follow.
 
-#### SECRETS_LOCKED_MAX = 360
+#### SECRETS_LOCKED_MAX = 384
 
 **Rationale:** the places that the names of the lock have for themselves in
 `:secrets`: above `SECRETS_HELD_MAX` at the door of a device, and beside every
@@ -5044,7 +5049,7 @@ them there is room for each kind in its order: the plan is 100 for a touch that 
 a day and 200 for a touch each time, and only the order binds. A reader judges, keeps and
 carries a value with any number, and one of today opens 1 alone.
 
-#### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 43186
+#### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 52882
 
 **Derivation:** the sums of their fields. A word is a date (8), whose it is (32),
 three bytes, a key (32) and a signature (64). An opener's record is a form (1), the
@@ -5052,7 +5057,7 @@ word, and a signed ML-KEM key (`SIGNED_KEM_KEY_BYTES`, 1,249). That of one that 
 is the form and the word. A copy is an opener's
 key (32) and the value's key under a hybrid seal (32 and 1,148). A value's record is a
 form (1), a word, who set it (32), what it asks (1), a date (8), a count (1), a hash
-(32), the value under its key (4,096 and 28), 32 copies, and a signature (64). With the
+(32), the value under its key (4,096 and 28), 40 copies, and a signature (64). With the
 8 copies that this version writes it is 14,098.
 
 ---

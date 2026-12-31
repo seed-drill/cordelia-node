@@ -516,7 +516,10 @@ fn a_device_that_was_taken_over_cannot_fill_the_channel() {
         let now = s.tick();
         crate::take::take(&s[n].conn, &s[n].identity, &value, now).unwrap();
     }
-    assert_eq!(floods(&mut s, 2, 0, "x/", 1_400), SECRETS_HELD_MAX - 3);
+    assert_eq!(
+        floods(&mut s, 2, 0, "x/", SECRETS_HELD_MAX + 20),
+        SECRETS_HELD_MAX - 3
+    );
     assert_eq!(holds(&s[0]), SECRETS_HELD_MAX);
     adds(&mut s, 1, "db", "b");
     adds(&mut s, 1, "new", "a");
