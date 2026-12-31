@@ -99,11 +99,11 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
 
   What only the database took in since the upgrade is lost, such as settings and
   what was not sent yet. What your relays hold comes back, and your memory files
-  stay. **Change no memory file until the status says `memory synced`:** a version
-  up to `v0.2.0-beta.1` can send before it has read your relays. Such a version
-  has no list of what never syncs either. Where such a folder was mapped before
-  the upgrade, it syncs again. Once the older version runs, unmap it there with
-  `cordelia sync unmap <folder>`.
+  stay. **Change no memory file until `cordelia status` says `synced` beside
+  `Memory:`.** A version up to `v0.2.0-beta.1` can send before it has read your
+  relays. Such a version has no list of what never syncs either. Where such a
+  folder was mapped before the upgrade, it syncs again. Once the older version
+  runs, unmap it there with `cordelia sync unmap <folder>`.
 - **The copy goes sooner when you take something away.** That is each change to
   your devices (a removal, a renewal, a recovery, `settle`), a shared channel
   dropped or moved from, a folder that you unmap, `cordelia history drop`,
