@@ -283,10 +283,15 @@ pub(crate) fn saw(
 
 // ── What a removal asks ──────────────────────────────────────────────
 
-/// Whether this device knows of any secret: a name in the channel whose ID is
-/// `channel` or in none, or what it kept of a name, a login or a run.
-pub(crate) fn knows_any(conn: &Connection, channel: &[u8; 32]) -> Result<bool, PersonError> {
-    Ok(crate::secret_names::has_any(conn, channel)? || kept::knows_any(conn)?)
+/// Whether this device knows of any secret that can be in a vault: a name in the
+/// channel whose secret is `secret` or in none, or what it kept of a name, a login or
+/// a run. **A value that Cordelia keeps itself is none:** nothing is to be done for it
+/// at a vault (decision 2026-12-22 (native lock), rule 6).
+pub(crate) fn knows_any(conn: &Connection, secret: &[u8; 32]) -> Result<bool, PersonError> {
+    // The channel first: a fault in what is kept beside it holds up no answer.
+    Ok(crate::native_lock::has_another(conn, secret)?
+        || !cordelia_storage::secrets::apart(conn)?.is_empty()
+        || kept::knows_any(conn)?)
 }
 
 /// The person removed `devices` here: they are reminded of each. `takes` are those

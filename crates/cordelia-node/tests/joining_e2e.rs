@@ -1594,13 +1594,12 @@ fn a_removed_device_still_listed_is_never_handed_the_new_channel() {
         wait_for("Bob's node takes the channel", &all, 300, || {
             channel_of(&bob, NAME)
         });
-        wait_for("the desktop holds the channel", &all, 300, || {
-            channel_of(&desktop, NAME)
-        });
-        subscribes_in(&desktop, &desktop_clone, &[], "which you have");
+        // Bob's key too: `subscribe` shows whom the channel is shared with, and does
+        // nothing where that changed before the yes.
         wait_for("the desktop holds every key", &all, 300, || {
             (channel_of(&desktop, NAME)?["keys"] == 3).then_some(())
         });
+        subscribes_in(&desktop, &desktop_clone, &[], "which you have");
     }
 
     // Bob's device and Alice's laptop are off; her desktop removes the

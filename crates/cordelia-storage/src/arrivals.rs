@@ -264,6 +264,45 @@ fn keep_to_the_bound(
     Ok(())
 }
 
+/// Make room for one more event of the file `slot` in `channel`, where it is at its
+/// bound: **one from the middle goes, and the next takes over the version before it.**
+/// It is the first there that the next one's signer signed too, so that no other's
+/// version is lost as one to go back to, whoever signed a thousand events over it.
+/// Where no two there are of one signer, it is the one in the middle.
+pub fn thin(conn: &Connection, channel: &[u8; 32], slot: &[u8; 32]) -> Result<(), CordeliaError> {
+    let thinned = || -> rusqlite::Result<()> {
+        if counted(conn, channel, slot)? < MAX_FILE_ARRIVALS as i64 {
+            return Ok(());
+        }
+        let mut events = conn.prepare(
+            "SELECT s.place, s.hash, a.signer FROM file_arrivals_stored s
+             JOIN file_arrivals a ON a.stored = s.place
+             WHERE s.channel_id = ?1 AND s.slot = ?2 ORDER BY s.place",
+        )?;
+        let events = events.query_map(params![channel.as_slice(), slot.as_slice()], |row| {
+            Ok((row.get(0)?, [row.get(1)?, row.get(2)?]))
+        })?;
+        let events: Vec<(i64, [Vec<u8>; 2])> = events.collect::<rusqlite::Result<_>>()?;
+        let middle = events.len() / 2;
+        let mut pairs = events[middle..].windows(2);
+        let pair = pairs.find(|pair| pair[0].1 == pair[1].1);
+        let Some([(goes, _), (next, _)]) = pair.or(events[middle..].windows(2).next()) else {
+            return Ok(());
+        };
+        conn.execute(
+            "UPDATE file_arrivals_stored SET (before_author, before_rev, before_delete,
+                 before_content, before_author_sig, before_channel_sig) =
+                 (SELECT before_author, before_rev, before_delete, before_content,
+                      before_author_sig, before_channel_sig
+                  FROM file_arrivals_stored WHERE place = ?1)
+             WHERE place = ?2",
+            params![goes, next],
+        )?;
+        drop_event(conn, *goes)
+    };
+    thinned().map_err(storage)
+}
+
 fn drop_event(conn: &Connection, place: i64) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM file_arrivals WHERE stored = ?1",
@@ -1076,5 +1115,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(of_file(&conn, &c, &s).unwrap().0.len(), MAX_FILE_ARRIVALS);
+    }
+
+    /// **However many events one device makes, no other's version is forgotten that they
+    /// stand over** ([`thin`]; decision 2026-12-22 (native lock), rule 4): not where it is
+    /// the oldest of all, nor where the middle of what is kept passes over it.
+    #[test]
+    fn room_is_made_in_the_middle_of_what_one_device_sent() {
+        let conn = db::open_in_memory().unwrap();
+        let (c, s) = ([1u8; 32], [2u8; 32]);
+        let version = |rev: u64| Entry {
+            channel: c,
+            slot: s,
+            author: [7; 32],
+            rev,
+            delete: false,
+            content: vec![rev as u8],
+            author_signature: [8; 64],
+            channel_signature: [9; 64],
+        };
+        for at in 0..2_000 {
+            let by = if at < 700 { 5 } else { 6 };
+            thin(&conn, &c, &s).unwrap();
+            let before = version(at as u64);
+            let (before, by) = (Some(&before), [arrival(by)]);
+            note(&conn, &c, &s, 2, &[2; 16], at, &[], before, None, &by).unwrap();
+        }
+        let (events, dropped) = of_file(&conn, &c, &s).unwrap();
+        assert_eq!((events.len(), dropped.len()), (MAX_FILE_ARRIVALS, 0));
+        let before = |at: usize| events[at].before.clone();
+        let theirs = events.iter().position(|one| one.arrivals == [arrival(6)]);
+        assert_eq!(before(theirs.unwrap()), Some(version(700)));
+        assert_eq!(before(0), Some(version(0)));
+        assert_eq!(before(MAX_FILE_ARRIVALS - 1), Some(version(1_999)));
     }
 }

@@ -73,7 +73,9 @@ pub(crate) struct KeptReading {
     pub(crate) lists: usize,
     /// The relays that fell short in the last reading ([`fell_short`]).
     pub(crate) short: Vec<String>,
-    /// Every removed key: the entries of any other are not kept.
+    /// Every removed key: the entries of any other are not kept, but in the channel
+    /// `:secrets`. There another device can have signed what a removed one set (decision
+    /// 2026-12-22 (native lock), rule 4).
     removed: HashSet<[u8; 32]>,
     /// How far the new channel is read, where it is read through the door.
     new_over: Option<Over>,
@@ -337,6 +339,7 @@ impl KeptReading {
             self.takes_of_the_new(&read.next().unwrap_or_default())?;
         }
         let removed = &self.removed;
+        let of_secrets = self.name.as_deref() == Some(SECRETS_CHANNEL_NAME);
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         for (n, read) in more.iter().zip(read) {
             let (over, of_it) = (&mut self.over[*n], &mut self.left[*n]);
@@ -349,7 +352,7 @@ impl KeptReading {
             // it, and is counted: so it is looked at before the keys are,
             // since an entry of any other key is counted nowhere.
             over.takes(&read, &mut of_it.entries, |entry| {
-                Ok(!sweeps.took(&conn, entry)? && removed.contains(&entry.author))
+                Ok(!sweeps.took(&conn, entry)? && (of_secrets || removed.contains(&entry.author)))
             })?;
             of_it.said = over.said();
         }

@@ -691,6 +691,23 @@ pub fn author_entry(
     .map_err(storage)
 }
 
+/// Whether the store holds an entry from `author` in a channel that it took
+/// after the place `after_seq`.
+pub fn author_wrote_after(
+    conn: &Connection,
+    channel: &[u8; 32],
+    author: &[u8; 32],
+    after_seq: i64,
+) -> Result<bool, CordeliaError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM entries
+                        WHERE channel_id = ?1 AND seq > ?2 AND author = ?3)",
+        params![channel.as_slice(), after_seq, author.as_slice()],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 /// Every entry that the store holds from `author` in a channel, as it is
 /// stored, in the order the store took them: whoever is handed one checks
 /// it.

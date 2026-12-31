@@ -35,6 +35,7 @@ use cordelia_storage::person::{self as held_rows, State};
 
 use crate::adding::{Accepted, Added, accept, add_device};
 use crate::carry::{Allows, Word};
+use crate::native_lock::When;
 use crate::own_read::ReadId;
 use crate::person::{
     Applied, Held, Shown, applied_name, applied_secret, first_statement, followed_entry, held,
@@ -621,9 +622,14 @@ impl Several {
         given.extend(kept.map(|entry| entry.check().unwrap()));
         given.extend(self[from].stored());
         let to = &self[to];
+        // As from a relay, which agreed to the time in its handshake.
+        let when = When {
+            now,
+            agreed: Some(now),
+        };
         given
             .iter()
-            .map(|entry| take(&to.conn, &to.identity, entry, now).unwrap())
+            .map(|entry| take(&to.conn, &to.identity, entry, when).unwrap())
             .collect()
     }
 

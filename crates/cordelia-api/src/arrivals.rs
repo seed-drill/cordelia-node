@@ -207,6 +207,46 @@ pub(crate) fn noted_at_the_door(
     Ok(())
 }
 
+/// [`noted_at_the_door`], of a value or an opener, which the native lock judged
+/// (decision 2026-12-22 (native lock), rule 4). **It came from `by`, the device that set
+/// it,** by its own word: not from the key that signed the entry, nor from one that its
+/// chain names. A thief can sign an honest value again, and leave the chain out.
+/// `before` is what the file held.
+///
+/// **Past the bound, one from the middle goes and not the oldest** ([`kept::thin`]).
+/// Who has a stolen opener can set a thousand values in a minute, and the oldest arrival
+/// can be the honest one that they stand over.
+pub(crate) fn noted_by_who_set_it(
+    conn: &Connection,
+    by: &[u8; 32],
+    entry: &CheckedEntry,
+    generation: &Change,
+    before: Option<&Entry>,
+    now: i64,
+) -> Result<(), PersonError> {
+    let its = Arrival {
+        signer: Link::signer_of(by),
+        link: None,
+        times: 1,
+    };
+    let (channel, slot, id) = (&entry.channel, &entry.slot, entry.id());
+    let (number, hash) = generation;
+    kept::thin(conn, channel, slot)?;
+    kept::note(
+        conn,
+        channel,
+        slot,
+        *number,
+        hash,
+        now,
+        &[],
+        before,
+        Some(&id),
+        &[its],
+    )?;
+    Ok(())
+}
+
 /// The first event of a file that the cut leaves out, or what went past
 /// its bound.
 struct First<'a> {
