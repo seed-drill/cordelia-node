@@ -4266,6 +4266,7 @@ mod tests {
             &[
                 "fn at_most(",
                 "const ABOUT_HOME",
+                "const NO_CHANNEL",
                 "const NOT_SET_UP",
                 "fn config_not_read(",
                 "fn full_status(",

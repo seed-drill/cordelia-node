@@ -11,6 +11,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "1 folder is mapped, and stays here",
       "icon": "memory",
       "rows": [
@@ -67,6 +68,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -76,6 +78,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "rows": [
         {

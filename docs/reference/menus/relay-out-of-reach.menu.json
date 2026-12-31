@@ -11,6 +11,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory syncs for 1 folder",
       "icon": "memory",
       "rows": [
@@ -53,6 +54,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Not connected",
       "level": "amber",
       "rows": [
@@ -64,6 +66,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "rows": [
@@ -72,7 +75,8 @@
           "detail": "worth ghost decide live"
         },
         {
-          "title": "Added since the last change"
+          "title": "Added since the last change",
+          "heading": true
         },
         {
           "title": "laptop",

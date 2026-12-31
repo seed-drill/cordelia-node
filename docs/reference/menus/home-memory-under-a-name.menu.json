@@ -10,6 +10,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory syncs for 2 folders",
       "icon": "memory",
       "rows": [
@@ -66,6 +67,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -79,6 +81,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "rows": [

@@ -12,6 +12,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "No folder syncs",
       "level": "red",
       "icon": "memory",
@@ -68,6 +69,7 @@
           "line": true
         },
         {
+          "id": "folders",
           "title": "4 other folders do not sync",
           "rows": [
             {
@@ -107,7 +109,8 @@
               "line": true
             },
             {
-              "title": "On your other devices"
+              "title": "On your other devices",
+              "heading": true
             },
             {
               "title": "github.com/example/notes",
@@ -135,6 +138,7 @@
           "line": true
         },
         {
+          "id": "never",
           "title": "Never synced here: 1",
           "detail": "cordelia sync never changes the list",
           "rows": [
@@ -149,6 +153,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -162,6 +167,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "rows": [

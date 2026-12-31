@@ -11,6 +11,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory does not sync on this device",
       "icon": "memory",
       "rows": [
@@ -30,6 +31,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -39,6 +41,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "rows": [

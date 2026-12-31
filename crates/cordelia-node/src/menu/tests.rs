@@ -99,6 +99,10 @@ fn words(list: &Value) -> Vec<String> {
     words.map(|word| word.as_str().unwrap().into()).collect()
 }
 
+/// The most letters of the button that goes on (`ask.yes`): what fits in
+/// the narrowest of the bars.
+const YES_LETTERS: usize = 14;
+
 /// Hold `menu` to the form and to the table of what a row may do: what a
 /// row runs or opens in a terminal is in the table, and is asked about
 /// first where the table says so. Every saved menu, and every one that a
@@ -109,7 +113,11 @@ fn is_in_its_form(menu: &Value, of: &str) {
     ];
     assert_eq!(menu["schema"], 1, "{of}");
     assert!(ICONS.contains(&menu["icon"].as_str().unwrap()), "{of}");
+    let of_menu = ["schema", "icon", "tip", "in_part", "rows"];
+    let mut fields = menu.as_object().unwrap().keys();
+    assert!(fields.all(|f| of_menu.contains(&f.as_str())), "{of}");
     let mut texts = vec![menu["tip"].clone()];
+    let mut ids = std::collections::HashSet::new();
     for (deep, row) in all_rows(&menu["rows"]) {
         assert!(deep <= 2, "{of}: {row}");
         let fields: Vec<&str> = row
@@ -122,13 +130,23 @@ fn is_in_its_form(menu: &Value, of: &str) {
             assert_eq!(fields, ["line"], "{of}");
             continue;
         }
-        const FIELDS: [&str; 7] = ["title", "detail", "checked", "level", "icon", "do", "rows"];
+        const FIELDS: [&str; 9] = [
+            "id", "title", "detail", "heading", "checked", "level", "icon", "do", "rows",
+        ];
         assert!(fields.iter().all(|f| FIELDS.contains(f)), "{of}: {row}");
         assert!(row["title"].is_string(), "{of}: {row}");
+        if row["heading"] == true {
+            assert_eq!(fields, ["heading", "title"], "{of}");
+        }
         if let Some(rows) = row["rows"].as_array() {
             assert!(!rows.is_empty() && row["do"].is_null(), "{of}: {row}");
         }
-        texts.extend([row["title"].clone(), row["detail"].clone()]);
+        // Each row that opens others has a name to a bar, and no other has.
+        assert_eq!(row["id"].is_string(), row["rows"].is_array(), "{of}: {row}");
+        if let Some(id) = row["id"].as_str() {
+            assert!(ids.insert(id.to_string()), "{of}: two rows are {id}");
+        }
+        texts.extend(["id", "title", "detail"].map(|field| row[field].clone()));
         let Some(does) = row["do"].as_object() else {
             continue;
         };
@@ -143,6 +161,8 @@ fn is_in_its_form(menu: &Value, of: &str) {
                         assert!(ask[part].as_str().is_some_and(|p| !p.is_empty()), "{of}");
                         texts.push(ask[part].clone());
                     }
+                    let yes = ask["yes"].as_str().unwrap();
+                    assert!(yes.chars().count() <= YES_LETTERS, "{of}: {yes}");
                 }
             }
             ["terminal"] => {
@@ -184,8 +204,9 @@ fn is_in_its_form(menu: &Value, of: &str) {
 #[test]
 fn each_saved_status_has_the_menu_saved_beside_it() {
     let names = saved_names();
-    assert!(names.len() >= 33, "{names:?}");
+    assert!(names.len() >= 36, "{names:?}");
     let writes = std::env::var_os("CORDELIA_WRITE_MENUS").is_some();
+    let mut yes = std::collections::BTreeSet::new();
     for name in &names {
         let (status, never) = saved_status(name);
         let menu = menu_of(&status, &never);
@@ -197,7 +218,13 @@ fn each_saved_status_has_the_menu_saved_beside_it() {
         }
         let kept = read(&at).unwrap_or_default();
         assert_eq!(kept, menu, "{name}: its menu is {menu:#}");
+        let of_row = |row: &Value| row["do"]["ask"]["yes"].as_str().map(str::to_string);
+        yes.extend(rows_of(&menu).iter().filter_map(of_row));
     }
+    // Every button that goes on is in one of them, so each was held to
+    // YES_LETTERS.
+    let every = ["Stop the sync", "Sync it", "Unmap it"].map(str::to_string);
+    assert_eq!(yes.into_iter().collect::<Vec<_>>(), every);
     for entry in std::fs::read_dir(saved()).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
         let (name, _) = file.split_once('.').unwrap();
@@ -686,7 +713,7 @@ fn no_level_is_lost_past_the_fiftieth_row() {
     assert_eq!(of(0..61)[50].title, "11 more");
     // A list that fits stays in its order.
     assert_eq!(of(0..50)[0].title, "0");
-    let alone = Row::says("memory").opens(many);
+    let alone = Row::says("memory").opens("memory", many);
     assert_eq!(alone.level, Some("red"));
 }
 
@@ -751,14 +778,17 @@ fn what_did_not_come_in_time_is_left_out_and_said() {
         });
         is_in_its_form(&menu, missing);
         row(&menu, "The node is busy");
+        assert_eq!(menu["in_part"], true);
         assert_eq!(menu["tip"], "Cordelia: memory: the node is busy");
         for row in rows_of(&menu) {
             let title = row["title"].as_str().unwrap_or_default();
             assert!(!title.starts_with(gone), "{missing}: {title}");
         }
     }
+    assert!(edited("synced", |_| {})["in_part"].is_null());
     // One that said nothing at all: that it is busy is said once.
     let menu = edited("busy", |_| {});
+    assert_eq!(menu["in_part"], true);
     let rows = rows_of(&menu);
     let titles: Vec<Option<&str>> = rows.iter().map(|row| row["title"].as_str()).collect();
     assert_eq!(
@@ -866,6 +896,102 @@ fn no_name_passes_for_another() {
     let members = &row(&menu, "team-notes")["rows"];
     let details: Vec<&Value> = [2, 3].iter().map(|n| &members[*n]["detail"]).collect();
     assert_eq!(details, [&Value::Null, &json!("This device")]);
+}
+
+/// A bar knows a row that opens others by a word that stays, whatever its
+/// title counts and wherever it stands (cordelia-node#50).
+#[test]
+fn a_row_that_opens_keeps_its_name() {
+    let ids = |menu: &Value| -> Vec<(String, String)> {
+        let of = |row: &Value, field: &str| row[field].as_str().unwrap_or_default().to_string();
+        let rows = rows_of(menu)
+            .into_iter()
+            .filter(|row| row["rows"].is_array());
+        rows.map(|row| (of(&row, "id"), of(&row, "title")))
+            .collect()
+    };
+    let before = ids(&edited("shared-channels", |_| {}));
+    let after = ids(&edited("shared-channels", |status| {
+        let sync = &mut status["sync"];
+        sync["mappings"].as_array_mut().unwrap().pop();
+        status["shared"]["channels"][1]["name"] = "example/garden".into();
+        // This device holds the repository's channel now, under its name.
+        status["shared"]["repositories"][0]["name"] = "example/team-notes".into();
+        status["shared"]["channels"][0]["name"] = "example/team-notes".into();
+    }));
+    let title = |of: &[(String, String)], id: &str| -> String {
+        let (_, title) = of.iter().find(|(own, _)| own == id).unwrap();
+        title.clone()
+    };
+    assert_eq!(title(&before, "memory"), "Memory syncs for 3 folders");
+    assert_eq!(title(&after, "memory"), "Memory syncs for 2 folders");
+    for (id, name) in [
+        ("repository:github.com/example/team-notes", "team-notes"),
+        ("relays", "Connected"),
+        ("devices", "Your devices"),
+    ] {
+        for of in [&before, &after] {
+            assert_eq!(title(of, id), name);
+        }
+    }
+    assert_eq!(title(&before, "channel:acme/garden"), "garden");
+    // The other rows that open, each in a menu that has it.
+    for (name, id) in [
+        ("conflict", "conflicts"),
+        ("synced", "folders"),
+        ("never-list", "never"),
+    ] {
+        title(&ids(&edited(name, |_| {})), id);
+    }
+}
+
+/// A row that names the rows under it says so, and a bar need not take it
+/// for one that does nothing.
+#[test]
+fn a_heading_says_that_it_is_one() {
+    for (name, heading) in [
+        ("shared-channels", "Shared channels"),
+        ("synced", "On your other devices"),
+        ("device-added", "Added since the last change"),
+    ] {
+        let menu = edited(name, |_| {});
+        assert_eq!(row(&menu, heading)["heading"], true, "{name}");
+        assert!(row(&menu, "Full status")["heading"].is_null());
+    }
+}
+
+/// A repository whose list names no channel says that, and what a person
+/// can do. It counts no devices, and an empty group of members leaves no
+/// line. Members that such a list has are shown.
+#[test]
+fn a_repository_with_no_channel_says_so() {
+    let name = "repository-with-no-channel";
+    let menu = edited(name, |_| {});
+    let under = row(&menu, "strategy");
+    assert_eq!(under["detail"], "No channel");
+    assert!(under["level"].is_null());
+    let says = "This repository has no shared channel.";
+    let read = "List of github.com/example/strategy read from your clone, fetched 3h ago.";
+    assert_eq!(
+        titles(&under),
+        ["example/strategy", "-", says, "-", read],
+        "{under:#}"
+    );
+    assert_eq!(
+        row(&menu, says)["detail"],
+        "To stop following it, run cordelia unsubscribe in its folder."
+    );
+    let menu = edited(name, |status| {
+        status["shared"]["repositories"][0]["members"] =
+            json!([{ "key": "k", "label": "laptop", "words": "a b c", "in": false }]);
+    });
+    is_in_its_form(&menu, name);
+    let under = row(&menu, "strategy");
+    assert_eq!(under["detail"], "No channel");
+    assert_eq!(
+        titles(&under)[..4],
+        ["example/strategy", "-", "laptop", "-"]
+    );
 }
 
 /// A relay has no memory, devices or messages of a person: its menu is the

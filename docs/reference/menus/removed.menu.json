@@ -16,6 +16,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory does not sync on this device",
       "icon": "memory",
       "rows": [
@@ -35,6 +36,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -44,6 +46,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "desktop, and also laptop and tablet",
       "level": "red",
@@ -58,7 +61,8 @@
           "detail": "gun average pony upset"
         },
         {
-          "title": "Added since the last change"
+          "title": "Added since the last change",
+          "heading": true
         },
         {
           "title": "desktop",

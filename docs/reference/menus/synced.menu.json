@@ -10,6 +10,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory syncs for 1 folder",
       "icon": "memory",
       "rows": [
@@ -64,6 +65,7 @@
           "line": true
         },
         {
+          "id": "folders",
           "title": "5 other folders do not sync",
           "rows": [
             {
@@ -119,7 +121,8 @@
               "line": true
             },
             {
-              "title": "On your other devices"
+              "title": "On your other devices",
+              "heading": true
             },
             {
               "title": "github.com/example/notes",
@@ -149,6 +152,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -162,6 +166,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "rows": [

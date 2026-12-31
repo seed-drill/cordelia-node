@@ -1062,13 +1062,16 @@ It holds no message's text, sender, time or ID, and no secret.
 | `schema` | 1. It goes up only for a break that security forces. A bar that meets a higher number says that it is too old |
 | `icon` | `red`, `amber`, `message`, `syncing`, `offline`, `stopped` or `synced`. A bar that does not know one draws `amber`, with the `tip` |
 | `tip` | The icon's words |
+| `in_part` | `true` where the node did not say everything in time: the rows lack what it did not say. Absent otherwise |
 | `rows` | The menu. A row can open `rows` of its own, and one of those can too, but no deeper |
 
 **A row:**
 
 | Field | What it is |
 |-------|------------|
+| `id` | What a bar knows a row that opens others by: `conflicts`, `memory`, `folders`, `never`, `relays`, `devices`, `repository:<identity>` or `channel:<name>`. It stays while the title's count and the row's place change. Only a row with `rows` has one, and no two in a menu have the same, but for two shared channels of one name. It is not shown |
 | `title`, `detail` | Its words, and its second line |
+| `heading` | `true` where the row only names the rows under it, down to the next `line` |
 | `checked` | A tick or a switch: on or off |
 | `level` | `red` or `amber`. A row that opens others has the gravest in them |
 | `icon` | `messages`, `memory` or `channel` |
@@ -1080,7 +1083,7 @@ It holds no message's text, sender, time or ID, and no secret.
 
 | Field | What the bar does |
 |-------|-------------------|
-| `run` | Runs `cordelia` with this list, with no shell, no terminal and no input. With `ask` beside it (`question`, `detail`, `yes`), only after a yes, and Cancel is the default. It then shows what the command printed, up to its first empty line: standard output where the exit code is 0, and standard error where it is not, since a refusal is printed there. `sync map` can take 210 seconds: a bar does not end it sooner |
+| `run` | Runs `cordelia` with this list, with no shell, no terminal and no input. With `ask` beside it (`question`, `detail`, `yes`), only after a yes, and Cancel is the default. `yes` is the button's text, of 14 letters at most. It then shows what the command printed, up to its first empty line: standard output where the exit code is 0, and standard error where it is not, since a refusal is printed there. `sync map` can take 210 seconds: a bar does not end it sooner |
 | `terminal` | Opens a terminal that runs `cordelia` with this list |
 | `copy` | Copies this text, and says what it copied |
 | `open` | Opens this file in the text editor, and never by what the file's name says it is |
@@ -1103,6 +1106,21 @@ takes an entry off asks a yes at a terminal (§3.18).
   nothing, and draws the row grey. So an older bar never skips a new question.
 - No field is ever taken away, and none comes to mean something else.
 
+**When a bar asks, and what it draws until an answer comes:**
+
+- **It asks every 10 seconds,** as its menu opens, and after a click.
+- **A list that a person has open stays open** while a row with its `id` is
+  there. A bar finds it by the `id`, and never by its title or its place.
+- **An answer with `in_part` and the icon `syncing`:** the bar draws its icon and
+  `tip`, and keeps the rows of the last menu that was whole, where it has one. The
+  command keeps nothing from one run to the next, so only the bar has them. With
+  any other icon the bar draws the rows that came: one of them can say what holds.
+- **No answer in 2 seconds:** the bar keeps the last menu, and its first row says
+  so. After one minute with no answer the icon is `amber`, since what the last one
+  said may no longer hold.
+- **Before the first answer** the icon is `stopped`, and `amber` once one did not
+  come.
+
 **The rest of the rules:**
 
 - **The texts are plain text.** Other people choose some of the names in them.
@@ -1111,13 +1129,14 @@ takes an entry off asks a yes at a terminal (§3.18).
   anything that another person chose, and never in a `title`.
 - **The answer comes within 1.5 seconds** (`MENU_ASKS_MILLIS`). What the node did
   not say in time is left out, and a row says that the node is busy. So is what
-  it answered with an error, unless it is held up. A bar that
-  has no answer in 2 seconds keeps the last menu, and its first row says so.
+  it answered with an error, unless it is held up.
 - **A node that is stopped, held up, not set up or of another version** is a menu
   too, and no error. Where the node would refuse a change, no row offers one but
   sync off. A configuration that cannot be read is a red menu.
 - **A folder that the never-sync list holds** says that it does not sync, and
   why, in the node's words. Its row unmaps it, with sync off too.
+- **A repository whose list names no channel** says "No channel" and counts no
+  devices. What its row opens says how to stop following it.
 - **Each list has at most 50 rows** (`MENU_LIST_ROWS`), and then one that opens
   the whole of it in a terminal: `devices` for the devices, `peers` for the
   relays, `shared list` for the channels and their members, and `sync status` for
