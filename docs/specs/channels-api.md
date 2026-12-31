@@ -1051,8 +1051,8 @@ none, and with 409 where the node has another key.
 `cordelia menu --json` gives the whole menu: its rows, how each stands, and
 what a click does. A bar draws it and works nothing out (cordelia-node#50). The
 command makes it (`cordelia-node/src/menu.rs`), from what `cordelia status
---json` says and what the node says of the never-sync list, and compares
-nothing itself. There is no route for it: only the command can answer while the
+--json` says and what the node says of the never-sync list. It compares nothing
+itself, but a name that it makes up for a folder with none, with that list. There is no route for it: only the command can answer while the
 node is stopped.
 
 It holds no message's text, sender, time or ID, and no secret.
@@ -1135,6 +1135,10 @@ takes an entry off asks a yes at a terminal (§3.18).
   sync off. A configuration that cannot be read is a red menu.
 - **A folder that the never-sync list holds** says that it does not sync, and
   why, in the node's words. Its row unmaps it, with sync off too.
+- **A folder that the node is sure not to map** is not offered: the list has the
+  name that the menu would give it, or this device still has something under its
+  name of another folder that is on the list. Its row says why and what to do, and
+  does nothing.
 - **A repository whose list names no channel** says "No channel" and counts no
   devices. What its row opens says how to stop following it.
 - **Each list has at most 50 rows** (`MENU_LIST_ROWS`), and then one that opens

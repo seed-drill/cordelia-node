@@ -693,6 +693,80 @@ fn a_folder_that_the_list_holds_is_not_said_to_sync() {
     );
 }
 
+/// The menu offers no folder under a name that the node is sure to refuse
+/// (cordelia-node#50). The row does nothing, and says why and what to do in
+/// two sentences:
+///
+/// - a folder that is mapped no more is on the never-sync list, and this
+///   device still has something under its name: in the words of the refusal;
+/// - the list has the name that the menu made up for a folder with none.
+///
+/// Every other folder is still offered.
+#[test]
+fn a_folder_whose_mapping_would_be_refused_is_not_offered() {
+    use cordelia_api::never::{RuledOut, refuses_its_name};
+    let (status, _) = saved_status("synced");
+    let menu = |entry: &str, held: Value| {
+        let never = json!({
+            "read": true, "entries": [entry], "held": held, "home": false, "names": [],
+        });
+        let menu = menu_of(&status, &never);
+        is_in_its_form(&menu, entry);
+        menu
+    };
+    let (acme, client) = ("~/client-work/acme", "~/Client Work");
+    let is_offered = |menu: &Value, title: &str| {
+        let row = row(menu, title);
+        let says = row["detail"].as_str().unwrap().starts_with("Would sync as");
+        assert_eq!(says, row["do"].is_object(), "{row}");
+        says
+    };
+    let before = menu("lab", json!([]));
+    assert!(is_offered(&before, acme) && is_offered(&before, client));
+
+    for (name, refused, other) in [
+        ("github.com/your-company/acme", acme, client),
+        ("client-work", client, acme),
+    ] {
+        let mut held = cordelia_api::types::HeldFolder {
+            folder: "/home/alex/old".into(),
+            name: name.into(),
+            mapped: false,
+            why: RuledOut::By("/home/alex/old".into(), None),
+            says: "your never-sync list has ~/old".into(),
+            since: NOW,
+        };
+        let is_held = menu("/home/alex/old", json!([held]));
+        assert!(!is_offered(&is_held, refused) && is_offered(&is_held, other));
+        let says = row(&is_held, refused)["detail"].clone();
+        assert_eq!(
+            says,
+            format!(
+                "This device still has something of ~/old under the name {name}, and does not \
+                 send it: your never-sync list has ~/old. To remove it from this device, run \
+                 cordelia sync unmap {name}."
+            )
+        );
+        let refusal = refuses_its_name(&held, Some(Path::new(HOME)));
+        assert!(refusal.contains(says.as_str().unwrap()), "{refusal}");
+        held.name = "another".into();
+        assert!(is_offered(&menu("/home/alex/old", json!([held])), refused));
+    }
+
+    for entry in ["client-work", "client*"] {
+        let on_it = menu(entry, json!([]));
+        assert!(!is_offered(&on_it, client) && is_offered(&on_it, acme));
+        let argument = never::as_an_argument(entry, None);
+        assert_eq!(
+            row(&on_it, client)["detail"],
+            format!(
+                "Does not sync as client-work: your never-sync list has {entry}. To take that off \
+                 the list, run cordelia sync never --not {argument} at a terminal."
+            )
+        );
+    }
+}
+
 /// A menu of many rows loses no level: the red rows come first, and the row
 /// that stands for the rest has the gravest of theirs.
 #[test]

@@ -42,7 +42,8 @@ pub(crate) struct Seen<'a> {
     /// What `cordelia status --json` says.
     pub(crate) status: &'a Value,
     /// What the node says of its never-sync list, which that does not carry:
-    /// the entries, and what they rule out. Nothing is compared here.
+    /// the entries, and what they rule out. Nothing is compared here, but a
+    /// name that the menu makes up ([`Seen::ruled_out`]).
     pub(crate) never: &'a Value,
     /// The home directory, a real path.
     pub(crate) home: &'a Path,
@@ -819,6 +820,9 @@ impl Seen<'_> {
                 ]))
                 .does(Do::copy(&["sync", "map", folder, "<name>"]));
         };
+        if let Some(why) = self.ruled_out(found, &name) {
+            return Row::says(named(&shown)).detail(why);
+        }
         let elsewhere = list(&self.status["sync"], "available").any(|other| *other == *name);
         let mut says = format!("Would sync as {}", named(&name));
         if elsewhere {
@@ -839,6 +843,31 @@ impl Seen<'_> {
         Row::says(named(&shown))
             .detail(says)
             .does(Do::run_after(command, ask).filter(|_| self.takes_changes()))
+    }
+
+    /// Why the node would refuse to map the folder `found` under `name`, by
+    /// the never-sync list: nothing offers a click that is sure to be refused.
+    ///
+    /// The node has said of each folder that it found whether the list rules it
+    /// out, by the name that it has. It has not seen one that the menu makes
+    /// up, and it says of no folder that another one's name is held.
+    fn ruled_out(&self, found: &Value, name: &str) -> Option<String> {
+        let covers = |entry: &&str| found["needs_name"] == true && never::covers_name(entry, name);
+        let mut entries = list(self.never, "entries").filter_map(Value::as_str);
+        if let Some(entry) = entries.find(covers) {
+            return Some(format!(
+                "Does not sync as {}: your never-sync list has {}. To take that off the list, run \
+                 cordelia sync never --not {} at a terminal.",
+                named(name),
+                plain(entry),
+                never::as_an_argument(entry, Some(self.home))
+            ));
+        }
+        let held = list(self.never, "held").find(|held| {
+            held["mapped"] == false && held["name"] == *name && held["folder"] != found["cwd"]
+        })?;
+        let folder = named(&self.short(text(held, "folder")));
+        Some(never::still_has(&folder, name, &plain(text(held, "says"))))
     }
 
     /// The name that a folder with none is offered under: its own, in the
