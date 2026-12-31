@@ -245,6 +245,22 @@ without running. CI sets it. To allow it on your machine until its next start:
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 ```
 
+**The program as it ships, with systemd's own service and a chip that is a program,** is
+tried in a virtual machine by `scripts/test-chip-vm.sh`: the script says what each of its
+four boots tries. The workflow `chip.yml` runs it on Debian 13 and on Arch where a pull
+request changes the native lock, each night, and by hand before a release (`gh workflow run
+chip.yml --ref <branch>`). It needs qemu, swtpm, OVMF and genisoimage, no root, and the
+image of the system, which it downloads once (Debian's has 343 MB, Arch's 570 MB) and checks
+against the hash in the script. **Arch's mirrors keep an image for about three months:** then
+put a newer one in the script, with its hash. To run it here:
+
+```bash
+cargo build --release --locked --target x86_64-unknown-linux-musl --bin cordelia
+tests=$(cargo test --locked -p cordelia-node --test secret_setup_e2e --no-run --message-format=json \
+  | jq -r 'select(.target.name == "secret_setup_e2e") | .executable')
+scripts/test-chip-vm.sh debian target/x86_64-unknown-linux-musl/release/cordelia "$tests"
+```
+
 ```bash
 cargo test -p cordelia-node --test person_e2e
 cargo test -p cordelia-node --test memory_e2e

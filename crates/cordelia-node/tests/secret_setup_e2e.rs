@@ -374,3 +374,145 @@ fn fingerprint_words(device: &Node) -> String {
     let key = cordelia_crypto::bech32::decode_public_key(&key_of(device)).unwrap();
     cordelia_crypto::fingerprint::shown(&key)
 }
+
+// ── With the real service, in a virtual machine ──────────────────────
+
+/// Ask systemd's service, or what stands in its place at `service`, for `method`: its whole
+/// answer, without the zero byte that ends it.
+fn asks(service: &std::path::Path, method: &str, field: &str, given: &[u8]) -> serde_json::Value {
+    let asked = serde_json::json!({
+        "method": format!("io.systemd.Credentials.{method}"),
+        "parameters": {
+            "name": "cordelia-secrets", field: BASE64.encode(given), "scope": "user",
+        },
+    });
+    let mut service = std::os::unix::net::UnixStream::connect(service).unwrap();
+    let question = [asked.to_string().as_bytes(), b"\0"].concat();
+    service.write_all(&question).unwrap();
+    let (mut answer, mut byte) = (Vec::new(), [0]);
+    while service.read(&mut byte).unwrap() == 1 && byte[0] != 0 {
+        answer.push(byte[0]);
+    }
+    serde_json::from_slice(&answer).unwrap()
+}
+
+/// What `answer` is made of, with no value in it.
+fn shape(answer: &serde_json::Value) -> serde_json::Value {
+    match answer {
+        serde_json::Value::Object(parts) => {
+            let parts = parts.iter().map(|(name, part)| (name.clone(), shape(part)));
+            serde_json::Value::Object(parts.collect())
+        }
+        serde_json::Value::String(_) => "text".into(),
+        other => other.clone(),
+    }
+}
+
+/// **The shipped program with systemd's own service and a chip** (rule 2), which is a program in
+/// a virtual machine (`scripts/test-chip-vm.sh`, which says what each boot of it tries).
+/// `CORDELIA_TEST_CHIP` says what is to be seen, `CORDELIA_TEST_CHIP_PROGRAM` where the
+/// program is, and `CORDELIA_TEST_CHIP_BLOCK` the file that a block is kept in from one
+/// boot to the next. Without them this does nothing, as in CI's shards of ignored tests.
+///
+/// Nothing that it prints is a seed. **What the service answers is held against what the
+/// stand-in of the other tests answers:** where the two differ, those tests show nothing.
+#[test]
+#[ignore = "runs in the virtual machine of scripts/test-chip-vm.sh"]
+fn on_a_machine_with_a_chip_of_its_own() {
+    let Ok(to_be_seen) = std::env::var("CORDELIA_TEST_CHIP") else {
+        return;
+    };
+    let given = |variable: &str| std::path::PathBuf::from(std::env::var_os(variable).unwrap());
+    let kept = given("CORDELIA_TEST_CHIP_BLOCK");
+    let service = std::path::Path::new("/run/systemd/io.systemd.Credentials");
+    // The seed in the block of the file, and the key that it is to be of.
+    let opened = || {
+        let text = std::fs::read_to_string(&kept).unwrap();
+        let (key, block) = text.split_once(' ').unwrap();
+        (
+            key.to_string(),
+            asks(service, "Decrypt", "blob", &BASE64.decode(block).unwrap()),
+        )
+    };
+    let opens = || {
+        let (key, answer) = opened();
+        let seed = BASE64
+            .decode(answer["parameters"]["data"].as_str().unwrap())
+            .unwrap();
+        let opener = NodeIdentity::from_seed(seed.try_into().unwrap()).unwrap();
+        assert_eq!(hex::encode(opener.public_key()), key);
+        shape(&answer)
+    };
+    let refused = match to_be_seen.as_str() {
+        "opens" => {
+            println!("it opens: {}", opens());
+            return;
+        }
+        "does not open" => {
+            let (_, answer) = opened();
+            println!("it does not open: {answer:?}", answer = shape(&answer));
+            println!("the service says: {}", answer["error"]);
+            assert!(answer["error"].is_string() && answer["parameters"]["data"].is_null());
+            return;
+        }
+        "keeps" => None,
+        "no library" => Some("This machine has a chip, but systemd cannot use it."),
+        "no chip" => Some("This machine has no chip that Cordelia can use."),
+        "no service" => Some("That needs systemd 256 or later."),
+        other => panic!("{other}"),
+    };
+
+    let program = given("CORDELIA_TEST_CHIP_PROGRAM");
+    let relay = relay_run_by(program.clone());
+    let mut laptop = node_run_by(program, "laptop", relay.p2p);
+    let mut config = std::fs::read_to_string(laptop.config()).unwrap();
+    config.push_str("[secrets]\nenabled = true\n");
+    std::fs::write(laptop.config(), config).unwrap();
+    laptop.start();
+    wait_for("healthy", &[&laptop], 120, || healthy(&laptop));
+    let words = makes_a_phrase(&laptop, "laptop");
+    let mut at = laptop.at_terminal(&["secret", "setup"]);
+    if let Some(why) = refused {
+        let said = at.refused();
+        println!("{said}");
+        assert!(said.contains(why), "{why}");
+        assert_eq!(its_block(&db_of(&laptop)).unwrap(), None);
+        return;
+    }
+    at.says("type your recovery phrase").types(&words);
+    let said = at.done();
+    println!("{said}");
+    assert!(said.contains("This device is set up."));
+    let its = its_block(&db_of(&laptop)).unwrap().unwrap();
+    println!(
+        "kept with a key of the kind {}, in {} bytes",
+        hex::encode(&its.block[..16]),
+        its.block.len()
+    );
+    let text = format!("{} {}", hex::encode(its.key), BASE64.encode(&its.block));
+    std::fs::write(&kept, text).unwrap();
+
+    // The stand-in answers as the service does: to a seed, to its block, and to a block that
+    // was damaged.
+    let stand_in = StandInChip::that(Does::as_a_chip());
+    for service in [service, &stand_in.service()] {
+        let answer = asks(service, "Encrypt", "data", &[7; 32]);
+        assert_eq!(
+            shape(&answer),
+            serde_json::json!({ "parameters": { "blob": "text" } })
+        );
+        let block = BASE64
+            .decode(answer["parameters"]["blob"].as_str().unwrap())
+            .unwrap();
+        let answer = asks(service, "Decrypt", "blob", &block);
+        assert_eq!(
+            shape(&answer),
+            serde_json::json!({ "parameters": { "data": "text" } })
+        );
+        assert_eq!(answer["parameters"]["data"], BASE64.encode([7; 32]));
+        let answer = asks(service, "Decrypt", "blob", &block[..16]);
+        println!("a damaged block: {answer}");
+        assert_eq!(answer["error"], "io.systemd.Credentials.BadFormat");
+    }
+    println!("it opens: {}", opens());
+}
