@@ -33,6 +33,15 @@ const ROOT: &str = "invented-root-token";
 /// A value with what JSON, a URL and a shell each write in another way.
 const VALUE: &str = "inv/ented+value <0001>&\"two\" \\ é\u{2028}=";
 
+/// The name that two devices share, and the places that it points to in turn,
+/// each with its value. None of them is a word that something else holds.
+const SHARED: &str = "invented-name-7734";
+const PLACES: [(&str, &str); 3] = [
+    ("invented-place-one-7731", "invented-value-one-0001"),
+    ("invented-place-two-7732", "invented-value-two-0002"),
+    ("invented-place-three-7733", "invented-value-three-0003"),
+];
+
 /// OpenBao's program, where this test is given one.
 fn bao() -> Option<PathBuf> {
     let Some(bao) = std::env::var_os(BAO) else {
@@ -107,10 +116,14 @@ impl Vault {
         };
         for _ in 0..300 {
             if vault.asks(&["status"]).status.success() {
-                let policy = ["github", "one/two", "odd", "gone", "empty", "burnt"]
+                let paths = ["github", "one/two", "odd", "gone", "empty", "burnt"]
+                    .into_iter()
+                    .chain(PLACES.map(|(path, _)| path));
+                let policy = paths
                     .map(|path| {
                         format!("path \"secret/data/{path}\" {{ capabilities = [\"read\"] }}")
                     })
+                    .collect::<Vec<_>>()
                     .join("\n")
                     + "\npath \"kv1/*\" { capabilities = [\"read\"] }\npath \"transit/*\" { capabilities \
                        = [\"read\"] }\n";
@@ -558,6 +571,243 @@ fn the_lines_of_a_removal_end_the_login_at_its_own_vault() {
     // It knows the option that names a namespace too.
     let (_, says) = types(&looks.replace(" -accessor", " -namespace=team/one -accessor"));
     assert!(!says.contains("flag provided but not defined"), "{says}");
+}
+
+/// Two devices of one person, each with a login of its own at `vault`. The name
+/// [`SHARED`] points to the first of [`PLACES`], and each has run it.
+fn two_that_run_it(vault: &Vault) -> (Node, Node, Node) {
+    for (path, value) in PLACES {
+        vault.has(path, json!({ "token": value }));
+    }
+    let relay = relay_started();
+    let logged_in = |name: &'static str| {
+        let mut device = node(name, "personal", Some(relay.p2p));
+        has_the_vault(&device, vault, &vault.address, "");
+        logs_in(&device, &vault.a_login().0);
+        device.start();
+        wait_for("healthy", &[&device], 30, || healthy(&device));
+        device
+    };
+    let (laptop, desktop) = (logged_in("laptop"), logged_in("desktop"));
+    makes_a_phrase(&laptop, "laptop");
+    adds(&laptop, SHARED, PLACES[0].0);
+    common::adds(&laptop, &desktop, "desktop");
+    let all = [&relay, &laptop, &desktop];
+    has_applied(&desktop, 1, &all);
+    lists(&desktop, PLACES[0].0, &all);
+    for device in [&laptop, &desktop] {
+        gives(device, PLACES[0].1);
+    }
+    (relay, laptop, desktop)
+}
+
+/// Wait until `device` lists `what`.
+fn lists(device: &Node, what: &str, all: &[&Node]) {
+    wait_for(what, all, 120, || {
+        let said = device.cli(&["secret", "list"]);
+        said.contains(what).then_some(())
+    });
+}
+
+/// Run `script` with the value of [`SHARED`] as `T`.
+fn runs_shared(device: &Node, script: &str) -> std::process::Output {
+    let env = format!("T={SHARED}");
+    let args = [
+        "secret", "run", "--env", &env, "--", "/bin/sh", "-c", script,
+    ];
+    device.command(&args)
+}
+
+/// A program on `device` gets `value`.
+fn gives(device: &Node, value: &str) {
+    let output = runs_shared(device, &format!("test \"$T\" = {value}"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}: {said}", device.name);
+}
+
+/// No program on `device` starts: the name points to another place, and nobody
+/// there has said yes to it.
+fn waits_for_a_yes(device: &Node) {
+    let ran = device.dir.path().join("ran");
+    let output = runs_shared(device, &format!("touch '{}'", ran.display()));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{}: it ran", device.name);
+    assert!(said.contains("points to another place"), "{said}");
+    assert!(!ran.exists(), "{}: the program started", device.name);
+}
+
+/// Point the name elsewhere, as a person does who says yes to that.
+fn repoints(device: &Node, path: &str) {
+    let add = [
+        "secret", "add", SHARED, "--vault", "work", "--path", path, "--field", "token",
+    ];
+    let mut at = device.at_terminal(&add);
+    at.says("already.").types("yes");
+    at.done();
+}
+
+/// `secret accept`, up to its question, which shows `path`.
+fn is_asked_of(device: &Node, path: &str) -> AtTerminal {
+    let mut at = device.at_terminal(&["secret", "accept", SHARED]);
+    at.says("It is now:").says(path);
+    at.says("Type yes to go on");
+    at
+}
+
+/// Remove the name from every device.
+fn removes_the_name(device: &Node) {
+    let mut at = device.at_terminal(&["secret", "rm", SHARED]);
+    at.says("from all your devices").types("yes");
+    at.done();
+}
+
+/// Stop them all, and look in every file: a device has the name and no value, and
+/// the relay has neither, nor a place.
+fn no_value_was_kept(mut relay: Node, devices: [Node; 2]) {
+    for mut device in devices {
+        device.stop();
+        let has = |what: &str| files_containing(device.dir.path(), what);
+        assert!(!has(SHARED).is_empty(), "the search finds what is there");
+        for (_, value) in PLACES {
+            assert!(has(value).is_empty(), "{}: {:?}", device.name, has(value));
+        }
+    }
+    relay.stop();
+    let of_places = PLACES.iter().flat_map(|(path, value)| [*path, *value]);
+    for what in of_places.chain([SHARED]) {
+        let found = files_containing(relay.dir.path(), what);
+        assert!(found.is_empty(), "the relay has {what}: {found:?}");
+    }
+}
+
+/// **A yes counts for the place that was shown, and for no other** (rule 8). The name
+/// moves on while a person reads where it points, and then goes back to where it was.
+/// Neither yes changes anything.
+#[test]
+fn a_yes_counts_for_no_place_but_the_one_that_was_shown() {
+    let Some(bao) = bao() else { return };
+    let vault = Vault::started(bao, false);
+    let (relay, laptop, desktop) = two_that_run_it(&vault);
+    let all = [&relay, &laptop, &desktop];
+    let [first, second, third] = PLACES;
+    repoints(&laptop, second.0);
+    lists(&desktop, second.0, &all);
+    waits_for_a_yes(&desktop);
+
+    // From the place that is shown to the one it has when they say yes.
+    for (shown, then) in [(second, third), (third, first)] {
+        let mut at = is_asked_of(&desktop, shown.0);
+        repoints(&laptop, then.0);
+        lists(&desktop, then.0, &all);
+        at.types("yes");
+        let said = at.refused();
+        assert!(
+            said.contains("The secret changed while this command ran, so nothing was changed."),
+            "{said}"
+        );
+        if then == first {
+            // It is where this device last used it: nothing waits.
+            gives(&desktop, first.1);
+        } else {
+            waits_for_a_yes(&desktop);
+        }
+    }
+
+    repoints(&laptop, third.0);
+    lists(&desktop, third.0, &all);
+    waits_for_a_yes(&desktop);
+    let mut at = is_asked_of(&desktop, third.0);
+    at.types("yes");
+    at.done();
+    gives(&desktop, third.1);
+    gives(&laptop, third.1);
+    no_value_was_kept(relay, [laptop, desktop]);
+}
+
+/// **A name that was removed and made again is no new name** on a device that ran it
+/// (rule 8): it waits for a yes there, whether the device was off meanwhile or saw it
+/// go. One that was pointed away and back while the device was off waits for nothing.
+#[test]
+fn a_name_that_was_made_again_elsewhere_waits_for_a_yes() {
+    let Some(bao) = bao() else { return };
+    let vault = Vault::started(bao, false);
+    let (relay, laptop, mut desktop) = two_that_run_it(&vault);
+    let [first, second, third] = PLACES;
+
+    desktop.stop();
+    repoints(&laptop, second.0);
+    repoints(&laptop, first.0);
+    // A name that comes after says when the desktop has read the ones before.
+    adds(&laptop, "marker", first.0);
+    desktop.start();
+    wait_for("healthy", &[&desktop], 30, || healthy(&desktop));
+    lists(&desktop, "marker\n", &[&relay, &laptop, &desktop]);
+    gives(&desktop, first.1);
+
+    desktop.stop();
+    removes_the_name(&laptop);
+    adds(&laptop, SHARED, second.0);
+    gives(&laptop, second.1);
+    desktop.start();
+    wait_for("healthy", &[&desktop], 30, || healthy(&desktop));
+    let all = [&relay, &laptop, &desktop];
+    lists(&desktop, second.0, &all);
+    waits_for_a_yes(&desktop);
+    let mut at = is_asked_of(&desktop, second.0);
+    at.types("yes");
+    at.done();
+    gives(&desktop, second.1);
+
+    removes_the_name(&laptop);
+    wait_for("the desktop sees it go", &all, 120, || {
+        let said = desktop.cli(&["secret", "list"]);
+        (!said.contains(SHARED)).then_some(())
+    });
+    adds(&laptop, SHARED, third.0);
+    lists(&desktop, third.0, &all);
+    waits_for_a_yes(&desktop);
+    no_value_was_kept(relay, [laptop, desktop]);
+}
+
+/// **Two devices that point a name elsewhere with no relay in reach come to one
+/// place,** and the one whose place it is not waits for a yes (rule 8).
+#[test]
+fn two_places_set_apart_come_to_one_and_the_other_device_waits_for_a_yes() {
+    let Some(bao) = bao() else { return };
+    let vault = Vault::started(bao, false);
+    let (mut relay, laptop, desktop) = two_that_run_it(&vault);
+    let [_, second, third] = PLACES;
+    relay.stop();
+    repoints(&desktop, third.0);
+    repoints(&laptop, second.0);
+    gives(&desktop, third.1);
+    gives(&laptop, second.1);
+    relay.start();
+    wait_for("healthy", &[&relay], 30, || healthy(&relay));
+    let shows = |device: &Node| {
+        let said = device.cli(&["secret", "list"]);
+        [second, third].map(|(path, _)| said.contains(path))
+    };
+    let agreed = wait_for(
+        "one place on both",
+        &[&relay, &laptop, &desktop],
+        240,
+        || {
+            let (one, other) = (shows(&laptop), shows(&desktop));
+            (one == other && one[0] != one[1]).then_some(one)
+        },
+    );
+    let ((path, value), set_it, other) = match agreed {
+        [true, _] => (second, &laptop, &desktop),
+        _ => (third, &desktop, &laptop),
+    };
+    gives(set_it, value);
+    waits_for_a_yes(other);
+    let mut at = is_asked_of(other, path);
+    at.types("yes");
+    at.done();
+    gives(other, value);
+    no_value_was_kept(relay, [laptop, desktop]);
 }
 
 /// Of the tokens that OpenBao makes, a root token and a batch token are not
