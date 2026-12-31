@@ -1556,7 +1556,12 @@ fn the_harness_starts_a_node_with_no_variable_it_does_not_know() {
 /// left. So a test that finds nothing left has looked where something
 /// would be. And keys that are sent at once are sent with no moment
 /// before them.
+///
+/// Not on macOS: it drops what is typed and unread once the program that
+/// leads the terminal's session ends. A plain program of ten lines shows the
+/// same. So there a test that finds nothing left has proved nothing.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "it drops what was typed and not read")]
 fn the_harness_reads_what_a_command_left_typed_at_its_terminal() {
     let mut n = node("alone", "personal", None);
     n.start();
@@ -4458,6 +4463,9 @@ impl PutBack {
     /// copy: `data` is `~/.cordelia`, and `home` the home directory with the memory files.
     fn copies(&mut self, parts: &[&str], back: bool) {
         self.laptop.stop();
+        // The stopped node's socket is no part of a copy: on macOS a `cp` that is not the
+        // system's own fails on one. A node makes its own as it starts.
+        let _ = std::fs::remove_file(cordelia_node::api_socket::path_of(&self.laptop.data_dir()));
         let root = self.laptop.data_dir().parent().unwrap().to_path_buf();
         for part in parts {
             let (part, copy) = (root.join(part), root.join(format!("{part}.copy")));

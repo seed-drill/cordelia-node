@@ -1258,15 +1258,6 @@ impl AtTerminal {
         let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a terminal");
         grantpt(&ours).unwrap();
         unlockpt(&ours).unwrap();
-        if let Some((columns, lines)) = size {
-            let size = rustix::termios::Winsize {
-                ws_row: lines,
-                ws_col: columns,
-                ws_xpixel: 0,
-                ws_ypixel: 0,
-            };
-            rustix::termios::tcsetwinsize(&ours, size).expect("the terminal takes its size");
-        }
         let theirs = ptsname(&ours, Vec::new()).unwrap();
         let theirs = std::path::PathBuf::from(theirs.to_str().unwrap());
         let end = || {
@@ -1277,13 +1268,19 @@ impl AtTerminal {
                 .unwrap()
         };
         let of_this_version = command.get_program() == BIN;
-        let child = command
-            .args(args)
-            .stdin(end())
-            .stdout(end())
-            .stderr(end())
-            .spawn()
-            .unwrap();
+        command.args(args).stdin(end()).stdout(end()).stderr(end());
+        // After the command's end is open, and before the command runs: macOS
+        // refuses a size to a terminal whose other end nobody has open.
+        if let Some((columns, lines)) = size {
+            let size = rustix::termios::Winsize {
+                ws_row: lines,
+                ws_col: columns,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            rustix::termios::tcsetwinsize(&ours, size).expect("the terminal takes its size");
+        }
+        let child = command.spawn().unwrap();
         // The command holds its end, and the test none of it: when the
         // command ends, there is nothing more to read.
         drop(command);
