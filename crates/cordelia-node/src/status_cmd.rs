@@ -96,7 +96,7 @@ pub(crate) fn cmd_status(
     waybar: bool,
     verbose: bool,
 ) -> anyhow::Result<()> {
-    let status = gather_status(config_path);
+    let mut status = gather_status(config_path);
     // The state, the level, and what the line says: the level is worked
     // out here, in the command, and nowhere else (decision 2026-10-04
     // §10.1).
@@ -279,6 +279,13 @@ pub(crate) fn cmd_status(
     if verbose || not_read {
         println!();
         println!("Node:");
+    }
+    // With no relay connected, why is said for each. That is asked for then
+    // alone.
+    let hot = |live: &serde_json::Value| live["peers_hot"].as_u64().unwrap_or(0);
+    if config.network.role == "personal" && status.live.as_ref().is_some_and(|live| hot(live) == 0)
+    {
+        status.peers = peers_now(config_path);
     }
     match &status.live {
         Some(live) => {
@@ -498,7 +505,8 @@ fn peers_now(config_path: &str) -> Option<serde_json::Value> {
 /// `verbose`, every line. Plain, one line for each area when all is well
 /// (issue #338): whether it runs, memory, the devices, and each repository
 /// followed in one line where it is in step. What waits or is wrong shows
-/// in full: another version, no peer, a hold, memory's other holds, a
+/// in full: another version, no peer, with where each relay stands while none
+/// is connected (decision 2026-12-31, rule 9), a hold, memory's other holds, a
 /// shared channel's, conflicts and errors, what is said of the devices, of
 /// messages, and each repository not in step. A relay keeps its peers.
 /// Each is printed as a name is (decision 2026-10-04 §16): another device
@@ -527,6 +535,11 @@ pub(crate) fn node_lines(
             n("peers_hot"),
             n("peers_warm")
         ));
+    }
+    if role == "personal"
+        && let Some(peers) = &status.peers
+    {
+        lines.extend(relay_lines(peers));
     }
     // Nothing counts sync errors in this version: always 0.
     if verbose {
@@ -612,6 +625,19 @@ pub(crate) fn node_lines(
         }
     }
     as_printed(lines)
+}
+
+/// Where each relay stands, as `cordelia peers` says it, while none is
+/// connected: which addresses the device tried, and how each ended. None while
+/// one is connected.
+fn relay_lines(peers: &serde_json::Value) -> Vec<String> {
+    let relays = peers["relays"].as_array().into_iter().flatten();
+    if relays.clone().any(|relay| relay["state"] == "connected") {
+        return Vec::new();
+    }
+    relays
+        .map(|relay| format!("  Relay:     {}", relay_line(relay)))
+        .collect()
 }
 
 /// Each line as a name is printed: one line, whatever is in it.
@@ -779,7 +805,8 @@ pub(crate) struct GatheredStatus {
     /// `POST /api/v1/devices/list` from the running node, where it is a
     /// personal one: what it holds of its person.
     pub(crate) person: Option<serde_json::Value>,
-    /// `GET /api/v1/peers`, where the menu gathers.
+    /// `GET /api/v1/peers`, where the menu gathers, or where the plain status
+    /// of a device has no peer.
     pub(crate) peers: Option<serde_json::Value>,
     /// The copy of the database from before an upgrade, as the data directory
     /// has it, whether or not a node runs.

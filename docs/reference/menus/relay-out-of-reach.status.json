@@ -25,7 +25,7 @@
     "list": [],
     "relays": [
       {
-        "error": "QUIC connection error: timed out",
+        "error": "203.0.113.7:9474 timed out, [2001:db8::7]:9474 timed out",
         "host": "relay1.example.net:9474",
         "key": null,
         "last_tried_secs": 0,

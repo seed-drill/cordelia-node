@@ -4455,6 +4455,68 @@ async fn a_relay_that_drops_each_connection_at_ipv6_is_reached_at_ipv4() {
     assert_eq!(peers_at(&device), [four]);
 }
 
+/// **The status names each address of a relay that is not reached, with its
+/// end** (decision 2026-12-31, rule 9), and says of each relay how it stands
+/// while none is connected: one where nothing answers at either address, and
+/// one where another key answers at IPv4 and nothing at IPv6, which is "wrong
+/// key". `cordelia peers` says the same. Meanwhile the node looks the names up
+/// again, as no relay is connected (rule 4).
+#[test]
+fn a_status_names_each_address_of_a_relay_that_is_not_reached() {
+    let other = relay_started();
+    let nowhere = free_port();
+    let another = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+    let another = cordelia_crypto::bech32::encode_public_key(&another.public_key()).unwrap();
+    let named = |port: u16| format!("{}:{port}", name_of_both());
+    let mut device = node_with_relays(
+        "laptop",
+        "personal",
+        &[
+            (named(nowhere), None),
+            (named(other.p2p), Some(another.clone())),
+        ],
+    );
+    device.start();
+    let all = [&other, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    let says = |port: u16, four: &str| format!("127.0.0.1:{port} {four}, [::1]:{port} timed out");
+    let expected = [
+        (named(nowhere), "unreachable", says(nowhere, "timed out")),
+        (
+            named(other.p2p),
+            "wrong key",
+            says(other.p2p, "another key answered"),
+        ),
+    ];
+    wait_for("each address is named with its end", &all, 60, || {
+        let stands: Vec<_> = relays_of(&device)
+            .iter()
+            .map(|relay| {
+                let of = |field: &str| relay[field].as_str().unwrap_or_default().to_string();
+                (of("host"), of("state"), of("error"))
+            })
+            .collect();
+        let expected = expected.each_ref();
+        let expected =
+            expected.map(|(host, state, why)| (host.clone(), state.to_string(), why.clone()));
+        (stands == expected).then_some(())
+    });
+    for (command, label) in [("status", "  Relay:     "), ("peers", "  ")] {
+        let said = device.cli(&[command]);
+        for (host, state, why) in &expected {
+            let line = said
+                .lines()
+                .find(|line| line.starts_with(&format!("{label}{host}  {state} for ")));
+            let line = line.unwrap_or_else(|| panic!("{host}: {said}"));
+            assert!(line.ends_with(&format!(" ago ({why})")), "{said}");
+        }
+    }
+    wait_for("the names are looked up again", &all, 90, || {
+        let log = std::fs::read_to_string(device.log()).unwrap_or_default();
+        log.contains("the names are looked up again").then_some(())
+    });
+}
+
 // ── A relay out of reach (decision 2026-10-19) ───────────────────────
 
 /// Whether `cordelia status` at `node` says, among what holds, that a

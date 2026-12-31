@@ -4517,6 +4517,7 @@ mod tests {
                 "fn copy_line(",
                 "fn cmd_status(",
                 "fn node_lines(",
+                "fn relay_lines(",
                 "fn not_running_line(",
                 "const SLOW_LINE:",
                 "fn format_uptime(",
@@ -6329,6 +6330,50 @@ mod tests {
                 "  Memory:    synced",
             ]
         );
+        // With what its node says of its relays, none of them connected, each
+        // is said, with the addresses that were tried (decision 2026-12-31,
+        // rule 9). With one connected, none is.
+        let reason = "203.0.113.7:9474 timed out, [2001:db8::7]:9474 timed out";
+        let peers = |second: &str| {
+            json!({ "peers": [], "relays": [
+                { "host": "a.example:9474", "state": "unreachable", "unreachable_secs": 120,
+                  "last_tried_secs": 5, "error": reason },
+                { "host": "b.example:9474", "state": second, "error": null },
+            ]})
+        };
+        let lines_with = |peers: Value, role: &str| {
+            let status = GatheredStatus {
+                facts: facts.clone(),
+                device: None,
+                live: Some(alone.clone()),
+                sync: None,
+                not_asked: None,
+                holds_the_lock: false,
+                person: None,
+                peers: Some(peers),
+                copy: None,
+            };
+            node_lines(&status, &alone, role, None, false, 1_794_398_400)
+        };
+        assert_eq!(
+            lines_with(peers("connecting"), "personal")[1..5],
+            [
+                "  Peers:     0 hot, 0 warm",
+                &format!(
+                    "  Relay:     a.example:9474  unreachable for 2m 00s, last tried 5s ago \
+                     ({reason})"
+                ),
+                "  Relay:     b.example:9474  connecting",
+                "  Memory:    synced",
+            ]
+        );
+        for (peers, role) in [
+            (peers("connected"), "personal"),
+            (peers("connecting"), "relay"),
+        ] {
+            let said = lines_with(peers, role);
+            assert!(!said.iter().any(|line| line.contains("Relay:")), "{said:?}");
+        }
         // A relay keeps its peers, and has nothing else to say.
         let relay = indicator::Facts {
             role: "relay".into(),
