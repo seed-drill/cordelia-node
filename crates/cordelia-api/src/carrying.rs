@@ -68,6 +68,7 @@ use crate::commands;
 use crate::error::ApiError;
 use crate::kept_reading::{KeptReading, NOT_KEPT, let_go_in_time};
 use crate::names;
+use crate::native_lock::{self, When};
 use crate::person::{self, Held, PersonError};
 use crate::state::{
     AppState, DoorAsk, LeftAt, LeftPlace, LeftRead, OWN_CHANNEL, ProofMade, ProvedBy, ReadingAt,
@@ -1054,14 +1055,16 @@ pub async fn carry_name(
         said.any(|read| matches!(read, Some("whole" | NOT_HELD)))
     };
     let all_were_read = generations.iter().all(was_read);
+    let of_the_lock = native_lock::last_set(db(state), name, &generations, When::of(state).agreed)?;
     for generation in generations {
         done.read_all &= generation.read_all();
-        let was = carry::read(
+        let mut was = carry::read(
             &generation.entries,
             &generation.secret,
             generation.number,
             counts,
         )?;
+        was.versions.retain(|one| !native_lock::is_of(name, one));
         let other_keys = was.signed_by(|key| !counts(key));
         done.by_other_keys += other_keys;
         done.swept += generation.swept;
@@ -1084,19 +1087,22 @@ pub async fn carry_name(
         }
         // The carry of `cordelia sync map` brings into the folder's own
         // name; any other is a carry by command (decision 2026-10-17 §4.3).
-        let bring = match only_where_empty {
+        let bring: fn(&_, &_, &str, &Version, Rule, When) -> _ = match only_where_empty {
             true => carry::bring,
             false => carry::bring_by_command,
         };
         // Each judged where it was read: what the cut would leave out of
         // that generation is not brought into this one (decision 2026-10-24
         // (removal), rule 7).
-        for (was, read_in) in &read {
-            for version in &was.versions {
-                let rule = Rule::Counts(*read_in);
-                let brought = bring(&conn, &state.identity, name, version, rule, now())?;
-                done.tally.count(&version.name, brought);
-            }
+        let read = read.iter().flat_map(|(was, read_in)| {
+            let versions = was.versions.iter();
+            versions.map(move |version| (version, *read_in))
+        });
+        let of_the_lock = of_the_lock.iter().map(|one| (&one.version, one.read_in));
+        for (version, read_in) in read.chain(of_the_lock) {
+            let (rule, when) = (Rule::Counts(read_in), When::of(state));
+            let brought = bring(&conn, &state.identity, name, version, rule, when)?;
+            done.tally.count(&version.name, brought);
         }
     }
     if name == SECRETS_CHANNEL_NAME && all_were_read {
@@ -1175,10 +1181,11 @@ fn held_in_full(
     identity: &cordelia_crypto::identity::NodeIdentity,
     name: &str,
     versions: &[Version],
+    agreed: Option<i64>,
 ) -> Result<bool, PersonError> {
     let mut held = 0;
     for version in versions {
-        match carry::would_bring(conn, identity, name, version, Rule::EmptySlots)? {
+        match carry::would_bring(conn, identity, name, version, Rule::EmptySlots, agreed)? {
             carry::Brought::Held => held += 1,
             carry::Brought::Higher if carry::later_by_its_author(conn, name, version)? => held += 1,
             carry::Brought::Delete => {}
@@ -1215,10 +1222,22 @@ pub(crate) type ReadIn = (Version, Vec<Option<carry::Generation>>);
 /// [`newest_of`], each with every generation it was read in, by its change
 /// where this device knows it ([`Generation::change`]): what `--from`
 /// brings is judged by the cut where it was read ([`left_out_from`]).
+///
+/// Of the native lock's names it is the last that one of `keys` set, whoever signed the
+/// entry. It is read in no generation here: the cut has nothing to say of what the person
+/// named.
 pub(crate) fn newest_read_in(
+    conn: &rusqlite::Connection,
+    name: &str,
     read: &[Generation],
     keys: &[[u8; 32]],
+    agreed: Option<i64>,
 ) -> Result<Vec<ReadIn>, PersonError> {
+    let of_the_lock = native_lock::last_set(conn, name, read, agreed)?.into_iter();
+    let mut seen = BTreeSet::new();
+    let of_the_lock = of_the_lock.filter(|one| keys.contains(&one.stands.by));
+    let of_the_lock = of_the_lock.filter(|one| seen.insert(one.version.name.clone()));
+    let of_the_lock: Vec<ReadIn> = of_the_lock.map(|one| (one.version, Vec::new())).collect();
     let mut all: Vec<(Version, Option<carry::Generation>)> = Vec::new();
     for generation in read {
         let was = carry::read(
@@ -1230,9 +1249,12 @@ pub(crate) fn newest_read_in(
         all.extend(was.versions.into_iter().map(|v| (v, generation.change)));
     }
     let newest = carry::newest(all.iter().map(|(version, _)| version.clone()).collect());
-    Ok(newest
+    let newest = newest
         .into_iter()
-        .map(|version| {
+        .filter(|one| !native_lock::is_of(name, one));
+    Ok(of_the_lock
+        .into_iter()
+        .chain(newest.map(|version| {
             let same = |other: &Version| {
                 other.name == version.name
                     && other.rev == version.rev
@@ -1244,7 +1266,7 @@ pub(crate) fn newest_read_in(
                 .map(|(_, change)| *change)
                 .collect();
             (version, read_in)
-        })
+        }))
         .collect())
 }
 
@@ -1485,7 +1507,8 @@ fn found_from(
         if names::channel_held(&conn, name)?.is_some() {
             for one in removed.iter().filter(|one| signed.contains_key(&one.key)) {
                 let versions = newest_of(read, &[one.key])?;
-                if held_in_full(&conn, &state.identity, name, &versions)? {
+                let agreed = When::of(state).agreed;
+                if held_in_full(&conn, &state.identity, name, &versions, agreed)? {
                     brought_back.push(one.key);
                 }
             }
@@ -1507,14 +1530,16 @@ fn found_from(
     // not be read.
     let (tally, has_folder) = {
         let conn = db(state);
-        let versions = newest_read_in(read, keys)?;
+        let agreed = When::of(state).agreed;
+        let versions = newest_read_in(&conn, name, read, keys, agreed)?;
         let judge = || -> Result<Tally, PersonError> {
             let mut tally = Tally::default();
             for (version, read_in) in versions.iter().filter(|_| kept.new.read) {
                 let would = match left_out_from(&conn, version, read_in, keys)? {
                     true => carry::Brought::Cut,
                     false => {
-                        carry::would_bring(&conn, &state.identity, name, version, Rule::EmptySlots)?
+                        let (own, rule) = (&state.identity, Rule::EmptySlots);
+                        carry::would_bring(&conn, own, name, version, rule, agreed)?
                     }
                 };
                 tally.count(&version.name, would);
@@ -1876,7 +1901,8 @@ async fn take_what_was_read(
         // then: where it keeps another by now, nothing is taken. And it
         // is taken once, as one with what it brings in.
         allowed_still(&conn, state, word)?;
-        let versions = newest_read_in(read, &keys)?;
+        let when = When::of(state);
+        let versions = newest_read_in(&conn, name, read, &keys, when.agreed)?;
         let brings = || -> Result<Tally, PersonError> {
             let mut tally = Tally::default();
             for (version, read_in) in &versions {
@@ -1889,7 +1915,7 @@ async fn take_what_was_read(
                     false => Rule::EmptySlots,
                 };
                 let brought =
-                    carry::bring_by_command(&conn, &state.identity, name, version, rule, now())?;
+                    carry::bring_by_command(&conn, &state.identity, name, version, rule, when)?;
                 tally.count(&version.name, brought);
             }
             Ok(tally)
@@ -2339,7 +2365,7 @@ pub fn take_handed(
                     &name,
                     &version,
                     Rule::Counts(None),
-                    now(),
+                    When::of(state),
                 )?;
                 tally.count(&version.name, brought);
             }

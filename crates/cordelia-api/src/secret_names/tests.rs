@@ -276,7 +276,7 @@ fn a_name_that_is_no_secrets_is_passed_over_and_carried() {
     let mut s = Several::of_one_person(2);
     adds(&mut s, 0, "github", "a");
     let secret = s[0].own(SECRETS_CHANNEL_NAME);
-    let others = ["device/abc", "value/github", "opener/phrase", "Not One"];
+    let others = ["device/abc", "later/github", "Not One"];
     for other in others {
         let value = Value::Other(vec![9, 9]);
         let entry = entry_by(&s[0].identity, &secret, 1, other, value, &[]);
@@ -509,14 +509,17 @@ fn a_device_that_was_taken_over_cannot_fill_the_channel() {
     let later = |s: &Several, n: usize| {
         let channel = s[n].own(SECRETS_CHANNEL_NAME);
         let value = Value::Other(b"\x09of a later version".to_vec());
-        entry_by(&s[n].identity, &channel, 1, "value/github", value, &[])
+        entry_by(&s[n].identity, &channel, 1, "later/github", value, &[])
     };
     let value = later(&s, 1);
     for n in [0, 1] {
         let now = s.tick();
         crate::take::take(&s[n].conn, &s[n].identity, &value, now).unwrap();
     }
-    assert_eq!(floods(&mut s, 2, 0, "x/", 1_100), SECRETS_HELD_MAX - 3);
+    assert_eq!(
+        floods(&mut s, 2, 0, "x/", SECRETS_HELD_MAX + 20),
+        SECRETS_HELD_MAX - 3
+    );
     assert_eq!(holds(&s[0]), SECRETS_HELD_MAX);
     adds(&mut s, 1, "db", "b");
     adds(&mut s, 1, "new", "a");

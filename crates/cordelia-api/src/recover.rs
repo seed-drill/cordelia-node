@@ -116,6 +116,7 @@ use crate::commands;
 use crate::error::ApiError;
 use crate::look::CarriedWordLook;
 use crate::names;
+use crate::native_lock;
 use crate::person::{self, NotCounted, PersonError, in_one};
 use crate::state::{AppState, AtRelays};
 use crate::take;
@@ -1509,13 +1510,16 @@ pub fn follow(
             meta::set(conn, meta::PERSON_RECOVERED, &applied.number.to_string())?;
             shared_recovered(conn, identity, shared_lists, shown, at)?;
             // This machine reminds of what to do at the vaults for each device that it
-            // removes, where it or any relay has a secret (decision 2026-12-22
+            // removes, where it or any relay has a name in a vault (decision 2026-12-22
             // (secrets), rule 9): from now on, though its look is cut. A fault in that
             // undoes no recovery.
             let noted = person::by_itself(conn, || {
-                let at_a_relay = read.secrets.iter().any(|of| !of.entries.is_empty());
-                let here = crate::secret_names::Channel::of(conn)?.map(|channel| channel.id);
-                let here = here.map(|id| crate::secret_devices::knows_any(conn, &id));
+                let at_a_relay = read.secrets.iter().any(|of| {
+                    let mut entries = of.entries.iter();
+                    entries.any(|entry| native_lock::is_another(&of.secret, entry))
+                });
+                let here = crate::secret_names::Channel::of(conn)?;
+                let here = here.map(|here| crate::secret_devices::knows_any(conn, &here.secret));
                 match at_a_relay || here.transpose()?.unwrap_or(false) {
                     true => {
                         crate::secret_devices::removed_here(conn, &to_look.gone, &to_look.takes)
@@ -2076,7 +2080,8 @@ pub fn the_look(
                     // it lacks all but a delete, which is never taken.
                     let would = match held {
                         true => {
-                            carry::would_bring(conn, &state.identity, name, &version, Rule::Above)?
+                            let (own, rule) = (&state.identity, Rule::Above);
+                            carry::would_bring(conn, own, name, &version, rule, None)?
                         }
                         false if version.value == Value::Delete => carry::Brought::Delete,
                         false => carry::Brought::Carried,
@@ -2229,6 +2234,28 @@ fn looks_at_secrets(
     let not_taken: Vec<[u8; 32]> = not_taken.copied().collect();
     let brought = (|| -> Result<usize, PersonError> {
         let (mut store, mut came) = (Store::of(state), 0);
+        let name = SECRETS_CHANNEL_NAME;
+        let mut brings =
+            |version: &cordelia_crypto::version::Version, read_in| -> Result<(), PersonError> {
+                let brought = carry::bring_by_word(
+                    store.held(),
+                    &state.identity,
+                    name,
+                    version,
+                    Rule::Counts(read_in),
+                    &to_look.takes,
+                    native_lock::When::of(state),
+                )?;
+                came += usize::from(brought == carry::Brought::Carried);
+                Ok(())
+            };
+        // The native lock's go by who set them, and not by who signed them: what a
+        // device in someone else's hands set stays out, and no more.
+        let agreed = native_lock::When::of(state).agreed;
+        let of_the_lock = native_lock::last_set(db(state), name, &read, agreed)?;
+        for one in &of_the_lock {
+            brings(&one.version, one.read_in)?;
+        }
         // The newest first: what it has under a name stands.
         read.sort_by_key(|generation| std::cmp::Reverse(generation.number));
         for generation in &read {
@@ -2245,16 +2272,7 @@ fn looks_at_secrets(
                 {
                     continue;
                 }
-                let brought = carry::bring_by_word(
-                    store.held(),
-                    &state.identity,
-                    SECRETS_CHANNEL_NAME,
-                    version,
-                    Rule::Counts(generation.change),
-                    &to_look.takes,
-                    now(),
-                )?;
-                came += usize::from(brought == carry::Brought::Carried);
+                brings(version, generation.change)?;
             }
         }
         Ok(came)
@@ -5493,6 +5511,148 @@ mod tests {
         // With them and without them, it says the same.
         assert_eq!(said[0], said[1]);
         assert_eq!(said[2], said[3]);
+    }
+
+    /// **A recovery brings back the values, sealed, by the native lock's one judge**
+    /// (decision 2026-12-22 (native lock), rules 4 and 6): from each generation, by
+    /// the keys that it takes anything from, the one that counts under each name,
+    /// also below an old one and below junk. Of the openers only the phrase comes
+    /// back: the devices of the others are removed. Who set a value decides,
+    /// and not who signed its entry: nothing that a device in someone else's hands set
+    /// comes in by itself, also where the phrase sealed it again since. What the lost
+    /// device set does, also where the other one alone signed it.
+    #[actix_web::test]
+    async fn the_look_brings_back_the_values_that_count() {
+        use cordelia_core::protocol::{SECRET_ASKS_NOTHING, SECRET_KEEPER_TPM};
+        use cordelia_crypto::native_lock::{Native, Opener, Whose, Word as OpenersWord};
+        let gone = two_gone();
+        let from = candidate(&gone.s[0].latest());
+        let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+        let (now_it_is, before) = (for_phrase.secret, for_phrase.earlier[0].secret);
+        let secret_of = |person: &[u8; 32]| derive::own_secret(person, SECRETS_CHANNEL_NAME);
+        let (signing, by_phrase) = (phrase().signing_key().unwrap(), phrase().opener().unwrap());
+        let key = signing.public_key();
+        let at = now() as u64 - 100;
+        let word = OpenersWord::by(&signing, at, Whose::ThePhrase, &by_phrase.public_key());
+        let of_the_phrase = Opener::record(&word, &by_phrase).unwrap();
+        let to = [Opener::read(&key, "opener/phrase", &of_the_phrase).unwrap()];
+        let opener = identity_of(77);
+        let whose = Whose::Device {
+            key: gone.s.key(0),
+            keeper: SECRET_KEEPER_TPM,
+            asks: SECRET_ASKS_NOTHING,
+        };
+        let word = OpenersWord::by(&signing, at, whose, &opener.public_key());
+        let of_a_device = (
+            word.entry_name(&key).unwrap(),
+            Opener::record(&word, &opener).unwrap(),
+        );
+        let value = |name: &str, date: u64, said: &str| {
+            Native::set(&opener, &word, name, date, said.as_bytes(), &to).unwrap()
+        };
+        // By the opener of the device in someone else's hands.
+        let its_opener = identity_of(78);
+        let whose = Whose::Device {
+            key: gone.s.key(1),
+            keeper: SECRET_KEEPER_TPM,
+            asks: SECRET_ASKS_NOTHING,
+        };
+        let its_word = OpenersWord::by(&signing, at, whose, &its_opener.public_key());
+        let theirs = |name: &str, date: u64| {
+            Native::set(&its_opener, &its_word, name, date, b"theirs", &to).unwrap()
+        };
+        // As `setup` seals it again.
+        let new = OpenersWord::by(&signing, at + 1, Whose::ThePhrase, &by_phrase.public_key());
+        let again = |name: &str, record: Vec<u8>| {
+            let old = Native::read(&key, name, &record).unwrap();
+            old.sealed_again(&by_phrase, &new, name, &to).unwrap()
+        };
+        let entry = |n: usize, person: &[u8; 32], rev: u64, name: &str, record: Vec<u8>| {
+            let secret = secret_of(person).unwrap();
+            let value = Value::Other(record);
+            entry_by(&gone.s[n].identity, &secret, rev, name, value, &[])
+        };
+        let node = new_machine(9, &gone);
+        node.state.sync_control.agreed();
+        let newest = [
+            entry(0, &now_it_is, 9, "value/a", value("value/a", at, "old")),
+            entry(1, &now_it_is, 30, "value/a", theirs("value/a", at + 9)),
+            entry(
+                0,
+                &now_it_is,
+                1,
+                "value/d",
+                value("value/d", at + 9, "later"),
+            ),
+            entry(1, &now_it_is, 1, "value/d", theirs("value/d", at)),
+            entry(
+                1,
+                &now_it_is,
+                1,
+                "value/c",
+                value("value/c", at, "by it alone"),
+            ),
+            entry(0, &now_it_is, 1, "opener/phrase", of_the_phrase),
+            entry(0, &now_it_is, 1, &of_a_device.0, of_a_device.1.clone()),
+            entry(0, &now_it_is, 1, "value/b", b"junk".to_vec()),
+        ];
+        let older = [
+            entry(0, &before, 2, "value/a", value("value/a", at + 5, "later")),
+            entry(
+                0,
+                &before,
+                1,
+                "value/b",
+                value("value/b", at, "only before"),
+            ),
+        ];
+        // The lost device had both of these from the other. The one it had set
+        // itself. The other was set by the opener of that device: it stays out.
+        let secret = secret_of(&now_it_is).unwrap();
+        let through = |name: &str, record: Vec<u8>| {
+            let value = Value::Other(record);
+            let link = Link::of(&value, gone.s.key(1));
+            entry_by(&gone.s[0].identity, &secret, 1, name, value, &[link])
+        };
+        let both = [
+            through("value/through", value("value/through", at, "its own")),
+            through("value/its", theirs("value/its", at)),
+            through(
+                "value/again",
+                again("value/again", theirs("value/again", at)),
+            ),
+            through(
+                "value/again-lost",
+                again("value/again-lost", value("value/again-lost", at, "its own")),
+            ),
+        ];
+        node.relay_holds(&secret, &[&newest[..], &both].concat());
+        node.relay_holds(&secret_of(&before).unwrap(), &older);
+        let answers = [Answer::Lost, Answer::OtherHands];
+        let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
+        let (number, to_look, read) = recovered(&node, &made).await;
+        the_look(&node.state, number, &to_look, read);
+        let conn = db(&node.state);
+        let says = |name: &str| {
+            let record = crate::native_lock::record(&conn, name).unwrap()?;
+            let value = Native::read(&key, name, &record).unwrap();
+            Some(String::from_utf8(value.open(&by_phrase).unwrap().to_vec()).unwrap())
+        };
+        assert_eq!(says("value/a").as_deref(), Some("later"));
+        assert_eq!(says("value/b").as_deref(), Some("only before"));
+        assert_eq!(says("value/c").as_deref(), Some("by it alone"));
+        assert_eq!(says("value/through").as_deref(), Some("its own"));
+        assert_eq!(says("value/its"), None);
+        assert_eq!(says("value/d").as_deref(), Some("later"));
+        assert_eq!(says("value/again"), None);
+        assert_eq!(says("value/again-lost").as_deref(), Some("its own"));
+        // Nobody had a name in a vault: there is nothing to do at one.
+        let reminds = cordelia_storage::secret_devices::waits(&conn).unwrap();
+        assert!(reminds.is_empty(), "{reminds:?}");
+        let openers = crate::native_lock::openers(&conn).unwrap();
+        assert!(openers.len() == 1 && openers[0].is_the_phrase());
+        let held = crate::native_lock::record(&conn, &of_a_device.0).unwrap();
+        assert_eq!(held, None, "its device is removed");
     }
 
     /// **What the devices that a recovery removes used at a vault is on the new

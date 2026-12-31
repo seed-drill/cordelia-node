@@ -22,7 +22,7 @@ handshake (decision 2026-12-16 (post-quantum seals)).
 ## Where things are
 
 - `crates/cordelia-core`: shared types, config, errors; `protocol.rs` holds every protocol constant; `secret_forms.rs` the forms that a secret's value is written in.
-- `crates/cordelia-crypto`: keys and what derives from a secret, the phrase, statements, entries sealed and on the wire, shared channels' cards and shares; the leak check of a text for secrets (`leak.rs`).
+- `crates/cordelia-crypto`: keys and what derives from a secret, the phrase, statements, entries sealed and on the wire, shared channels' cards and shares; the leak check of a text for secrets (`leak.rs`); the records of the native lock, and the one function that judges them (`native_lock.rs`).
 - `crates/cordelia-storage`: SQLite; `schema.rs` has the schema: alpha.19's, as one baseline (`baseline.sql`, never edited), and the numbered steps after it.
 - `crates/cordelia-network`: QUIC transport, the codec (framing), the governor, rate limits, the mini-protocols.
 - `crates/cordelia-api`: the local REST API (actix-web) and the logic behind each device command.
@@ -62,6 +62,7 @@ Comments cite a record by its date and section or rule: `decision 2026-10-04 §4
 - `2026-12-19-one-model-plain-words.md` (one model): one model of what holds, notes for what another person must do, and the words in ASD-STE100.
 - `2026-12-19-one-reset-per-person.md` (one reset): after a removal, one reset of a shared channel on any device of the person's is clean on the others.
 - `2026-12-22-secrets.md` (secrets): how an agent uses a secret by name, through a vault (OpenBao first), and does not see its value by accident. All three slices are built, off by default: sections 10 to 12 have what the build settled. **Every device holds the channel `:secrets`, and no row and no list says so:** what goes through a device's channels or generations takes it by name (rule 8). **Text that goes into a new kind of entry is checked for secrets first** (rule 7): a test lists each file that calls `Entry::seal(`.
+- `2026-12-22-secrets-native-lock.md` (native lock): the values that Cordelia keeps itself, for a person with no vault: sealed to each device whose chip keeps a seed for them, and to the recovery phrase. Slice 1 is built: the records, and the one function that judges them, at each door where an entry comes in. No command sets a value yet. **What stands under `value/` and `opener/` in `:secrets` goes by that function, by no revision, and by who set it as the record says, never by who signed the entry** (rules 4 and 6): what reads there asks `native_lock` (cordelia-api).
 - `2026-12-22-what-a-relay-keeps.md` (what a relay keeps): what a relay keeps and for how long, R1's retention period, and the warning at the cap.
 - `2026-12-23-the-local-api-on-a-socket.md` (socket): the local API is a Unix socket in the data directory, for the node's own user alone; no port, no address and no token.
 - `2026-12-23-what-a-device-forgets.md` (forgetting): what a device deletes, when, and by whose time.

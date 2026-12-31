@@ -67,6 +67,7 @@ use cordelia_crypto::{derive, sha256};
 use cordelia_storage::entries::{self, Outcome};
 use cordelia_storage::meta;
 
+use crate::native_lock::{self, When};
 use crate::person::{PersonError, carried_entry, in_one};
 use crate::publish::Standing;
 
@@ -235,9 +236,9 @@ pub fn bring(
     name: &str,
     version: &Version,
     rule: Rule,
-    now: i64,
+    when: impl Into<When>,
 ) -> Result<Brought, PersonError> {
-    bring_named(conn, identity, name, version, rule, &[], now)
+    bring_named(conn, identity, name, version, rule, &[], when.into())
 }
 
 /// [`bring`], where the person named `named`, with the phrase, as keys
@@ -251,9 +252,14 @@ fn bring_named(
     version: &Version,
     rule: Rule,
     named: &[[u8; 32]],
-    now: i64,
+    when: When,
 ) -> Result<Brought, PersonError> {
+    let now = when.now;
     in_one(conn, || {
+        let of_it = (name, version, rule);
+        if let Some(brought) = native_lock::brought(conn, Some(identity), of_it, named, when)? {
+            return Ok(brought);
+        }
         let standing = Standing::to_write(conn)?;
         let secret = standing.name_secret(conn, name)?;
         if let Some(left) = left_of_the_secrets(conn, name, &standing, &secret, version)? {
@@ -289,9 +295,9 @@ pub fn bring_by_command(
     name: &str,
     version: &Version,
     rule: Rule,
-    now: i64,
+    when: impl Into<When>,
 ) -> Result<Brought, PersonError> {
-    bring_by_word(conn, identity, name, version, rule, &[], now)
+    bring_by_word(conn, identity, name, version, rule, &[], when)
 }
 
 /// [`bring_by_command`], for the look of a recovery: the keys of `named`
@@ -306,10 +312,11 @@ pub fn bring_by_word(
     version: &Version,
     rule: Rule,
     named: &[[u8; 32]],
-    now: i64,
+    when: impl Into<When>,
 ) -> Result<Brought, PersonError> {
+    let when = when.into();
     in_one(conn, || {
-        let brought = bring_named(conn, identity, name, version, rule, named, now)?;
+        let brought = bring_named(conn, identity, name, version, rule, named, when)?;
         if brought == Brought::Carried {
             crate::names::note_brought_in(conn, name)?;
         }
@@ -355,14 +362,19 @@ fn left_of_the_secrets(
 /// What [`bring`] would do with `version`, with nothing written: for a
 /// command that says what it found before it asks its yes (decision
 /// 2026-10-04 §7.3). [`Brought::Carried`] says that the version would be
-/// carried.
+/// carried. `agreed` is as in [`When`].
 pub fn would_bring(
     conn: &Connection,
     identity: &NodeIdentity,
     name: &str,
     version: &Version,
     rule: Rule,
+    agreed: Option<i64>,
 ) -> Result<Brought, PersonError> {
+    let (now, of_it) = (i64::MAX, (name, version, rule));
+    if let Some(would) = native_lock::brought(conn, None, of_it, &[], When { now, agreed })? {
+        return Ok(would);
+    }
     let standing = Standing::to_write(conn)?;
     let secret = standing.name_secret(conn, name)?;
     if let Some(left) = left_of_the_secrets(conn, name, &standing, &secret, version)? {
@@ -1142,7 +1154,14 @@ mod tests {
             crate::take::take(&s[0].conn, &s[0].identity, &planted, now).unwrap();
             assert_eq!(s[0].slot(LAB, FILE).highest, Some(90));
             let rule = Rule::Counts(None);
-            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &was.versions[0], rule);
+            let would = would_bring(
+                &s[0].conn,
+                &s[0].identity,
+                LAB,
+                &was.versions[0],
+                rule,
+                None,
+            );
             assert_eq!(would.unwrap(), Brought::Carried, "{how:?}");
             let brought = bring_on(&mut s, 0, &was.versions[0], rule);
             assert_eq!(brought, Brought::Carried, "{how:?}");
@@ -1156,7 +1175,7 @@ mod tests {
                 name: "own.md".into(),
                 ..was.versions[0].clone()
             };
-            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &version, rule);
+            let would = would_bring(&s[0].conn, &s[0].identity, LAB, &version, rule, None);
             assert_eq!(would.unwrap(), Brought::Higher, "{how:?}");
             assert_eq!(bring_on(&mut s, 0, &version, rule), Brought::Higher);
         }

@@ -100,6 +100,7 @@ use cordelia_crypto::derive::{self, DeriveError};
 use cordelia_crypto::entry::{CheckedEntry, Entry, EntryError, Inside, Link, Value};
 use cordelia_crypto::hand_over::HandOverError;
 use cordelia_crypto::identity::{Holder, Holders, NodeIdentity};
+use cordelia_crypto::native_lock::is_judged;
 use cordelia_crypto::phrase::Phrase;
 use cordelia_crypto::slots::slot_id;
 use cordelia_crypto::statement::{
@@ -3157,7 +3158,7 @@ fn come_to(
         if statement.maker == own && !removes.is_empty() {
             let noted = by_itself(conn, || {
                 let secrets = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
-                match crate::secret_devices::knows_any(conn, &derive::channel_id(&secrets)?)? {
+                match crate::secret_devices::knows_any(conn, &secrets)? {
                     true => crate::secret_devices::removed_here(conn, &removes, &[]),
                     false => Ok(()),
                 }
@@ -3166,7 +3167,8 @@ fn come_to(
                 tracing::error!(error = %e, "secrets: could not note of which devices to remind");
             }
         }
-        secrets_come_along(conn, &carry, (&from, &to), &counting, &removes, &cuts)?;
+        let to_come = (&to, statement);
+        secrets_come_along(conn, &carry, (&from, to_come), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
         // every old channel's does, and what was kept of each relay for it.
@@ -3786,7 +3788,7 @@ pub(crate) fn by_itself<T>(
 fn secrets_come_along(
     conn: &Connection,
     carry: &Carry,
-    (from, to): (&Generation, &Generation),
+    (from, (to, statement)): (&Generation, (&Generation, &Statement)),
     counting: &Counting,
     removes: &[[u8; 32]],
     cuts: &crate::cut::Cuts,
@@ -3796,8 +3798,19 @@ fn secrets_come_along(
         let old = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
         let new = derive::own_secret(&to.secret, SECRETS_CHANNEL_NAME)?;
         let own = carry.identity.public_key();
-        let cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
+        let mut cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
         let goes = crate::secret_names::goes_along(removes);
+        let lock = crate::native_lock::Lock {
+            phrase_key: statement.phrase_key,
+            secret: &old,
+            number: carry.statement,
+            counting,
+        };
+        let of_the_lock = lock.goes_along(conn, statement, cuts, &mut cut)?;
+        let goes = |version: &Version| match is_judged(&version.name) {
+            true => of_the_lock.contains(&version.name),
+            false => goes(version),
+        };
         carry.channel(conn, &old, &new, counts, goes, Some(&cut))
     })?;
     let Err(why) = carried else {
@@ -3863,7 +3876,7 @@ pub(crate) fn carried_rev(rev: u64, from: u64, to: u64) -> Option<u64> {
 }
 
 /// [`carried_entry`], at the revision `rev`.
-fn carried_entry_at(
+pub(crate) fn carried_entry_at(
     identity: &NodeIdentity,
     to: &[u8; 32],
     version: &Version,
