@@ -3922,10 +3922,13 @@ impl DeviceEntries {
                 // of the messages channel: a device writes nothing there
                 // before that, after it starts (decision 2026-10-09 §2.3).
                 if read_to_its_end && matches!(channel.kind, Kind::Name(_) | Kind::Messages) {
-                    let now = self.clock.now();
-                    self.state
-                        .own_channels
-                        .fetched_from(&channel.id, link.name(), now);
+                    let (now, own) = (self.clock.now(), &self.state.own_channels);
+                    let was = own.was_fetched(&channel.id, now);
+                    own.fetched_from(&channel.id, link.name(), now);
+                    // What a folder has to send waits for that: its cycle is woken.
+                    if !was && own.was_fetched(&channel.id, now) {
+                        self.state.sync_control.ask_cycle();
+                    }
                 }
             }
             let mut sent = match self.push(at, channel, Which::Since).await {

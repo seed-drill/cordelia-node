@@ -40,7 +40,9 @@
 //! there only once the channel was fetched from a relay (decision
 //! 2026-10-04 §6): what another device has already sent then meets the
 //! folder's files as on any first sync, and is not published a second
-//! time as this device's own.
+//! time as this device's own. One that has a record there has its cycles
+//! at once, and publishes nothing before that fetch (§2.3): the device's
+//! data may have been put back from a copy while its node was stopped.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -105,7 +107,8 @@ pub struct FolderReport {
     /// Waiting for the name's channel to be fetched from a relay: the
     /// folder has no record there yet, and has its first cycle only once
     /// the channel was fetched (decision 2026-10-04 §6). It waits for a
-    /// relay, and never for a device.
+    /// relay, and never for a device. Or it has something to publish, and
+    /// the channel was not fetched since the node started (§2.3).
     pub waiting: bool,
     pub published: usize,
     pub pulled: usize,
@@ -1532,9 +1535,12 @@ fn sync_folder_with(
     // and who counts, of one moment (decision 2026-10-04 §2.3). What the
     // plan asks of a version it asks of this read, and what is published
     // is published over the version that was read or not at all.
-    let (remote, deleted, taken, agreed, index_read, counting, put_back, unread) = {
+    let (remote, deleted, taken, agreed, index_read, counting, put_back, unread, fetched) = {
         let db = lock(state)?;
         let read = publish::read_name(&db, agent).map_err(of_person)?;
+        let fetched = state
+            .own_channels
+            .was_fetched(&read.channel, Instant::now());
         let own = state.identity.public_key();
         let mut remote: HashMap<String, Remote> = HashMap::new();
         let mut deleted: HashSet<String> = HashSet::new();
@@ -1598,6 +1604,7 @@ fn sync_folder_with(
             read.counting,
             put_back,
             read.unread,
+            fetched,
         )
     };
     let me = state.identity.public_key();
@@ -1703,6 +1710,7 @@ fn sync_folder_with(
         // folder agreed.
         over: remote.get(key).filter(|_| !displaced.contains(key)),
         displaced: displaced.contains(key),
+        fetched,
         agreed: &agreed,
         flushed: hooks.flushed,
         relied: RefCell::new(None),
@@ -1832,7 +1840,7 @@ fn sync_folder_with(
     // settings stopped makes no look: `look` asks that itself, under the
     // lock.) A failure here is the index's, reported as any file's is:
     // the folder's other files are done by then.
-    if hooks.lines && report.error.is_none() {
+    if hooks.lines && fetched && report.error.is_none() {
         let cycle = lines::Cycle {
             local: &local,
             remote: &remote,
@@ -1937,6 +1945,9 @@ struct Ctx<'a> {
     /// ([`is_displaced`]): `over` is then nothing, and what is published says
     /// that it was written after what the folder agreed.
     displaced: bool,
+    /// Whether the channel was fetched from a relay since the node started. Until then
+    /// nothing is published here: see `apply`.
+    fetched: bool,
     /// What the folder had agreed, for each file, when the cycle began.
     agreed: &'a HashMap<String, Agreed>,
     /// See [`Hooks::flushed`]: nothing, except in a test.
@@ -2627,6 +2638,16 @@ fn apply(
     if writes_file && state.sync_control.generation() != generation {
         return Ok(false);
     }
+    // Nothing goes above what this device has not read yet (decision 2026-10-04 §2.3): its
+    // data can have been put back from a copy while the node was stopped.
+    let goes_out = matches!(
+        action,
+        Action::Publish(_) | Action::PublishDelete | Action::Merge(_)
+    );
+    if goes_out && !ctx.fetched {
+        report.waiting = true;
+        return Ok(false);
+    }
     // Whether the file is still as the cycle saw it, and the copy that
     // its text is kept in, if a step of the plan kept the text or found
     // it kept, still holds that text: a copy that someone removes while
@@ -3082,6 +3103,7 @@ mod tests {
 
     mod index_lines;
     mod personal_reads;
+    mod put_back;
     mod secrets;
     mod unread;
 
@@ -4365,6 +4387,7 @@ mod tests {
             planned,
             over: None,
             displaced: false,
+            fetched: true,
             agreed,
             flushed: &|_| {},
             relied: RefCell::new(None),
@@ -4792,6 +4815,10 @@ mod tests {
                 mem,
                 _tmp: tmp,
             }
+        }
+
+        fn channel_id(&self) -> [u8; 32] {
+            cordelia_crypto::bech32::decode_channel_id(&self.channel).unwrap()
         }
 
         fn file(&self, name: &str, text: &str) {

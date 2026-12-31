@@ -2833,6 +2833,71 @@ fn an_act_made_with_no_relay_survives_coming_back() {
     }
 }
 
+/// **What a device did in both of its lives stands** (decision 2026-10-10 §3.4, amended 31
+/// December). The laptop is put back from a copy of its data, and a person labels keys there
+/// before it has read a relay. Its earlier life had written its list more often. Each act of
+/// either life stands on both devices, of two on one key the later, and what was undone stays
+/// so. The list is written once for it, and then no more.
+#[test]
+fn what_a_device_that_was_put_back_did_in_both_lives_stands() {
+    let bob = |label: Option<&str>| label.map(str::to_string);
+    let does = |s: &Several, of: &[(u8, Option<&str>)], from: i64| {
+        for (n, (key, said)) in of.iter().enumerate() {
+            on(s, 0, Do::Label(label(*key, *said)), from + n as i64);
+        }
+    };
+    type Acts<'a> = &'a [(u8, Option<&'a str>)];
+    let cases: [(Acts, Acts, Acts); 3] = [
+        (
+            &[(2, Some("b")), (3, Some("c"))],
+            &[(4, Some("d"))],
+            &[
+                (1, Some("a")),
+                (2, Some("b")),
+                (3, Some("c")),
+                (4, Some("d")),
+            ],
+        ),
+        // It took one away, and that stays so.
+        (
+            &[(1, None), (2, Some("b"))],
+            &[(4, Some("d"))],
+            &[(1, None), (2, Some("b")), (4, Some("d"))],
+        ),
+        // Both labelled one key, and what they come to is what the device wrote last.
+        (
+            &[(1, Some("then")), (1, Some("then again"))],
+            &[(1, Some("now"))],
+            &[(1, Some("now"))],
+        ),
+    ];
+    for (earlier, since, all) in cases {
+        let mut s = person(2, 2);
+        let now = s.now + 10;
+        does(&s, &[(1, Some("a"))], now);
+        all_fetch(&s, &[0, 1], now + 1, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy.db");
+        let to = [copy.to_str().unwrap()];
+        s[0].conn.execute("VACUUM INTO ?1", to).unwrap();
+        does(&s, earlier, now + 10);
+        give(&s, 0, 1, now + 20);
+
+        s.machines[0].conn = cordelia_storage::db::open(&copy).unwrap();
+        does(&s, since, now + 30);
+        assert!(fetch_from(&s, &[1], 0, now + 40));
+        all_fetch(&s, &[0, 1], now + 41, 2);
+        for n in 0..2 {
+            for (key, said) in all {
+                assert_eq!(labelled(&s, n, *key), Some(bob(*said)), "{n}: {since:?}");
+            }
+        }
+        let (rev, _) = written_entry(&s, 0).unwrap();
+        all_fetch(&s, &[0, 1], now + 50, 2);
+        assert_eq!(written_entry(&s, 0).unwrap().0, rev);
+    }
+}
+
 /// What a thief past a bound leaves after its removal (decision
 /// 2026-10-10 §3.4, the costs, and §13, T23), alone and with a device it
 /// added by a record of addition (T20): with 14 channels, 25
@@ -4625,5 +4690,43 @@ fn an_act_is_taken_and_checked_by_its_kind_and_its_bytes() {
         keyed.extend(act.written());
         assert_eq!(act.taking(), cordelia_crypto::sha512(&keyed), "{act:?}");
         assert_eq!(act.kind_and_written(), keyed);
+    }
+}
+
+/// **Two machines that run with one key come to rest** (decision 2026-10-10 §3.4). The guide
+/// forbids them, and a copy on a new computer makes them all the same. Each has the other's
+/// list as its own at a higher revision, over and over. Where that says what it wrote last, it
+/// writes nothing.
+#[test]
+fn two_machines_with_one_key_do_not_write_their_list_in_turn_for_ever() {
+    let mut s = person(2, 2);
+    let now = s.now + 10;
+    on(&s, 0, Do::Label(label(1, Some("a"))), now);
+    all_fetch(&s, &[0, 1], now + 1, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("copy.db");
+    let to = [copy.to_str().unwrap()];
+    s[0].conn.execute("VACUUM INTO ?1", to).unwrap();
+    let twin = crate::several::Machine {
+        conn: cordelia_storage::db::open(&copy).unwrap(),
+        identity: NodeIdentity::from_seed(*s[0].identity.seed()).unwrap(),
+        label: s[0].label.clone(),
+    };
+    for key in [2, 3, 4] {
+        on(&s, 0, Do::Label(label(key, Some("the first"))), now + 10);
+    }
+    s.machines.push(twin);
+    on(&s, 2, Do::Label(label(5, Some("the twin"))), now + 20);
+    all_fetch(&s, &[0, 1, 2], now + 30, 4);
+    for round in 0..10 {
+        for n in 0..3 {
+            let wrote = fetch_from(&s, &[0, 1, 2], n, now + 40 + round);
+            assert!(!wrote, "machine {n} wrote in round {round}");
+        }
+    }
+    for n in 0..3 {
+        for key in 1..=5 {
+            assert!(labelled(&s, n, key).is_some(), "machine {n}, key {key}");
+        }
     }
 }

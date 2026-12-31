@@ -394,3 +394,19 @@ fn a_long_check_holds_no_lock() {
         assert!(report.holds_a_secret[0].took_too_long, "{report:?}");
     });
 }
+
+/// A file that a secret's value stops is said so from the first cycle, also while the folder
+/// publishes nothing: its channel was not fetched since the node started.
+#[test]
+fn a_file_with_a_secret_is_said_before_the_channel_was_fetched() {
+    let p = pair();
+    p.file("notes.md", "one\n");
+    assert_eq!(p.cycle().published, 1);
+    ran(&p.st, "github-token", TOKEN);
+    p.st.own_channels.set_up_with(1);
+    p.file("notes.md", TOKEN);
+    p.file("other.md", "ordinary\n");
+    let report = p.cycle();
+    assert_eq!(stopped(&report), [("notes.md", "github-token")]);
+    assert_eq!((report.published, report.waiting), (0, true));
+}

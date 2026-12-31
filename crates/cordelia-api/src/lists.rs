@@ -11,8 +11,8 @@
 //!
 //! 1. **the lists read** ([`lists_read`]): the list of each device of the
 //!    person's that counts, its own entry under its own name, whatever its
-//!    age; and the device's own, the list it last wrote or its own entry,
-//!    the one at the higher revision;
+//!    age; and the device's own, the list it last wrote, and its own entry
+//!    too where that is at a higher revision and says another thing;
 //! 2. **the valid acts:** an act whose signature holds and whose maker
 //!    counts, or is a removed key whose act this device took before that
 //!    key's cut time ([`Removals`]); an act of a maker that counts only
@@ -904,8 +904,8 @@ impl Computed {
 /// device of the person's that counts, as this device's store holds it in
 /// the personal channel of the generation applied, that device's own entry
 /// under its own list's name and no other's, whatever its age; and the
-/// device's own: of the list it last wrote and its own entry there, the
-/// one at the higher revision. One that is a delete, in a band above the
+/// device's own: the list it last wrote, and its own entry there too where
+/// that is at a higher revision and says another thing. One that is a delete, in a band above the
 /// statement's, does not open or is no list is passed over whole.
 fn lists_read(
     conn: &Connection,
@@ -942,14 +942,15 @@ fn lists_read(
             .map(|list| (kept.rev, list))
     });
     let own_entry = entry_of(own)?;
-    let own_list = match (kept, own_entry) {
-        (Some(kept), Some(entry)) if entry.0 > kept.0 => Some(entry.1),
-        (Some(kept), _) => Some(kept.1),
-        (None, entry) => entry.map(|entry| entry.1),
-    };
-    if let Some(list) = own_list {
-        read.push((*own, list));
-    }
+    // A higher one is of this device's life since the copy that it was put back from. The acts
+    // of both are its own, and the newest on an item decides. One that says the very same is no
+    // other list: else two machines with one key would write above each other for ever.
+    let higher = own_entry.filter(|(rev, list)| {
+        let differs = |(kept, wrote): &(u64, SharedList)| rev > kept && list != wrote;
+        kept.as_ref().is_none_or(differs)
+    });
+    let of_its_own = higher.into_iter().chain(kept);
+    read.extend(of_its_own.map(|(_, list)| (*own, list)));
     for writer in standing.counting.keys() {
         if writer == *own {
             continue;
@@ -1356,7 +1357,9 @@ pub fn follow(conn: &Connection, identity: &NodeIdentity, now: i64) -> Result<bo
         };
         let reading = Reading::of(conn, standing, &own, now)?;
         let computed = reading.compute();
-        let wrote = !last_written_is(conn, &computed.written)?;
+        // What two lists of its own come to goes above both.
+        let of_its_own = reading.lists.iter().filter(|(writer, _)| *writer == own);
+        let wrote = of_its_own.count() > 1 || !last_written_is(conn, &computed.written)?;
         if wrote {
             write_list(conn, identity, &reading.standing, &computed.written, now)?;
         }

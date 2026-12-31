@@ -1203,9 +1203,13 @@ impl OwnChannels {
     /// the folder waits for that too, so that what it publishes is
     /// written over what was carried, and not beside it.
     pub fn first_fetch_done(&self, channel: &[u8; 32], now: Instant) -> bool {
-        if self.is_carrying(channel, now) {
-            return false;
-        }
+        !self.is_carrying(channel, now) && self.was_fetched(channel, now)
+    }
+
+    /// Whether the channel whose ID is `channel` was fetched since the node started, as
+    /// [`Self::first_fetch_done`] says it, whatever is being carried into it: a folder
+    /// publishes nothing before that (decision 2026-10-04 §2.3).
+    pub fn was_fetched(&self, channel: &[u8; 32], now: Instant) -> bool {
         if self.relays_set_up() == Some(0) {
             return true;
         }
