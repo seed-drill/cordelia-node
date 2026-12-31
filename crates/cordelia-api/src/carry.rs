@@ -458,6 +458,18 @@ fn judged(
     if !of_a_key_that_counts && version.value == Value::Delete {
         return Ok(Some(Brought::Delete));
     }
+    let slot = standing.slot(conn, secret, &version.name)?;
+    let is_it = |held: &Version| held.rev == rev && held.value == version.value;
+    if slot.current.iter().chain(&slot.lost).any(is_it) {
+        return Ok(Some(Brought::Held));
+    }
+    // By the version, and not by the highest entry: one that is no version
+    // is read by nobody, and keeps nothing out (§2.3).
+    if slot.current.as_ref().is_some_and(|held| held.rev > rev) {
+        return Ok(Some(Brought::Higher));
+    }
+    // Asked after those two: what is here already, or older than what is here, is
+    // not said to be left out by the cut. None of the three brings it in.
     if let Rule::Counts(read_in) = rule {
         let signers: Vec<[u8; 32]> = version.entries.iter().map(|one| one.author).collect();
         let chains: Vec<Option<&[Link]>> = version
@@ -476,16 +488,6 @@ fn judged(
         ) {
             return Ok(Some(Brought::Cut));
         }
-    }
-    let slot = standing.slot(conn, secret, &version.name)?;
-    let is_it = |held: &Version| held.rev == rev && held.value == version.value;
-    if slot.current.iter().chain(&slot.lost).any(is_it) {
-        return Ok(Some(Brought::Held));
-    }
-    // By the version, and not by the highest entry: one that is no version
-    // is read by nobody, and keeps nothing out (§2.3).
-    if slot.current.as_ref().is_some_and(|held| held.rev > rev) {
-        return Ok(Some(Brought::Higher));
     }
     match slot.highest {
         // An entry at that very revision, which is not this version.

@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "cordelia-api"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "actix-rt",
  "actix-web",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "cordelia-core"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "cordelia-crypto"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "aws-lc-rs",
  "bech32",
@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "cordelia-network"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "ciborium",
  "cordelia-core",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "cordelia-node"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "actix-server",
  "actix-web",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "cordelia-storage"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "chrono",
  "cordelia-core",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "cordelia-sync"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "actix-web",
  "chrono",

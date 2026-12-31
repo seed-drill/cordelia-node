@@ -4653,17 +4653,21 @@ pub struct AtARecovery {
 /// What a recovery says of the person's shared channels (decision
 /// 2026-10-10 §3.5; amended 23 December): of the lists `lists` of the
 /// devices it shows, what it takes by the rules of §3.4, with the devices of
-/// `gone` (answered lost or in someone else's hands) as removed keys and
+/// `gone` (answered lost or in someone else's hands), and those that the change
+/// recovered from had removed, `before`, as removed keys, and
 /// those of `have` in no list. Before the yes, each channel, subscription
 /// and name that it brings back, once, and each act of a device of `have`,
 /// as passed over until that device is added again.
 ///
 /// **An act of a device that is lost is the person's own,** and nothing says
 /// how to undo it. One of a device of `hands`, which someone else may have,
-/// is said at the end, with what undoes it then: the yes does not turn on it.
+/// is said at the end, with what undoes it then: the yes does not turn on it. So is
+/// one of a device of `before` then: whoever has both can hand on in the one's list
+/// what they sign as the other.
 pub fn shared_at_a_recovery(
     lists: &[([u8; 32], cordelia_crypto::acts::SharedList)],
     gone: &[([u8; 32], String)],
+    before: &[[u8; 32]],
     hands: &[[u8; 32]],
     have: &[([u8; 32], String)],
 ) -> Result<AtARecovery, PersonError> {
@@ -4680,9 +4684,8 @@ pub fn shared_at_a_recovery(
         )
     };
     let (written, past_bound) = lists::recovered(lists, |key| {
-        gone.iter()
-            .any(|(of, _)| of == key)
-            .then_some(Maker::Removed)
+        let is_removed = gone.iter().any(|(of, _)| of == key) || before.contains(key);
+        is_removed.then_some(Maker::Removed)
     });
     let acts = lists::acts_of(&written);
     let filed = |acts: &[AnyAct]| -> Vec<Filing> {
@@ -4722,7 +4725,8 @@ pub fn shared_at_a_recovery(
             }
             _ => {}
         }
-        if hands.contains(&act.maker()) {
+        let earlier = !hands.is_empty() && before.contains(&act.maker());
+        if earlier || hands.contains(&act.maker()) {
             said.undone.push(format!(
                 "  {item}, by {}. If it was not you, undo it with {undo}",
                 named(&act.maker())

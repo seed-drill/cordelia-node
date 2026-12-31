@@ -78,7 +78,7 @@ cp deploy/relay/relay.env.example deploy/relay/.env
 Then edit `deploy/relay/.env`:
 
 - `RELAY=relay1` or `RELAY=relay2`.
-- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-beta.1`) and
+- **A release (preferred):** `CORDELIA_VERSION` (e.g. `v0.2.0-beta.2`) and
   `CORDELIA_SHA256`, the sha256 of `cordelia-linux-amd64` from that release's
   page (its `.sha256` file). The image build downloads the binary and refuses
   it if the hash differs.
@@ -288,9 +288,9 @@ and the names after them are fields:
 - "swept the deletes that this relay has held for 90 days", at `INFO`,
   with `entries`.
 
-Nothing is lost for good by a drop while a device holds the channel: every
-device holds its channels whole, and sends a relay what it lacks. A relay
-that stays full needs a larger cap.
+Nothing is lost for good by a drop while your devices hold the channel. Each
+device sends a relay again what that device wrote itself. A relay that stays
+full needs a larger cap.
 
 The same counts are on the node's `/api/v1/metrics` (Prometheus format) as
 `cordelia_peers_seen`, `cordelia_peers_returning`, `cordelia_peers_new`,
@@ -541,7 +541,7 @@ says so, and stops.
   and do one of two things to the data volume. Delete `cordelia.db-wal` and
   `cordelia.db-shm`, and rename the copy to `cordelia.db`: only where the version
   in its name is later than the one you go back to. The copy gives each channel a
-  new mark, so your devices send the relay again what it lacks. Or delete `cordelia.db`,
+  new mark, so each device sends the relay again what it wrote itself. Or delete `cordelia.db`,
   `cordelia.db-wal` and `cordelia.db-shm` from it, and leave the rest: the
   relay then starts empty with its own key, and is filled again, as below.
 
@@ -553,12 +553,15 @@ are told the new key: a new release, for the default relays; the `key` in
 each device's config, for a relay of your own.
 
 The database on that volume can be lost, and nothing is lost for good while
-a device holds what it held. A relay is a cache: it pulls what it lacks from
-the relays it works with, and each device sends it what it has not been
-sent. It takes at most 256 new channels an hour from one address, and 2 MB
-a minute from one device, so a large refill takes a while. A channel that comes back
-is new from then: the relay has held it since it took it again, unless a
-relay it works with has held it longer.
+your devices hold it. A relay is a cache: it pulls what it lacks from the
+relays it works with, and **each device sends it again what that device wrote
+itself.** So a file whose writer is off comes back later: when that device is
+on again, when another device changes the file, or when you remove that
+device. Until then only a device that you add misses it. The relay takes at
+most 256 new channels an hour from one address, and 2 MB a minute from one
+device, so a large refill takes a while. A channel that comes back is new from
+then: the relay has held it since it took it again, unless a relay it works
+with has held it longer.
 
 ### If you restore the database, or the relay was in other hands
 
@@ -580,8 +583,8 @@ docker compose -f deploy/relay/compose.yml start
 ```
 
 Each device then reads each of its channels there from the start, and sends
-the relay all that it holds of them. So a device that was off for more than
-90 days can bring back a file that was deleted since.
+the relay again what that device wrote itself, as above. So a device that was
+off for more than 90 days can bring back a file that was deleted since.
 
 If you leave this out, the relay is put right more slowly. A device whose
 place is past the relay's last is handed the channel from its start. Any

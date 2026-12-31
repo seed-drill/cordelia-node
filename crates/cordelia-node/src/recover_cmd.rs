@@ -2219,6 +2219,7 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     let shared = cordelia_api::shared_anew::shared_at_a_recovery(
         &generation.lists,
         &labelled("gone"),
+        &from.statement.statement.removed,
         &labelled("hands")
             .iter()
             .map(|(key, _)| *key)
@@ -2245,7 +2246,8 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     // What the node is handed beside the change, its secrets and the word
     // is known now, and fits one request, or the phrase signs nothing
     // (rule 14.5).
-    let gone_keys: Vec<[u8; 32]> = labelled("gone").into_iter().map(|(key, _)| key).collect();
+    let mut gone_keys: Vec<[u8; 32]> = labelled("gone").into_iter().map(|(key, _)| key).collect();
+    gone_keys.extend(&from.statement.statement.removed);
     let mut handed = labels.clone();
     handed["shared_list"] =
         match cordelia_api::lists::taken_at_a_recovery(&generation.lists, &gone_keys)? {
@@ -2301,6 +2303,12 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
     drop(for_phrase);
     let mut body = handed;
     body["entry"] = hex::encode(entry.to_wire()).into();
+    // The changes that it is made from: the node notes which keys they removed.
+    let made_from = [Some(&from), apart.as_ref()].into_iter().flatten();
+    let made_from: Vec<String> = made_from
+        .map(|of| hex::encode(of.entry.to_wire()))
+        .collect();
+    body["from"] = made_from.into();
     body["statement_key"] = hex::encode(*statement_key).into();
     body["left"] = left.into();
     body["word"] = serde_json::to_value(&word)?;
@@ -5168,6 +5176,7 @@ mod tests {
         let mut body = handed;
         let left = json!({ "number": u64::MAX, "secret": hex_of(32) });
         body["entry"] = hex_of(CHANGE_ENTRY_BYTES + ENTRY_WIRE_OVERHEAD_BYTES).into();
+        body["from"] = vec![body["entry"].clone(); 2].into();
         body["statement_key"] = hex_of(32).into();
         body["left"] = vec![left; RECOVERY_MAX_LEFT_SECRETS].into();
         let allows = Allows::Look {

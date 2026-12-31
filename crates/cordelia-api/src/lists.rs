@@ -1603,8 +1603,8 @@ pub fn write_recovered(
     // a person's"). So each is kept as taken by the person's word, in the
     // generation recovered from, and the cut of the device the recovery
     // removes does not take them back when this machine works its lists
-    // out: this machine noted no time of that generation, so the cut would
-    // otherwise take back everything of the device's.
+    // out: what it read of that generation has no time of arrival, so the cut
+    // would otherwise take back everything of the device's.
     let statement = &standing.held.statement.statement;
     let recovered_from = statement.chain.iter().map(|link| link.number).max();
     if let Some(generation) = recovered_from {
