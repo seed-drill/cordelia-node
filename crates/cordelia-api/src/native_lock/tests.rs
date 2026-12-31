@@ -1296,7 +1296,12 @@ fn the_phrase_has_its_place_among_the_openers_of_each_kind() {
     }
 
     // More than there can be, from devices that were set up apart: the phrase goes along,
-    // and those with the earliest words.
+    // whose word is the latest, and those with the earliest words.
+    let opener = &openers.of_the_phrase;
+    let word = Word::by(&openers.phrase, 100, Whose::ThePhrase, &opener.public_key());
+    let phrase = Opener::record(&word, opener).unwrap();
+    let phrase = ("opener/phrase".to_string(), phrase);
+    assert_eq!(keeps_it(&mut s, phrase), Kept::Yes);
     for asks in [1, 100, 200] {
         for n in most..40 {
             let (name, record) = openers.of_the_persons_own((n, asks), 2, 90 - u64::from(n));
