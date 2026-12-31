@@ -22,9 +22,9 @@
 
 use std::path::{Path, PathBuf};
 
+use cordelia_api::secrets::LoginTo;
 use cordelia_core::config::VaultSettings;
-use cordelia_core::protocol::SECRET_ACCESSOR_MAX_BYTES;
-use cordelia_core::secrets::VaultName;
+use cordelia_core::secrets::{VaultName, is_an_accessor};
 use ring::hmac;
 
 use super::answer::Looked;
@@ -47,6 +47,11 @@ pub struct Login {
     pub accessor: String,
     /// When the login ends, in seconds, by this device's clock.
     pub ends: i64,
+    /// When it can last end: whoever renews its token gets no further than
+    /// `explicit_max_ttl`. Of a token that has none it is its own end, though it
+    /// can be renewed past that: `login` warns of it. The person's other devices
+    /// name the login until then (rule 9).
+    pub lasts: i64,
 }
 
 impl Login {
@@ -54,13 +59,14 @@ impl Login {
     /// in it: each was checked where it was set.
     fn lines(&self) -> String {
         format!(
-            "{HEAD}\naddress {}\nnamespace {}\nca_cert {}\nbao {}\naccessor {}\nends {}\n",
+            "{HEAD}\naddress {}\nnamespace {}\nca_cert {}\nbao {}\naccessor {}\nends {}\nlasts {}\n",
             self.address,
             self.namespace.as_deref().unwrap_or_default(),
             self.ca_cert.map(hex::encode).unwrap_or_default(),
             self.bao.display(),
             self.accessor,
-            self.ends
+            self.ends,
+            self.lasts
         )
     }
 
@@ -93,6 +99,7 @@ impl Login {
             bao: some(next("bao ")?)?.into(),
             accessor: some(next("accessor ")?).filter(|a| is_an_accessor(a))?,
             ends: next("ends ")?.parse().ok()?,
+            lasts: next("lasts ")?.parse().ok()?,
         };
         // Nothing more, and nothing spelled in another way.
         (each.next().is_none() && login.lines() == lines).then_some(())?;
@@ -122,14 +129,27 @@ impl Login {
         if looked.ttl == 0 {
             return Err(Refusal::NoLifeLeft(vault.name.clone()));
         }
+        let after = |secs: u64| asked.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX));
+        let ends = after(looked.ttl);
         Ok(Self {
             address: vault.address.clone(),
             namespace: vault.namespace.clone(),
             ca_cert: vault.ca_cert.as_ref().map(Ca::hash),
             bao: vault.bao.clone(),
             accessor: looked.accessor.clone(),
-            ends: asked.saturating_add(i64::try_from(looked.ttl).unwrap_or(i64::MAX)),
+            ends,
+            lasts: ends.max(after(looked.explicit_max_ttl)),
         })
+    }
+
+    /// The login as this device's own word names it, for when the device is
+    /// removed (rule 9).
+    pub fn named(&self, vault: &VaultName) -> LoginTo {
+        LoginTo {
+            vault: vault.to_string(),
+            accessor: self.accessor.clone(),
+            ends: self.lasts,
+        }
     }
 
     /// Keep the login: write the file that names it, and then the token. Where
@@ -145,18 +165,6 @@ impl Login {
                 let _ = places.forgets(vault);
             })
     }
-}
-
-/// Whether `text` can be an accessor: 1 to 64 bytes of letters, digits, `.`
-/// and `-`, with a letter or digit first (rule 9). It goes on a command line
-/// that a person copies.
-fn is_an_accessor(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() <= SECRET_ACCESSOR_MAX_BYTES
-        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
 /// How the login that this device has to a vault stands, by its two files
@@ -206,7 +214,7 @@ pub fn has(places: &Places, vault: &VaultName) -> Result<Has, Refusal> {
 /// The vault that this device's login goes to, with its token, where the
 /// login is bound to the vault that the configuration names now (rule 2): the
 /// same address, namespace, CA file and program. Nothing is sent before this
-/// has said so.
+/// has said so. With it, what names the login at a removal (rule 9).
 ///
 /// The program is the login's. A configuration that names none leaves that
 /// as it is, and one that names another refuses.
@@ -215,7 +223,7 @@ pub fn bound(
     name: &VaultName,
     settings: &VaultSettings,
     now: i64,
-) -> Result<LoggedIn, Refusal> {
+) -> Result<(LoggedIn, LoginTo), Refusal> {
     let (login, token) = match has(places, name)? {
         Has::None => return Err(Refusal::NotLoggedIn(name.clone())),
         Has::Odd(why) => return Err(why),
@@ -242,6 +250,7 @@ pub fn bound(
     if login.ends <= now {
         return Err(Refusal::LoginEnded(name.clone()));
     }
+    let is = login.named(name);
     let vault = Vault {
         name: name.clone(),
         address: login.address,
@@ -249,7 +258,7 @@ pub fn bound(
         ca_cert,
         bao: login.bao,
     };
-    Ok(LoggedIn { vault, token })
+    Ok((LoggedIn { vault, token }, is))
 }
 
 /// The CA of a vault's own, where it has one.
@@ -327,6 +336,7 @@ mod tests {
             bao: "/usr/bin/bao".into(),
             accessor: "6YFGRzJWW2GbCiimOinppJC5".into(),
             ends: NOW + 3600,
+            lasts: NOW + 7200,
         }
     }
 
@@ -429,7 +439,7 @@ mod tests {
             bao: login.bao.clone(),
         };
         let of = |settings: &VaultSettings, now| {
-            bound(&places, &name, settings, now).map(|logged_in| {
+            bound(&places, &name, settings, now).map(|(logged_in, _)| {
                 assert_eq!(logged_in.token.bytes(), TOKEN);
                 logged_in.vault
             })
@@ -676,7 +686,8 @@ mod tests {
 
     /// A root token, a batch token, one with no accessor that can be named,
     /// and one with no life left are not kept (rule 2). Any other is, with
-    /// when it ends.
+    /// when it ends, and when it can last end: the file has that too, so a login
+    /// that no node knew of is named with it later (rule 9).
     #[test]
     fn a_root_token_and_a_batch_token_are_not_kept() {
         let vault = StandIn::answering("", "", 0).logged_in().vault;
@@ -698,6 +709,16 @@ mod tests {
         assert_eq!((kept.ends, &kept.accessor), (NOW + 3600, &login().accessor));
         assert_eq!(kept.ca_cert, vault.ca_cert.as_ref().map(Ca::hash));
         let name = vault.name.clone();
+        for (most, lasts) in [(0, 3600), (60, 3600), (86_400, 86_400)] {
+            let kept = of(&|l| l.explicit_max_ttl = most).unwrap();
+            let (from_its_file, _) = Login::read(kept.written(TOKEN).as_bytes(), TOKEN).unwrap();
+            assert_eq!(from_its_file.ends, NOW + 3600);
+            assert_eq!(from_its_file.named(&name).ends, NOW + lasts, "{most}");
+        }
+        assert_eq!(
+            of(&|l| l.explicit_max_ttl = u64::MAX).unwrap().lasts,
+            i64::MAX
+        );
         let root = Err(Refusal::RootToken(name.clone()));
         assert_eq!(of(&|l| l.policies = vec!["root".into()]), root);
         assert_eq!(of(&|l| l.policies.push("root".into())), root);

@@ -82,7 +82,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::Connection;
 
-use cordelia_core::protocol::KEYED_TOMBSTONE_RETENTION_DAYS;
+use cordelia_core::protocol::{KEYED_TOMBSTONE_RETENTION_DAYS, SECRETS_CHANNEL_NAME};
 use cordelia_crypto::bech32::encode_channel_id;
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::Value;
@@ -141,6 +141,9 @@ pub fn sweep_deletes(conn: &Connection, own: &[u8; 32], now: i64) -> Result<Swep
             let secret = derive::own_secret(&standing.secret, &held.name)?;
             names.insert(derive::channel_id(&secret)?, secret);
         }
+        // The names of the person's secrets are swept as any name's files.
+        let secrets = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
+        names.insert(derive::channel_id(&secrets)?, secrets);
 
         let mut swept = Swept::default();
         // The channels that something went from.

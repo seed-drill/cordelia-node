@@ -668,6 +668,26 @@ fn list_said(
             lines.push(says.into());
         }
     }
+    // The one thing that a status says of the names of secrets, on a device
+    // where a change failed to bring them (decision 2026-12-22 (secrets), rule
+    // 8): a person can do something about it.
+    let left_behind = person::secrets_left_behind(&db(state)).map_err(refused)?;
+    if !left_behind.is_empty()
+        && let Some(lines) = answer["says"].as_array_mut()
+    {
+        lines.push(crate::secrets::LEFT_BEHIND.into());
+    }
+    // Each device that the person removed here, and that may have used a vault, until
+    // they say that all is done (the same, rule 9): the status holds it, and a
+    // change of devices ends with it.
+    // A fault in reading it keeps nothing else from being said.
+    let used = crate::secrets::used_by_the_removed(&db(state)).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "secrets: could not read of which removed devices to remind");
+        Vec::new()
+    });
+    if !used.is_empty() {
+        answer["secrets_to_do"] = used.into();
+    }
     answer["names"] = names;
     Ok(answer)
 }
@@ -1099,6 +1119,7 @@ pub(crate) async fn fetch(state: &AppState, again: bool, deadline: Instant) -> W
     }
     let (mut begun, _) = state.own_channels.whole_passes();
     let mut ended_early = 0;
+    let _wants = state.own_channels.wants_everything();
     state.own_channels.ask_whole();
     loop {
         tokio::time::sleep(Duration::from_millis(100)).await;

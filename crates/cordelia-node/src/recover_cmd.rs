@@ -86,8 +86,8 @@ use cordelia_core::protocol::{
     CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS, LOCAL_API_BODY_MAX_BYTES, MAX_COUNTED_DEVICES,
     MAX_ENTRY_CHANNEL_BYTES_AT_RELAY, MAX_STATEMENT_REMOVED, RECOVERY_MAX_DEVICES_SHOWN,
     RECOVERY_MAX_LEFT_SECRETS, RECOVERY_MAX_NAMES, RECOVERY_PHRASE_READ_SECS,
-    RECOVERY_READ_ON_MIN_BYTES, RECOVERY_READ_ON_READS, STATUS_ANSWER_KEPT_SECS,
-    kept_out_per_adder,
+    RECOVERY_READ_ON_MIN_BYTES, RECOVERY_READ_ON_READS, SECRETS_CHANNEL_NAME,
+    STATUS_ANSWER_KEPT_SECS, kept_out_per_adder,
 };
 use cordelia_crypto::change_entry::ForPhrase;
 use cordelia_crypto::entry::CheckedEntry;
@@ -2278,8 +2278,11 @@ pub fn recover(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
             &apart.iter().map(|other| &other.entry).collect::<Vec<_>>(),
         )
         .map_err(not_this_phrases)?;
+    // Each look takes the names of the person's secrets too, after every name
+    // that a device lists (decision 2026-12-22 (secrets), rule 8).
+    let secrets = SECRETS_CHANNEL_NAME.to_string();
     let allows = Allows::Look {
-        names: names.carried.clone(),
+        names: names.carried.iter().cloned().chain([secrets]).collect(),
         takes: takes.iter().map(hex::encode).collect(),
     };
     let now = chrono::Utc::now().timestamp();
@@ -2978,6 +2981,11 @@ fn look_lines(found: &Value) -> Vec<String> {
     if !failed.is_empty() {
         lines.push(format!("  Could not copy over {}.", names_said(&failed)));
     }
+    if found["secrets_not_read"] == true {
+        lines.push(SECRETS_NOT_READ.into());
+    } else if found["cut_short"] == true && not_read.is_empty() {
+        lines.push(CUT_SHORT.into());
+    }
     for lacks in list(found, "lacking") {
         let Some(key) = carry::key_named(text(lacks, "key")) else {
             continue;
@@ -3004,6 +3012,20 @@ fn look_lines(found: &Value) -> Vec<String> {
     }
     lines
 }
+
+/// What is said where nothing was found of what was not read to its end: a person who
+/// never used secrets is told of none.
+const CUT_SHORT: &str = "  Cordelia could not read all that your relays have. This copy can lack \
+                         something.";
+
+/// What is said where the relays had names of the person's secrets, and not all
+/// that is there could be read (decision 2026-12-22 (secrets), rules 8 and 9): so
+/// this machine cannot know each login of the devices that it removed.
+const SECRETS_NOT_READ: &str = "  Cordelia could not read all that your relays have of your \
+                                secrets. This copy can lack names, and logins of the devices \
+                                that you removed. Look at each vault for those logins. To copy \
+                                in the names, use the recovery phrase: cordelia sync carry \
+                                :secrets --from <device>";
 
 /// The most names that one line says: twice what a recovery copies over, so
 /// that of the names that it leaves out many are said too.
@@ -3238,6 +3260,9 @@ fn after_the_recovery(
     };
     let (sync, seen) = status_then_holds(|| node.sync_status(), || node.look());
     let seen = seen?;
+    for line in crate::person_cmd::used_vaults_lines(&seen) {
+        say(line);
+    }
     let to_come = match &sync {
         Some(sync) => folders_to_come(sync, &began),
         // The status could not be had: with sync on, each folder that is
@@ -5452,6 +5477,26 @@ mod tests {
             look_lines(&plain),
             ["The copy is done. Cordelia read 1 name, and copied in 1 version in 1 name."]
         );
+        // Of the names of secrets it says one thing: that names can be missing,
+        // and logins that a person has to end (decision 2026-12-22 (secrets), rules
+        // 8 and 9).
+        for not_read in [false, true] {
+            let mut found = plain.clone();
+            found["secrets_not_read"] = not_read.into();
+            let said = look_lines(&found);
+            assert_eq!(said.contains(&SECRETS_NOT_READ.to_string()), not_read);
+            assert_eq!(said.len(), 1 + usize::from(not_read));
+            let of_logins = said
+                .concat()
+                .contains("logins of the devices that you removed");
+            assert_eq!(of_logins, not_read, "{said:?}");
+        }
+        // Where it found none, and was cut, it says that alone.
+        let mut found = plain.clone();
+        found["cut_short"] = true.into();
+        assert_eq!(look_lines(&found)[1..], [CUT_SHORT.to_string()]);
+        found["secrets_not_read"] = true.into();
+        assert_eq!(look_lines(&found)[1..], [SECRETS_NOT_READ.to_string()]);
     }
 
     /// Once the look has ended, the command says of the device that it

@@ -45,7 +45,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::Connection;
 
-use cordelia_core::protocol::{LEFT_SECRET_KEPT_DAYS, PERSONAL_NAME_PREFIX, entry_cost};
+use cordelia_core::protocol::{
+    LEFT_SECRET_KEPT_DAYS, PERSONAL_NAME_PREFIX, SECRETS_CHANNEL_NAME, entry_cost,
+};
 use cordelia_core::revision::next_under;
 use cordelia_crypto::bech32::encode_channel_id;
 use cordelia_crypto::derive;
@@ -71,6 +73,30 @@ use crate::state::AppState;
 /// another way.
 pub fn is_a_name(name: &str) -> bool {
     crate::sync::valid_sync_name(name) && cordelia_core::sync_name::tidy(name) == name
+}
+
+/// Whether a carry by command may be asked for `name`: any name, and `:secrets`,
+/// which no folder can have (decision 2026-12-22 (secrets), rule 8).
+/// [`is_a_name`] is not widened for that one: it also judges the addresses of
+/// messages, the names of shared channels, and what another device lists.
+pub fn is_carried(name: &str) -> bool {
+    name == SECRETS_CHANNEL_NAME || is_a_name(name)
+}
+
+/// The channel, in the generation applied, of a name that this device holds:
+/// one of its rows ([`held_rows::names`]), or `:secrets`, which every device
+/// that follows a phrase holds, and which no list of names has.
+pub fn channel_held(conn: &Connection, name: &str) -> Result<Option<[u8; 32]>, PersonError> {
+    if name != SECRETS_CHANNEL_NAME {
+        return Ok(held_rows::channel_of_name(conn, name)?);
+    }
+    match Standing::of(conn) {
+        Ok(standing) => Ok(Some(derive::channel_id(
+            &standing.name_secret(conn, name)?,
+        )?)),
+        Err(PersonError::FollowsNoPhrase) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The name, in the personal channel, of a device's word that it syncs

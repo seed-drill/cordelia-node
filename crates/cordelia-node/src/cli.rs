@@ -503,7 +503,8 @@ pub(crate) enum Commands {
     /// A secret is a name for a value in a vault of yours, an OpenBao
     /// server. An agent gives the name, and Cordelia gives the value to the
     /// program that needs it. Cordelia keeps the name and where the value
-    /// is, and never the value.
+    /// is, and never the value. Your other devices get the name too. Each
+    /// needs its own login to the vault.
     ///
     /// To turn secrets on, put `enabled = true` under `[secrets]` in the
     /// configuration, name your vault there, and restart the node. Then log
@@ -743,7 +744,8 @@ pub(crate) enum SecretCommand {
     /// Run it in a terminal. It reads the value once, says how long it is,
     /// and keeps nothing of it. Where the value is not there, it says why
     /// and adds nothing. If the name is there already, it shows where the
-    /// name points now and asks for a yes.
+    /// name points now and asks for a yes. Your other devices get the name,
+    /// and where the value is.
     Add {
         /// The name: small letters, digits, `-`, `_` and `.`, with a letter
         /// first
@@ -763,6 +765,20 @@ pub(crate) enum SecretCommand {
     },
     /// List the names, and where each value is. Never a value
     List,
+    /// Say yes to a name that now points somewhere else
+    ///
+    /// Run it in a terminal. Where another device changes the place that a
+    /// name points to, no agent on this device gets the secret until you say
+    /// yes here. It shows the place before and the place now, and the device
+    /// that this one first saw the new place from. If you did not make the
+    /// change, answer no. It is for this device only.
+    ///
+    /// A name that never ran on this device, and was not added on it, waits
+    /// for no yes.
+    Accept {
+        /// The name, as `cordelia secret list` shows it
+        name: String,
+    },
     /// Print the names in one line, for the start of an agent's session
     ///
     /// It is for Claude Code's SessionStart hook: `cordelia secret login`
@@ -774,15 +790,18 @@ pub(crate) enum SecretCommand {
         #[arg(long, required = true)]
         session: bool,
     },
-    /// Remove a name from this device. The vault keeps the value
+    /// Remove a name from all your devices. The vault keeps the value
     ///
     /// Run it in a terminal: it asks for a yes. An agent asks its person to
     /// run it.
     ///
-    /// Cordelia then does not look for the value in memory files and messages
+    /// This device then does not look for the value in memory files and messages
     /// any more. So this is the way out where the value is a common word that
     /// stops your messages. A file that it stopped waits for `cordelia secret
     /// clear`. It works with secrets off too.
+    ///
+    /// Each other device that used the value goes on looking for it there, for
+    /// 30 days. To end that too, run the same command there.
     Rm {
         /// The name, as `cordelia secret list` shows it
         name: String,
@@ -816,6 +835,18 @@ pub(crate) enum SecretCommand {
         /// The path of the file, as `cordelia sync status` shows it
         file: std::path::PathBuf,
     },
+    /// Show what to do at your vaults after you removed a device
+    ///
+    /// A device that you removed can still have a login to a vault. End every
+    /// login of it, and change every value that its login could read. To help
+    /// you, this shows the logins and the names that Cordelia knows of.
+    ///
+    /// On the device where you removed it, it then asks if all of that is
+    /// done. If you say yes, that device reminds you of it no more. Cordelia
+    /// cannot see your vaults, so it goes by what you say.
+    ///
+    /// It works with secrets off too.
+    Removed,
     /// Run a program with secrets in its environment, by their names
     ///
     /// cordelia secret run --env GH_TOKEN=github-token -- gh pr list

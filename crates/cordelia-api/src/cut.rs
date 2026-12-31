@@ -46,6 +46,9 @@ pub(crate) struct KeyCut {
     /// The cut time; `None`: everything of the key's is cut in a generation
     /// that a removal of it was made after.
     pub(crate) at: Option<i64>,
+    /// When the first change that removes the key was made, for a person to read:
+    /// `None` where this device did not note that change itself.
+    pub(crate) made_at: Option<i64>,
     /// Each noted change that removes the key, with its chain. Empty where
     /// none is noted: then everything of the key's is cut.
     removals: Vec<(Change, Vec<Change>)>,
@@ -120,8 +123,9 @@ impl Cuts {
                 ))
             })
             .collect();
-        let own_cut = |key: &[u8; 32]| -> (Option<i64>, Vec<(Change, Vec<Change>)>) {
+        let own_cut = |key: &[u8; 32]| {
             let mut removals = Vec::new();
+            let mut made: Option<i64> = None;
             let mut at: Option<Option<i64>> = None;
             for change in noted {
                 let (Some(lists), Some(chain)) = (&change.removed, &change.chain) else {
@@ -133,6 +137,10 @@ impl Cuts {
                 let this = (change.number, change.hash);
                 removals.push((this, chain.clone()));
                 let time = time_of(&by_change, key, chain, this);
+                if let Some((own, true)) = time {
+                    made = Some(made.map_or(own, |made| made.min(own)));
+                }
+                let time = time.map(|(time, _)| time);
                 at = Some(match (at, time) {
                     (None, time) => time,
                     (Some(None), _) | (Some(_), None) => None,
@@ -142,7 +150,7 @@ impl Cuts {
             let at = at
                 .flatten()
                 .map(|at| at.saturating_sub(REMOVAL_TAKEN_MARGIN_SECS as i64));
-            (at, removals)
+            (at, made, removals)
         };
         let adders: BTreeMap<[u8; 32], Option<[u8; 32]>> = removed.iter().copied().collect();
         let mut keys = Vec::new();
@@ -159,14 +167,15 @@ impl Cuts {
                     break;
                 }
             }
-            let (at, removals) = match steps > removed.len() {
-                true => (None, Vec::new()),
+            let (at, made_at, removals) = match steps > removed.len() {
+                true => (None, None, Vec::new()),
                 false => own_cut(&from),
             };
             keys.push(KeyCut {
                 key: *key,
                 signer: EntryLink::signer_of(key),
                 at,
+                made_at,
                 removals,
             });
         }
@@ -471,13 +480,14 @@ impl CutNow {
 }
 
 /// The time that the removal `removal`, whose chain is `chain`, gives
-/// `key`'s cut (rule 2), before the margin: `None` where it gives none.
+/// `key`'s cut (rule 2), before the margin, and whether that is the time of the first
+/// change that removes the key, and not of one before it. `None` where it gives none.
 fn time_of(
     noted: &BTreeMap<Change, &NotedChange>,
     key: &[u8; 32],
     chain: &[Change],
     removal: Change,
-) -> Option<i64> {
+) -> Option<(i64, bool)> {
     let links: Vec<Change> = chain.iter().copied().chain([removal]).collect();
     // Whether the device noted the change and its lists, and they remove
     // the key.
@@ -510,7 +520,7 @@ fn time_of(
         && removes(&links[first - 1]) == Some(false)
         && let Some(time) = made_at(&links[first])
     {
-        return Some(time);
+        return Some((time, true));
     }
     // The newest change on the chain, by the chain's order, that the
     // device noted with its time and that does not remove the key: not
@@ -520,6 +530,7 @@ fn time_of(
         .rev()
         .filter(|change| removes(change) == Some(false))
         .find_map(made_at)
+        .map(|time| (time, false))
 }
 
 #[cfg(test)]

@@ -714,6 +714,11 @@ fn each_place_that_seals_text_checks_it_or_says_why_not() {
             "A MEMORY FILE: checked by who calls it, below",
         ),
         (
+            "cordelia-api/src/secret_devices.rs",
+            "a device's word of what it used at a vault: names, and accessors of logins, each of \
+             its set",
+        ),
+        (
             "cordelia-api/src/sender.rs",
             "A MESSAGE: checked by who calls it, below",
         ),
@@ -747,6 +752,12 @@ fn each_place_that_seals_text_checks_it_or_says_why_not() {
                 (
                     "cordelia-api/src/local.rs",
                     "the local API: `Leaks::texts`, before the lock",
+                ),
+                (
+                    "cordelia-api/src/secret_names.rs",
+                    "a secret's name and where its value lives, on purpose: a person gave both \
+                     at a terminal, and `secret add` read the vault there first. A reference is \
+                     not read as a value, so a path may be a common word that is one",
                 ),
                 (
                     "cordelia-sync/src/claude.rs",

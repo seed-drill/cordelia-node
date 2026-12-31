@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cordelia_api::look::when;
-use cordelia_api::secrets::Parts;
+use cordelia_api::secrets::{LoginTo, Parts};
 use cordelia_core::config::{self, Config, VaultSettings};
 use cordelia_core::protocol::{
     AGENT_MESSAGE_SUMMARY_WAIT_MS, SECRET_CLEAN_MIN_BYTES, SECRET_VALUE_MAX_BYTES, SECRETS_MAX,
@@ -39,6 +39,7 @@ mod refusal;
 mod rows;
 mod run;
 mod signals;
+mod to_do;
 
 use answer::{Looked, SecretValue};
 use bao::{LoggedIn, Token, Vault};
@@ -48,6 +49,7 @@ use places::Places;
 use refusal::{HOW_A_LOGIN_IS_MADE, Puts, Refusal};
 pub use rows::key_at_start;
 use signals::{NotStarted, Program, Signal, Signals};
+pub use to_do::removed;
 
 /// This device, as a command of secrets sees it: its configuration, read
 /// again by each command, and the places in its data directory.
@@ -98,7 +100,7 @@ impl Device {
 impl Device {
     /// The vault `name`, where this device's login to it is bound to the
     /// settings that the configuration has now ([`login::bound`]).
-    fn bound(&self, name: &VaultName) -> Result<LoggedIn, Refusal> {
+    fn bound(&self, name: &VaultName) -> Result<(LoggedIn, LoginTo), Refusal> {
         login::bound(&self.places, name, &self.settings(name)?, now())
     }
 }
@@ -106,11 +108,27 @@ impl Device {
 /// What the node keeps under a name that was asked for.
 enum Kept {
     Reference(Reference),
+    /// It leads to another place than when it last ran or was added here, and
+    /// waits for a person's yes (rule 8).
+    Waits(Waits),
     /// Of a form that this version does not know.
     Newer,
     /// Not to be read: `add` and `rm` may write over it.
     Damaged,
     None,
+}
+
+/// A name that waits for a yes.
+struct Waits {
+    to: Reference,
+    /// Where it led before: `None` where that cannot be read.
+    was: Option<Reference>,
+    /// The device that this one has the new place from, in words, and when.
+    by: Option<String>,
+    since: Option<i64>,
+    /// Whether that device brought it along at a change of devices, and did not
+    /// set it.
+    brought: bool,
 }
 
 /// Ask the node `body` at a route of secrets, or say why it refuses, in its
@@ -153,10 +171,32 @@ fn kept_of(secret: &Value) -> Kept {
     if secret["newer"] == true {
         return Kept::Newer;
     }
-    serde_json::from_value::<Parts>(secret["at"].clone())
-        .ok()
-        .and_then(|parts| parts.reference().ok())
-        .map_or(Kept::Damaged, Kept::Reference)
+    let place = |of: &Value| {
+        let parts = serde_json::from_value::<Parts>(of["at"].clone()).ok()?;
+        parts.reference().ok()
+    };
+    let Some(to) = place(secret) else {
+        return Kept::Damaged;
+    };
+    let waits = &secret["waits"];
+    match waits.is_object() {
+        false => Kept::Reference(to),
+        true => Kept::Waits(Waits {
+            to,
+            was: place(waits),
+            by: waits.get("by").map(device_says),
+            brought: waits["brought"] == true,
+            since: waits["since"].as_i64(),
+        }),
+    }
+}
+
+/// A device in a sentence, as the node says it: nothing for this one.
+fn device_says(by: &Value) -> String {
+    match by.as_str() {
+        Some(device) => printable(device),
+        None => "this device".into(),
+    }
 }
 
 fn now() -> i64 {
@@ -232,19 +272,26 @@ pub fn login(config_path: &str, vault: &str) -> anyhow::Result<()> {
         anyhow::bail!("{why}\n{}", not_kept_says(&login));
     }
     println!("{}", logged_in_says(&name, &login, now()));
-    if knows_a_login(config_path, &device, &logged_in).is_err() {
+    if knows_a_login(config_path, &device, &logged_in, &login.named(&name)).is_err() {
         println!("{LOGIN_NOT_KNOWN_YET}");
     }
     Ok(())
 }
 
-/// Have the node's leak check know the login's token (rule 7). Each run does
-/// so again, and starts nothing where it cannot: so a login that is made with
-/// no node running is a login all the same.
-fn knows_a_login(config_path: &str, device: &Device, login: &LoggedIn) -> anyhow::Result<()> {
+/// Have the node's leak check know the login's token (rule 7), and this device's
+/// own word what names the login, `is` (rule 9). Each run does so again, and
+/// starts nothing where it cannot: so a login that is made with no node running
+/// is a login all the same.
+fn knows_a_login(
+    config_path: &str,
+    device: &Device,
+    login: &LoggedIn,
+    is: &LoginTo,
+) -> anyhow::Result<()> {
     let mut rows = rows::Given::none(&device.places)?;
     rows.has(&Whose::Login(login.vault.name.clone()), login.token.bytes());
-    asks(config_path, "known", serde_json::to_value(rows.all())?).map(|_| ())
+    let known = json!({ "login": is, "rows": rows.all() });
+    asks(config_path, "known", known).map(|_| ())
 }
 
 const LOGIN_NOT_KNOWN_YET: &str = "\
@@ -611,18 +658,18 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
     let kept = ask_for(config_path, std::slice::from_ref(&name))?.pop();
     let over = match kept {
         Some(Kept::Newer) => return Err(Refusal::NeedsANewerVersion(name).into()),
-        Some(Kept::Reference(over)) => Some(over),
+        Some(Kept::Reference(over) | Kept::Waits(Waits { to: over, .. })) => Some(over),
         Some(Kept::Damaged | Kept::None) | None => None,
     };
-    let (short, found, rows) = {
-        let vault = device.bound(to.vault())?;
+    let (short, found, rows, login) = {
+        let (vault, login) = device.bound(to.vault())?;
         let mut rows = rows::Given::none(&device.places)?;
         let value = vault
             .read(&to)
             .map_err(|why| anyhow::anyhow!("{why}\n{NOTHING_ADDED}"))?;
         rows.has(&Whose::Login(to.vault().clone()), vault.token.bytes());
         let is_looked_for = rows.has(&Whose::Secret(name.clone()), value.bytes());
-        (!is_looked_for, found_says(&value, &to), rows)
+        (!is_looked_for, found_says(&value, &to), rows, login)
     };
     println!("{found}");
     if let Some(over) = &over
@@ -630,16 +677,81 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
     {
         anyhow::bail!(NOTHING_ADDED);
     }
-    asks(
+    let added = asks(
         config_path,
         "add",
         json!({
             "name": name.as_str(), "to": Parts::of(&to), "over": over.as_ref().map(Parts::of),
-            "short": short, "rows": rows.all(),
+            "short": short, "logins": [login], "rows": rows.all(),
         }),
     )?;
-    println!("{}", added_says(&name));
+    println!("{}", added_says(&name, added["sync"] == true));
     Ok(())
+}
+
+/// `cordelia secret accept <name>`: at a terminal, a person says yes to the
+/// place that a name points to now, where another device changed it (rule 8).
+/// Until then no agent here gets it.
+pub fn accept(config_path: &str, name: &str) -> anyhow::Result<()> {
+    let at = Terminal::at()?;
+    Device::of(config_path)?.is_on()?;
+    let name = SecretName::of(name)?;
+    refuse_another_version(config_path)?;
+    let waits = match ask_for(config_path, std::slice::from_ref(&name))?.pop() {
+        Some(Kept::Waits(waits)) => waits,
+        Some(Kept::Reference(_)) => anyhow::bail!(waits_for_nothing_says(&name)),
+        Some(Kept::Newer) => return Err(Refusal::NeedsANewerVersion(name).into()),
+        Some(Kept::Damaged) => return Err(Refusal::Damaged(name).into()),
+        Some(Kept::None) | None => return Err(Refusal::NoSuchSecret(name).into()),
+    };
+    if !at.yes(&accepts_says(&name, &waits, now()))? {
+        anyhow::bail!(NOT_ACCEPTED);
+    }
+    asks(
+        config_path,
+        "accept",
+        json!({ "name": name.as_str(), "to": Parts::of(&waits.to) }),
+    )?;
+    println!("{}", accepted_says(&name));
+    Ok(())
+}
+
+const NOT_ACCEPTED: &str = "Nothing was changed. No agent on this device gets this secret.";
+
+fn waits_for_nothing_says(name: &SecretName) -> String {
+    format!("The secret {name} does not wait for a yes on this device, so nothing was changed.")
+}
+
+/// What a person says yes to: where the name led before, where it leads now, and
+/// the device that this one first saw that from.
+fn accepts_says(name: &SecretName, waits: &Waits, now: i64) -> String {
+    let was = match &waits.was {
+        Some(was) => place_of(&Parts::of(was)),
+        None => "a place that this version cannot read".into(),
+    };
+    let from = match (&waits.by, waits.since) {
+        (Some(by), Some(since)) if waits.brought => format!(
+            "This was brought along by {by} at {}, at a change of your devices. This device does \
+             not know which device set it.",
+            when(since, now)
+        ),
+        (Some(by), Some(since)) => format!(
+            "This device first saw the new place at {}, from {by}.",
+            when(since, now)
+        ),
+        _ => "This device does not know which device changed it.".into(),
+    };
+    format!(
+        "The secret {name} points to another place than when this device last used it. It \
+         was:\n  {was}\nIt is now:\n  {}\n{from}\nIf you did not change it, answer no. Then \
+         somebody else can have one of your devices: run cordelia devices.\nIf you say yes, every \
+         agent on this device that uses the name gets the value from the new place.",
+        place_of(&Parts::of(&waits.to))
+    )
+}
+
+fn accepted_says(name: &SecretName) -> String {
+    format!("Agents on this device can use the secret {name} again, from the new place.")
 }
 
 const NOTHING_ADDED: &str = "Nothing was added or changed.";
@@ -674,31 +786,40 @@ fn short_says() -> String {
 
 /// Where a value lives, on one line.
 fn place_of(at: &Parts) -> String {
+    format!("vault {}, {}", at.vault, place_in_the_vault(at))
+}
+
+fn place_in_the_vault(at: &Parts) -> String {
     let Parts {
-        vault,
-        mount,
-        path,
-        field,
+        mount, path, field, ..
     } = at;
-    format!("vault {vault}, mount {mount}, path {path}, field {field}")
+    format!("mount {mount}, path {path}, field {field}")
 }
 
 /// What a person says yes to where the name is there already.
 fn points_elsewhere(name: &SecretName, over: &Reference, to: &Reference) -> String {
     format!(
-        "This device has a secret {name} already. It is now:\n  {}\nIt will be:\n  {}\nEvery \
-         agent that uses the name gets the value from there.",
+        "There is a secret {name} already. It is now:\n  {}\nIt will be:\n  {}\nEvery agent \
+         on this device that uses the name gets the value from there. On each other device that \
+         used it, a person says yes first.",
         place_of(&Parts::of(over)),
         place_of(&Parts::of(to))
     )
 }
 
-fn added_says(name: &SecretName) -> String {
+fn added_says(name: &SecretName, sync: bool) -> String {
+    let sync = match sync {
+        true => {
+            "\nYour other devices get the name and the place, and never the value. Each needs its \
+             own login to the vault."
+        }
+        false => "",
+    };
     format!(
         "Added the secret {name}. An agent gives it to a program like this:\n  cordelia secret \
          run --env <VAR>={name} -- <program>\nThe program can show the value to the agent. In \
          an agent's permissions, allow each whole line with its program. Never allow cordelia \
-         secret run with any program."
+         secret run with any program.{sync}"
     )
 }
 
@@ -712,20 +833,35 @@ pub fn rm(config_path: &str, name: &str) -> anyhow::Result<()> {
         anyhow::bail!(a_person_removes_says(&name));
     };
     refuse_another_version(config_path)?;
-    let listed = asks(config_path, "list", json!({}))?;
-    let mut listed = listed["secrets"].as_array().into_iter().flatten();
-    // Of a name that is not there, or that this version cannot remove, there
-    // is nothing to ask: the node says why.
+    let list = asks(config_path, "list", json!({}))?;
+    let mut listed = list["secrets"].as_array().into_iter().flatten();
     let one = listed.find(|one| one["name"] == name.as_str() && one["newer"] != true);
-    if let Some(one) = one {
-        let is_at = serde_json::from_value::<Parts>(one["at"].clone()).ok();
-        if !at.yes(&removes_says(&name, is_at.as_ref()))? {
-            anyhow::bail!(NOT_REMOVED);
+    let mut gone = list["still_looked_for"].as_array().into_iter().flatten();
+    // Of a name that is not there and has no value here, or that this version
+    // cannot remove, there is nothing to ask: the node says why.
+    let asked = match one {
+        Some(one) => {
+            let is_at = serde_json::from_value::<Parts>(one["at"].clone()).ok();
+            Some(removes_says(&name, is_at.as_ref(), list["sync"] == true))
         }
+        None if gone.any(|gone| *gone == *name.as_str()) => Some(forgets_says(&name)),
+        None => None,
+    };
+    if let Some(asked) = asked
+        && !at.yes(&asked)?
+    {
+        anyhow::bail!(NOT_REMOVED);
     }
+    let was_there = one.is_some();
     let removed = asks(config_path, "remove", json!({ "name": name.as_str() }))?;
     let at = serde_json::from_value::<Parts>(removed["at"].clone()).ok();
-    println!("{}", removed_says(&name, at.as_ref()));
+    println!(
+        "{}",
+        match was_there {
+            true => removed_says(&name, at.as_ref(), removed["sync"] == true),
+            false => forgotten_says(&name),
+        }
+    );
     Ok(())
 }
 
@@ -738,30 +874,56 @@ fn a_person_removes_says(name: &SecretName) -> String {
     )
 }
 
-/// What a person says yes to where a name is removed.
-fn removes_says(name: &SecretName, at: Option<&Parts>) -> String {
+/// What a person says yes to where a name is removed: from every device, where
+/// the names sync.
+fn removes_says(name: &SecretName, at: Option<&Parts>, sync: bool) -> String {
     let at = at.map_or(".".into(), |at| format!(":\n  {}", place_of(at)));
+    let from = match sync {
+        true => "all your devices",
+        false => "this device",
+    };
     format!(
-        "This removes the name {name} from this device{at}\nThe vault still has the value. But \
-         Cordelia then does not look for it in your memory files and messages. Where it is in \
-         one, it goes out."
+        "This removes the name {name} from {from}{at}\nThe vault still has the value. But this \
+         device then does not look for it in your memory files and messages. Where it is in one, \
+         it goes out."
     )
 }
 
-const NOT_REMOVED: &str = "Nothing was changed. This device still has the name.";
+/// What a person says yes to where the name is gone already, as by another
+/// device, and this one still looks for its values.
+fn forgets_says(name: &SecretName) -> String {
+    format!(
+        "No secret has the name {name} any more. This device used its value in the last 30 days. \
+         So it still looks for it in your memory files and messages. If you say yes, it stops. \
+         Where the value is in one, it goes out."
+    )
+}
+
+fn forgotten_says(name: &SecretName) -> String {
+    format!(
+        "This device does not look for the value of {name} any more. If it stopped a file, \
+         cordelia sync status says what to do."
+    )
+}
+
+const NOT_REMOVED: &str = "Nothing was changed.";
 
 /// What is said of a name that was removed: with where it pointed, so that a
-/// person who removed the wrong one can add it again. The leak check forgets
-/// its values with it (rule 7).
-fn removed_says(name: &SecretName, at: Option<&Parts>) -> String {
+/// person who removed the wrong one can add it again. The leak check of this
+/// device forgets its values with it (rule 7), and no other device's does.
+fn removed_says(name: &SecretName, at: Option<&Parts>, sync: bool) -> String {
     let at = match at {
         Some(at) => format!(":\n  {}\n", place_of(at)),
         None => ". ".into(),
     };
     format!(
-        "Removed the name {name} from this device. The vault still has the value{at}Cordelia does \
-         not look for this value in your memory files and messages any more. If it stopped a \
-         file, cordelia sync status says what to do."
+        "Removed the name {name} from this device{}. The vault still has the value{at}This \
+         device does not look for it in your memory files and messages any more. If it stopped a \
+         file, cordelia sync status says what to do.",
+        match sync {
+            true => ", and from the others once they sync",
+            false => "",
+        }
     )
 }
 
@@ -784,11 +946,14 @@ fn list_lines(answer: &Value, now: i64, written_down: bool) -> Vec<String> {
     if answer["on"] == false {
         lines.push("Secrets are off on this device, so no program gets one.".into());
     }
+    if answer["left_behind"] == true {
+        lines.push(format!("! {}", cordelia_api::secrets::LEFT_BEHIND));
+    }
     let secrets: Vec<&Value> = answer["secrets"].as_array().into_iter().flatten().collect();
     if secrets.is_empty() {
         lines.push(
-            "This device has no secrets. A person can add one at a terminal:\n  cordelia secret \
-             add <name> --vault <vault> --path <path> --field <field>"
+            "There are no secrets. A person can add one at a terminal:\n  cordelia secret add \
+             <name> --vault <vault> --path <path> --field <field>"
                 .into(),
         );
     } else if written_down {
@@ -808,20 +973,48 @@ fn list_lines(answer: &Value, now: i64, written_down: bool) -> Vec<String> {
             ),
         }
         let set = when(secret["set_at"].as_i64().unwrap_or_default(), now);
+        // A device that brought it along at a change did not set it.
+        let how = match secret["brought"] == true {
+            true => "brought along",
+            false => "set",
+        };
+        let set = match secret.get("set_by") {
+            Some(by) if by.is_string() => {
+                format!("{how} by {}, on this device since {set}", device_says(by))
+            }
+            _ => format!("{how} by this device at {set}"),
+        };
         lines.push(match secret["ran_at"].as_i64() {
-            Some(ran) => format!(
-                "  added on this device at {set}, last used at {}",
-                when(ran, now)
-            ),
-            None => format!("  added on this device at {set}, not used yet"),
+            Some(ran) => format!("  {set}, last used here at {}", when(ran, now)),
+            None => format!("  {set}, not used here yet"),
         });
+        if secret["waits"].is_object() {
+            lines.push(format!(
+                "  ! It points to another place than when this device last used it. No agent here \
+                 gets it until you say yes: cordelia secret accept {}",
+                secret["name"].as_str().unwrap_or_default()
+            ));
+        }
         if secret["short"] == true {
             lines.push(format!("  ! {}", short_says()));
         }
     }
     if let Some(passed_over @ 1..) = answer["passed_over"].as_u64() {
         lines.push(format!(
-            "This device has {passed_over} names more. It does not read them."
+            "There are {passed_over} names more. This device does not read them."
+        ));
+    }
+    if let Some(names @ 1..) = answer["sent_nowhere"].as_u64() {
+        lines.push(format!(
+            "! No relay has {} yet, so your other devices do not see {}.",
+            match names {
+                1 => "1 change to these names".to_string(),
+                names => format!("{names} changes to these names"),
+            },
+            match names {
+                1 => "it",
+                _ => "them",
+            }
         ));
     }
     lines
@@ -1007,23 +1200,33 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
     for (name, kept) in names.iter().zip(ask_for(config_path, &names)?) {
         references.push(match kept {
             Kept::Reference(reference) => reference,
+            Kept::Waits(_) => return Err(Refusal::PointsElsewhere(name.clone()).into()),
             Kept::None => return Err(Refusal::NoSuchSecret(name.clone()).into()),
             Kept::Newer => return Err(Refusal::NeedsANewerVersion(name.clone()).into()),
             Kept::Damaged => return Err(Refusal::Damaged(name.clone()).into()),
         });
     }
-    let (values, addresses, mut rows) = values_of(&device, &names, &references)?;
-    let ran: Vec<Value> = values
+    let Read {
+        values,
+        addresses,
+        mut rows,
+        logins,
+    } = values_of(&device, &names, &references)?;
+    // With where each was read: the node refuses where a name points elsewhere
+    // by now (rule 8).
+    let ran: Vec<Value> = names
         .iter()
-        .map(|(name, value)| {
-            let is_looked_for = rows.has(&Whose::Secret((*name).clone()), value.bytes());
-            json!({ "name": name.as_str(), "short": !is_looked_for })
+        .zip(&references)
+        .map(|(name, at)| {
+            let value = values[name].bytes();
+            let is_looked_for = rows.has(&Whose::Secret(name.clone()), value);
+            json!({ "name": name.as_str(), "at": Parts::of(at), "short": !is_looked_for })
         })
         .collect();
     asks(
         config_path,
         "ran",
-        json!({ "names": ran, "rows": rows.all() }),
+        json!({ "names": ran, "logins": logins, "rows": rows.all() }),
     )?;
 
     // A login that is not in this user's usual place can be one that somebody
@@ -1050,12 +1253,13 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
 }
 
 /// What was read for a run: the value of each name, the address of each vault
-/// that it came from, and the row of each vault's login.
-type Values<'a> = (
-    BTreeMap<&'a SecretName, SecretValue>,
-    BTreeMap<&'a VaultName, String>,
-    rows::Given,
-);
+/// that it came from, the row of each vault's login, and what names that login.
+struct Read<'a> {
+    values: BTreeMap<&'a SecretName, SecretValue>,
+    addresses: BTreeMap<&'a VaultName, String>,
+    rows: rows::Given,
+    logins: Vec<LoginTo>,
+}
 
 /// The value of each of `names`, by the reference that it has, and the address
 /// of each vault that was read.
@@ -1067,13 +1271,16 @@ fn values_of<'a>(
     device: &Device,
     names: &'a [SecretName],
     references: &'a [Reference],
-) -> anyhow::Result<Values<'a>> {
+) -> anyhow::Result<Read<'a>> {
     // Every binding first: nothing is read of one vault where another's
     // settings changed.
     let mut logins: BTreeMap<&VaultName, LoggedIn> = BTreeMap::new();
+    let mut named = Vec::new();
     for reference in references {
         if !logins.contains_key(reference.vault()) {
-            logins.insert(reference.vault(), device.bound(reference.vault())?);
+            let (login, is) = device.bound(reference.vault())?;
+            logins.insert(reference.vault(), login);
+            named.push(is);
         }
     }
     // Before any value is read: without the check's key nothing starts.
@@ -1092,7 +1299,12 @@ fn values_of<'a>(
         .into_iter()
         .map(|(vault, login)| (vault, login.vault.address))
         .collect();
-    Ok((values, addresses, rows))
+    Ok(Read {
+        values,
+        addresses,
+        rows,
+        logins: named,
+    })
 }
 
 /// The variables that a run was asked for, each with the name of a secret.
@@ -1223,7 +1435,10 @@ mod tests {
             [(); 2].map(|()| Reference::of("work", "secret", "team/github", "token").unwrap());
         let ended = || TOKENS_ENDED.with(std::cell::Cell::get);
         let before = ended();
-        let (values, addresses, rows) = values_of(&device, &names, &references).unwrap();
+        let read = values_of(&device, &names, &references).unwrap();
+        let (values, addresses, rows) = (read.values, read.addresses, read.rows);
+        // And what names the login, once for the vault (rule 9).
+        assert_eq!(read.logins, [login.named(&vault.name)]);
         assert_eq!(ended(), before + 1, "one vault, one token");
         assert_eq!(values.len(), 2);
         assert_eq!(values[&names[0]].bytes(), b"invented-value-0001");

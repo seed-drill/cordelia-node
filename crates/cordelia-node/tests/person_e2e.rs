@@ -5487,17 +5487,22 @@ fn changes_made_while_passes_are_in_flight_leave_nothing_of_a_channel_left() {
     }
     // Nothing is kept of a relay for a channel that the device holds no
     // more: no pass wrote down, after a change, what it had asked before
-    // it.
+    // it. The names of secrets are a channel that each device holds, and
+    // here nobody has one: it can have a place there, and has no entry.
     for device in [&laptop, &desktop] {
         let db = store_of(device);
+        let secrets = cordelia_core::protocol::SECRETS_CHANNEL_NAME;
+        let secrets = cordelia_api::names::channel_held(&db, secrets).unwrap();
+        let secrets = secrets.expect("it follows a phrase");
         for table in ["at_relays", "at_relays_refused"] {
             let left: i64 = db
                 .query_row(
                     &format!(
                         "SELECT COUNT(*) FROM {table}
-                         WHERE channel NOT IN (SELECT channel_id FROM entries)"
+                         WHERE channel NOT IN (SELECT channel_id FROM entries)
+                         AND channel != ?1"
                     ),
-                    [],
+                    [secrets.as_slice()],
                     |row| row.get(0),
                 )
                 .unwrap();

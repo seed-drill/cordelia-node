@@ -1325,6 +1325,25 @@ pub fn removed_labels(conn: &Connection) -> Result<Vec<([u8; 32], String)>, Pers
         .collect())
 }
 
+/// The device whose key is `key`, as this one knows it: by the label of the
+/// statement or of the record that added it, or by the one that it had before it
+/// was removed.
+pub(crate) fn device_shown(conn: &Connection, key: &[u8; 32]) -> Result<Shown, PersonError> {
+    let mut label = String::new();
+    if let Some(held) = crate::person::held(conn)? {
+        let kept = held_rows::additions(conn)?;
+        label = Reader::of(conn, &held.statement.statement, &kept)?.label(key);
+    }
+    if label.is_empty() {
+        let mut removed = removed_labels(conn)?.into_iter();
+        label = removed
+            .find(|(known, _)| known == key)
+            .map(|(_, label)| label)
+            .unwrap_or_default();
+    }
+    Shown::of(key, &label)
+}
+
 /// Keep what this device called each of `removed`, keys that the
 /// statement it has just applied removes, beside what it kept of those
 /// removed before (decision 2026-10-04 §7.3). `statement` is that

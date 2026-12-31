@@ -25,11 +25,11 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use cordelia_core::protocol::{
-    CARRY_READ_MAX_SECS, RECOVERY_READ_ON_MIN_BYTES, RECOVERY_READ_ON_READS, entry_cost,
+    CARRY_READ_MAX_SECS, RECOVERY_READ_ON_MIN_BYTES, RECOVERY_READ_ON_READS, SECRETS_CHANNEL_NAME,
+    entry_cost,
 };
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::CheckedEntry;
-use cordelia_storage::person as held_rows;
 use cordelia_storage::relay::NO_MARK;
 
 use crate::carrying::{
@@ -66,6 +66,11 @@ pub(crate) struct KeptReading {
     /// What they hold in each generation that was left, of the keys that
     /// are removed.
     pub(crate) left: Vec<Generation>,
+    /// How many of `left`, the first of them, are of the name, or are lists
+    /// of names. The rest are what each generation has of the names of the
+    /// person's secrets, which no device lists (decision 2026-12-22 (secrets),
+    /// rule 8): they are read beside the lists.
+    pub(crate) lists: usize,
     /// The relays that fell short in the last reading ([`fell_short`]).
     pub(crate) short: Vec<String>,
     /// Every removed key: the entries of any other are not kept.
@@ -246,15 +251,25 @@ impl KeptReading {
         let cuts = crate::cut::Cuts::read(&conn)?;
         let mut generations = Vec::new();
         let mut over = Vec::new();
+        // Each with the person secret of its generation, and with its own.
+        let mut channels = Vec::new();
         for (number, person) in left {
-            let secret = Zeroizing::new(match name {
+            let secret = match name {
                 Some(name) => derive::own_secret(person, name)?,
                 None => derive::personal_secret(person)?,
-            });
+            };
+            channels.push((*number, person, Zeroizing::new(secret)));
+        }
+        let lists = channels.len();
+        for (number, person) in left.iter().filter(|_| name.is_none()) {
+            let secret = derive::own_secret(person, SECRETS_CHANNEL_NAME)?;
+            channels.push((*number, person, Zeroizing::new(secret)));
+        }
+        for (number, person, secret) in channels {
             over.push(Over::of(ToRead::of_a_secret(&secret)?));
             generations.push(Generation {
-                number: *number,
-                change: cuts.generation_of(*number, person),
+                number,
+                change: cuts.generation_of(number, person),
                 secret,
                 entries: Vec::new(),
                 said: Vec::new(),
@@ -273,6 +288,7 @@ impl KeptReading {
             },
             new_entries: None,
             left: generations,
+            lists,
             short: Vec::new(),
             removed: removed.collect(),
             new_over: None,
@@ -364,7 +380,7 @@ impl KeptReading {
         let secret = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             match self.name.as_deref() {
-                Some(name) if held_rows::channel_of_name(&conn, name)?.is_none() => {
+                Some(name) if crate::names::channel_held(&conn, name)?.is_none() => {
                     let standing = Standing::to_write(&conn)?;
                     Some(Zeroizing::new(derive::own_secret(&standing.secret, name)?))
                 }

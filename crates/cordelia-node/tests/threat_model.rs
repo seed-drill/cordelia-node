@@ -621,7 +621,11 @@ async fn t01_a_device_tells_a_relay_only_a_channels_id() {
         channel_of(&cordelia_crypto::derive::messages_secret(&person_secret_of(&a)).unwrap());
     let its_key = cordelia_crypto::bech32::decode_public_key(&key_of(&a)).unwrap();
     let key_channel = cordelia_crypto::key_channel::id(&its_key).unwrap();
-    let own = [change, personal, named, messages, key_channel];
+    // And the channel of the names of its person's secrets, which every device
+    // proves, with secrets on or off (decision 2026-12-22 (secrets), rule 8).
+    let of_secrets = cordelia_core::protocol::SECRETS_CHANNEL_NAME;
+    let secrets = channel_of(&name_secret_of(&a, of_secrets));
+    let own = [change, personal, named, messages, secrets, key_channel];
 
     // The relay hears of each of them: it is sent what the node holds of
     // each.

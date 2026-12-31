@@ -244,6 +244,30 @@ pub fn channel_slots(
     rows.collect::<Result<Vec<_>, _>>().map_err(storage)
 }
 
+/// How many slots of a channel this node holds an entry in.
+pub fn slots_held(conn: &Connection, channel: &[u8; 32]) -> Result<usize, CordeliaError> {
+    conn.query_row(
+        "SELECT COUNT(DISTINCT slot) FROM entries WHERE channel_id = ?1",
+        params![channel.as_slice()],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
+/// Whether this node holds an entry in `slot` of a channel.
+pub fn slot_is_held(
+    conn: &Connection,
+    channel: &[u8; 32],
+    slot: &[u8; 32],
+) -> Result<bool, CordeliaError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM entries WHERE channel_id = ?1 AND slot = ?2)",
+        params![channel.as_slice(), slot.as_slice()],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 /// The entries of a channel that this node stored after the place
 /// `after_seq`, in the order it stored them, and at most `limit` of them:
 /// one page of the channel, for sending. The place of the last one is

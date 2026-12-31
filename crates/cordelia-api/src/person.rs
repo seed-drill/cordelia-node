@@ -88,7 +88,7 @@ use cordelia_core::CordeliaError;
 use cordelia_core::protocol::{
     MAX_CHANGE_HEADS, MAX_COUNTED_DEVICES, MAX_NOT_COUNTED_RECORDS, PERSONAL_ADDED_PREFIX,
     PERSONAL_APPLIED_PREFIX, PERSONAL_APPLIED_SENT, PERSONAL_MADE_PREFIX, PERSONAL_REACHED_PREFIX,
-    RECOVERY_MAX_LEFT_SECRETS,
+    RECOVERY_MAX_LEFT_SECRETS, SECRETS_CHANNEL_NAME,
 };
 use cordelia_core::revision::{band, lifted};
 use cordelia_crypto::CryptoError;
@@ -3147,6 +3147,26 @@ fn come_to(
                 applied.no_version.push(name.name.clone());
             }
         }
+        // The names of the person's secrets, by themselves.
+        let goes_now = |key: &&[u8; 32]| !leaving.removes(key);
+        let removes: Vec<[u8; 32]> = statement.removed.iter().filter(goes_now).copied().collect();
+        // Where the person removed devices here, this device reminds them of what to
+        // do at their vaults, and no other does (decision 2026-12-22 (secrets), rule
+        // 9): of each, where it knows of any secret now. A fault in that undoes no
+        // removal.
+        if statement.maker == own && !removes.is_empty() {
+            let noted = by_itself(conn, || {
+                let secrets = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
+                match crate::secret_devices::knows_any(conn, &derive::channel_id(&secrets)?)? {
+                    true => crate::secret_devices::removed_here(conn, &removes, &[]),
+                    false => Ok(()),
+                }
+            })?;
+            if let Err(e) = noted {
+                tracing::error!(error = %e, "secrets: could not note of which devices to remind");
+            }
+        }
+        secrets_come_along(conn, &carry, (&from, &to), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
         // every old channel's does, and what was kept of each relay for it.
@@ -3274,6 +3294,15 @@ fn come_to(
     // The look of a recovery was of the statement that is left: under
     // this one the device carried what it holds, in this transaction.
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;
+    // This device's own word of what it used at a vault, in the new generation
+    // (decision 2026-12-22 (secrets), rule 9). As the carry of the names, it
+    // undoes no change.
+    let said = by_itself(conn, || {
+        crate::secret_devices::says_its_word(conn, identity, now)
+    })?;
+    if let Err(e) = said {
+        tracing::error!(error = %e, "secrets: could not write what this device used");
+    }
     Ok(applied)
 }
 
@@ -3698,6 +3727,100 @@ impl Carry<'_> {
         kept::move_file(conn, &channel, slot, &derive::channel_id(to)?, &to_slot)?;
         Ok(())
     }
+}
+
+// ── The names of a person's secrets ──────────────────────────────────
+
+/// The channels of `:secrets` that a change of devices could not bring along, by
+/// their IDs. **Nothing is sent of one:** its secret is of a generation that was
+/// left, and a removed device can hold it.
+pub fn secrets_left_behind(conn: &Connection) -> Result<Vec<[u8; 32]>, PersonError> {
+    let left: Vec<String> = meta::get(conn, meta::SECRETS_NOT_CARRIED)?
+        .and_then(|kept| serde_json::from_str(&kept).ok())
+        .unwrap_or_default();
+    let id = |one: &String| hex::decode(one).ok()?.try_into().ok();
+    Ok(left.iter().filter_map(id).collect())
+}
+
+/// A person had `:secrets` carried by command, and what the relays have of it
+/// was read: nothing more is said of what a change left behind, and it goes from
+/// the store.
+pub(crate) fn secrets_were_carried(conn: &Connection) -> Result<(), PersonError> {
+    in_one(conn, || {
+        for channel in secrets_left_behind(conn)? {
+            entries::remove_channel(conn, &channel)?;
+            kept_rows::forget_channel(conn, &channel)?;
+        }
+        meta::remove(conn, meta::SECRETS_NOT_CARRIED)?;
+        Ok(())
+    })
+}
+
+/// Do `work` by itself, inside a transaction of the caller's: where it fails,
+/// it is undone, and its error is given back beside what the caller wrote.
+///
+/// **An error that ended the caller's transaction is the caller's.** SQLite can
+/// undo all of it, as on a full disk. What the caller wrote next would then be
+/// written alone, and half a change would stand.
+pub(crate) fn by_itself<T>(
+    conn: &Connection,
+    work: impl FnOnce() -> Result<T, PersonError>,
+) -> Result<Result<T, PersonError>, PersonError> {
+    let inside = !conn.is_autocommit();
+    match in_one(conn, work) {
+        Err(e) if inside && conn.is_autocommit() => Err(e),
+        done => Ok(done),
+    }
+}
+
+/// Carry the names of the person's secrets as the device leaves `from` for
+/// `to` (decision 2026-12-22 (secrets), rule 8), as any name's channel is
+/// carried, the cut with it.
+///
+/// **A fault in them holds up no change:** a change can be a removal. Where the
+/// carry of this one channel fails, it is undone, and the change is applied all
+/// the same. **Nothing tries again by itself:** what was added since could be
+/// put back to what it was. A status and `cordelia secret list` say so, and name
+/// the command that copies the names from the relays. A name that no relay had
+/// is lost then.
+fn secrets_come_along(
+    conn: &Connection,
+    carry: &Carry,
+    (from, to): (&Generation, &Generation),
+    counting: &Counting,
+    removes: &[[u8; 32]],
+    cuts: &crate::cut::Cuts,
+) -> Result<(), PersonError> {
+    let counts = |key: &[u8; 32]| counting.counts(key);
+    let carried = by_itself(conn, || {
+        let old = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
+        let new = derive::own_secret(&to.secret, SECRETS_CHANNEL_NAME)?;
+        let own = carry.identity.public_key();
+        let cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
+        let goes = crate::secret_names::goes_along(removes);
+        carry.channel(conn, &old, &new, counts, goes, Some(&cut))
+    })?;
+    let Err(why) = carried else {
+        return Ok(());
+    };
+    tracing::error!(
+        error = %why,
+        "secrets: a change of devices is applied, and the names of the secrets did not come along: copy them from the relays with cordelia sync carry :secrets"
+    );
+    let channel = derive::channel_id(&derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?)?;
+    let noted = by_itself(conn, || {
+        let mut all = secrets_left_behind(conn)?;
+        all.push(channel);
+        let all: Vec<String> = all.iter().map(hex::encode).collect();
+        let all = serde_json::to_string(&all)
+            .map_err(|e| PersonError::Held(format!("the secrets left behind: {e}")))?;
+        meta::set(conn, meta::SECRETS_NOT_CARRIED, &all)?;
+        Ok(())
+    })?;
+    if let Err(e) = noted {
+        tracing::error!(error = %e, "secrets: could not note that the names were left behind");
+    }
+    Ok(())
 }
 
 /// The entry that carries `version` into the channel whose secret is `to`

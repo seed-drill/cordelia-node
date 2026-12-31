@@ -71,6 +71,7 @@ use cordelia_api::change::read_with;
 use cordelia_api::person::PersonError;
 use cordelia_core::protocol::{
     CARRY_FIRST_MAX_SECS, CARRY_HANDED_MAX_BYTES, CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS,
+    SECRETS_CHANNEL_NAME,
 };
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::identity::NodeIdentity;
@@ -534,6 +535,22 @@ fn names_lines(found: &Value) -> Vec<String> {
         };
         let who = words_then(&carry::naming_words(&key), text(device, "label"));
         let (not_here, here) = (names(device, "not_here"), names(device, "here"));
+        let secrets = device["secrets"].as_u64().unwrap_or(0) as usize;
+        if secrets > 0 {
+            lines.push(format!(
+                "\n{who} set the {} of {}. To copy in what you do not have, run this with the \
+                 recovery phrase:\n  cordelia sync carry {SECRETS_CHANNEL_NAME} {}",
+                match secrets {
+                    1 => "name",
+                    _ => "names",
+                },
+                counted(secrets, "secret"),
+                from_written(device)
+            ));
+        }
+        if not_here.is_empty() && here.is_empty() && secrets > 0 {
+            continue;
+        }
         if not_here.is_empty() && here.is_empty() {
             lines.push(format!("\n{who} listed no name in what Cordelia read."));
             continue;
@@ -1975,6 +1992,32 @@ mod tests {
         );
     }
 
+    /// `--from` with no name says of the names of secrets that a removed device
+    /// set some, and how to copy them in, since no device lists them (decision
+    /// 2026-12-22 (secrets), rule 8). Where it set none, nothing is said.
+    #[test]
+    fn the_names_of_secrets_that_a_removed_device_set_have_a_line_of_their_own() {
+        let key = [7u8; 32];
+        let words = carry::naming_words(&key);
+        let of = |secrets: u64, here: &[&str]| {
+            names_lines(&json!({ "devices": [
+                { "key": hex::encode(key), "label": "laptop", "by_words": true,
+                  "not_here": [], "here": here, "secrets": secrets },
+            ] }))
+        };
+        for (secrets, set) in [(1, "the name of 1 secret"), (2, "the names of 2 secrets")] {
+            let line = format!(
+                "\n({words}) \"laptop\" set {set}. To copy in what you do not have, run this with \
+                 the recovery phrase:\n  cordelia sync carry :secrets --from \"{words}\""
+            );
+            assert_eq!(of(secrets, &[]), std::slice::from_ref(&line));
+            let with_a_name = of(secrets, &["lab"]);
+            assert_eq!(with_a_name[0], line);
+            assert_eq!(with_a_name[1..], of(0, &["lab"]));
+        }
+        assert!(!of(0, &[]).concat().contains("secret"));
+    }
+
     /// How far each relay is, while `--from` reads on, and what is asked
     /// before it goes on where a relay sends little.
     #[test]
@@ -2769,6 +2812,7 @@ mod tests {
             name: name.into(),
             rev: 1,
             text: Some("x".repeat(bytes)),
+            other: None,
             signer: String::new(),
             chain: None,
         };
@@ -2803,6 +2847,7 @@ mod tests {
             name: "n".into(),
             rev: 1,
             text: Some("\u{1}".repeat(100)),
+            other: None,
             signer: "ab".repeat(32),
             chain: Some(vec!["cd".repeat(32); 100]),
         };

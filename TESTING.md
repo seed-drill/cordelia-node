@@ -196,6 +196,15 @@ CORDELIA_TEST_BINARY_BEFORE=$d/cordelia-linux-amd64 \
   cargo test -p cordelia-node --test devices_e2e a_node_of_alpha_23
 ```
 
+`CORDELIA_TEST_BINARY_BETA_1` names the binary of v0.2.0-beta.1, the last
+version that knows nothing of the channel of the names of secrets.
+`secrets_e2e.rs` runs it beside this build in
+`a_device_of_beta_1_says_nothing_of_the_names_of_secrets` (decision 2026-12-22
+(secrets), rule 8). Where it is not set, the test says so and passes without
+running, and in CI it fails. CI downloads the release's binary and checks its
+SHA-256, which stand in `VERSION_BETA_1` and `VERSION_BETA_1_SHA256` in
+`.github/workflows/ci.yml`. They stay as they are at a release.
+
 The two values change together: when the version before is to be
 another, set `VERSION_BEFORE` to its tag and `VERSION_BEFORE_SHA256` to
 the SHA-256 of its `cordelia-linux-amd64`, worked out from the binary

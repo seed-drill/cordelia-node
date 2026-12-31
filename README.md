@@ -756,8 +756,14 @@ whole line, with its program.
 
 Where the program prints the value, the agent sees `[secret github-token]` in
 its place. `cordelia secret run --help` says what is not found. `cordelia
-secret login` shows the hook that tells your agents the names. In this trial
-the names stay on one device: add them on each.
+secret login` shows the hook that tells your agents the names.
+
+Your other devices get each name and where its value is, and never the value.
+On each, turn secrets on, name the same vault, and log in. If another device
+changes where a name points that this one has used, no agent here gets the
+secret until you say yes. `cordelia secret accept <name>` shows you both
+places. If you did not make the change, somebody else can have one of your
+devices.
 
 **A value that was used on a device does not go out from it in a memory file
 or a message.** Cordelia checks each before it leaves, for 30 days after the
@@ -770,14 +776,20 @@ file syncs again. Where Cordelia does not know the value any more, the status
 says to run `cordelia secret clear <file>` too. If the text only looks like
 the secret, that command lets the file go, on that device alone. If a secret
 is a common word that stops your messages, you can remove its name with
-`cordelia secret rm`. Each of the two asks you at a terminal, and an agent has
-to ask you. `cordelia secret clear --help` says what the check does not find.
+`cordelia secret rm`. That removes it from all your devices, and this one then
+looks for its value no more. Each of the two asks you at a terminal, and an
+agent has to ask you. `cordelia secret clear --help` says what the check does
+not find.
 
-If you lose a device, end its login at the vault first: `bao token revoke
--accessor <accessor>`, with a login that may. `cordelia secret login` shows
-the accessor, so note it. `cordelia secret logout` ends the login from the
-device itself. Where it did not see the login end, it says so, and what to
-run.
+If you lose a device, remove it, and then run `cordelia secret removed`. It
+asks you to end every login of that device, and to change every value that its
+login could read. Do the logins first: until they are ended, whoever has the
+device can use them, and read the new values too. You need a login that may end
+others. To help you, it shows the logins, as commands to copy, and the names
+that it knows of. Your vault can have more, so look there too. The device where
+you removed it reminds you, until you say there that all is done. `cordelia
+secret logout` ends the login from the device itself. Where it did not see the
+login end, it says so, and what to run.
 
 ## Relays
 

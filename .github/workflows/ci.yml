@@ -44,6 +44,12 @@ env:
   # together, and only so.
   VERSION_BEFORE: v0.2.0-alpha.23
   VERSION_BEFORE_SHA256: e3fadd6611a303eb13963f15bc8a7c8f15f2d114e47330b695c81d1fbe6ec434
+  # The last version that knows nothing of the names of secrets in a channel,
+  # whose binary a test runs beside this build (decision 2026-12-22 (secrets),
+  # rule 8). It stays as it is when VERSION_BEFORE moves on. The SHA-256 is of
+  # its cordelia-linux-amd64, as that of the one above.
+  VERSION_BETA_1: v0.2.0-beta.1
+  VERSION_BETA_1_SHA256: 3791738ca4455e904f71c5014f0a6e35240bbb6fd3891b828b2cf14bf5f1a59c
   # OpenBao, which the tests of secrets run: its program and its dev server,
   # on loopback (decision 2026-12-22 (secrets), section 5). The SHA-256 is
   # of its release's openbao_<version>_linux_amd64.tar.gz, as the release's
@@ -239,6 +245,18 @@ jobs:
           echo "$VERSION_BEFORE_SHA256  $dir/cordelia-linux-amd64" | sha256sum -c -
           chmod +x "$dir/cordelia-linux-amd64"
           echo "CORDELIA_TEST_BINARY_BEFORE=$dir/cordelia-linux-amd64" >> "$GITHUB_ENV"
+
+      - name: Download beta.1's binary
+        # Checked as the one above. The test that runs it reads where it is from
+        # CORDELIA_TEST_BINARY_BETA_1, and fails in CI without it.
+        run: |
+          dir="$RUNNER_TEMP/beta-1"
+          mkdir -p "$dir"
+          base="https://github.com/${{ github.repository }}/releases/download/$VERSION_BETA_1"
+          curl -fsSL -o "$dir/cordelia-linux-amd64" "$base/cordelia-linux-amd64"
+          echo "$VERSION_BETA_1_SHA256  $dir/cordelia-linux-amd64" | sha256sum -c -
+          chmod +x "$dir/cordelia-linux-amd64"
+          echo "CORDELIA_TEST_BINARY_BETA_1=$dir/cordelia-linux-amd64" >> "$GITHUB_ENV"
 
       - name: Download OpenBao
         # Checked against the hash that this file names. The tests that run

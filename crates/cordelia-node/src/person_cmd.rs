@@ -2643,6 +2643,22 @@ fn access_says(handed: &Handed, signs: &Statement) -> Vec<String> {
     lines
 }
 
+/// What a removal and a recovery end with, where a removed device may have used a vault
+/// (decision 2026-12-22 (secrets), rule 9): which, and that it comes first. Nothing
+/// where none did, and nothing is asked.
+pub(crate) fn used_vaults_lines(seen: &Value) -> Vec<String> {
+    let devices = crate::status_cmd::used_vaults(seen);
+    if devices.is_empty() {
+        return Vec::new();
+    }
+    let says = crate::indicator::used_vaults_says(&devices);
+    vec![crate::history_cmd::printable(&says), DO_THAT_FIRST.into()]
+}
+
+/// Said after them: a login that nobody ended is what is live.
+const DO_THAT_FIRST: &str = "Do that first, in another terminal if this one waits. Until you end \
+                             the login of a removed device, whoever has the device can use it.";
+
 /// What a removal says of the things that a device being removed lists
 /// as names and that are no names as this version would map one: how
 /// many, and nothing of what they hold.
@@ -3088,6 +3104,14 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 );
                 for line in access_says(&handed, &signs) {
                     println!("{}", crate::history_cmd::printable(&line));
+                }
+                if removes_any(&handed, &signs) {
+                    // The change is made: a look that fails says nothing here,
+                    // and the status holds the same.
+                    let seen = look(config_path).unwrap_or_default();
+                    for line in used_vaults_lines(&seen) {
+                        println!("{line}");
+                    }
                 }
                 return stays_in_a_new_process(config_path, number, &entry.id());
             }

@@ -9,7 +9,7 @@
 
 > **v1 status.** **The schema is one baseline and the steps after it**
 > ([decision record of 2026-11-10 (older kind)](../decisions/2026-11-10-removing-the-older-kind.md),
-> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 42.
+> rule 5; `crates/cordelia-storage/src/schema.rs`). Its version is 44.
 >
 > - **The baseline is alpha.19's schema, exactly,** at step 33
 >   (`crates/cordelia-storage/src/baseline.sql`, made from alpha.19's own
@@ -69,6 +69,24 @@
 >   refuses a row of a value under 24 bytes. `secret_refused` has each memory
 >   file that the check stops, with whose value it holds. `secret_cleared` has
 >   each file and row that a person let go (the same record, rule 7).
+> - **Step 43 keeps what this device last ran or added under each secret's
+>   name** (`secrets_here`): the bytes of the entry then, when it last ran
+>   here and whether its value was short, both of which leave `secrets`; and
+>   the entry that the name stands for since, with the key it was first seen
+>   under, whether that key brought it along at a change, and when. The names
+>   themselves are entries of a channel of the
+>   person's own, `:secrets`. `secrets` has only those that are in no channel
+>   (the same record, rule 8).
+> - **Step 44 keeps what each of the person's devices used at a vault**
+>   (`secret_devices`), as this one first saw it, for when that one is removed:
+>   the accessor of each login with when it ends, each name that ran there, and
+>   each name that a recovery did not copy in. A row with no device is of this
+>   device's own logins. `secret_places` has each place that a name was seen to
+>   stand for, with the key that signed it and the keys that it came through, 16
+>   bytes of each. `secret_reminders` has each device that the person removed on
+>   this one, where it knew of any secret: whether a recovery took its word, and
+>   when they said that all is done. No token and no value is in any of them
+>   (the same record, rule 9).
 > - **A new database** runs the baseline, in one transaction that reads the
 >   version again, and then every step after it. **A database at step 33**,
 >   as alpha.19 left it, or at a later one, runs the steps after its own.
@@ -833,7 +851,7 @@ lineage of a chain of 256 needs 2,074 (`MAX_LINEAGE_BYTES`).
 - **A count above the number of devices, or anything after the sealed
   secrets but zeros,** is refused, whoever reads.
 
-### 9.7 The Names of the Personal Channel, and of the Other Three
+### 9.7 The Names of the Personal Channel, and of the Others
 
 Each is the name of an entry, inside the ciphertext, in the channel named.
 
@@ -847,14 +865,16 @@ Each is the name of an entry, inside the ciphertext, in the channel named.
 | Personal | `kem/<the device's key>` | The device's ML-KEM key, signed: a form byte, 1, the key (1,184) and the device's signature (64) over `cordelia v2 kem key`, its Ed25519 key, the form byte and the key | 2026-12-16 (post-quantum seals), rules 6 and 7 |
 | Personal | `shared/<the device's key>` | The device's list of shared channels, subscriptions and labels (`acts.rs`) | 2026-10-10 §3.4 |
 | Personal | `made/<a shared channel's ID, in hex>` | The change that the device followed when it made the channel: its number (8) and its hash (16) | 2026-10-24 (removal), rule 25 |
+| `:secrets` | `<a secret's name>` | A form byte, 1, and where the value is: the vault, the mount, the path and the field, each with a newline after it | 2026-12-22 (secrets), rules 1 and 8 |
+| `:secrets` | `device/<the device's key>` | A form byte, 1, and what the device used, in lines: `vault <name>`, and under it `login <accessor> <when it ends, in seconds>` and `ran <a secret's name>`, each kind in order. A word that is spelled in any other way is no word | 2026-12-22 (secrets), rule 9 |
 | A key channel | `kem` | The same signed ML-KEM key, at revision 1 | 2026-12-16 (post-quantum seals), rule 7 |
 | The phrase's | `change` | The change entry (§9.6). The name gives the slot, and the content holds no name | §2.2, §4.6 |
 | A pair channel | `hand-over` | The hand-over (§9.8) | §2.2, §6 |
 | A pair channel | `hand-over/<the hash>/<n>` | A part of the change entry that the hand-over brings, `n` from 0 to 2 (§9.8). Nothing else in a pair channel is read | 2026-12-16 (post-quantum seals), rule 16 |
 
 A key is written `cordelia_pk1...`. Only a device's own entry under
-`applied/`, `left/`, `reached/` and `shared/` with its key, and under a
-`name/`, is its word, whatever another key wrote there. What is under `kem/`
+`applied/`, `left/`, `reached/`, `shared/` and `device/` with its key, and under
+a `name/`, is its word, whatever another key wrote there. What is under `kem/`
 is taken from any author's entry, since the device named signed the ML-KEM key
 in it. A word under `name/` is read as a name only
 where it is one that this version would itself map, in its one spelling:

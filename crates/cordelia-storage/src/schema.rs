@@ -20,8 +20,11 @@
 //! (removal), rule 26). **Step 41 keeps the names of this device's
 //! secrets** ([`STEP_41`], decision 2026-12-22 (secrets), rule 1). **Step 42
 //! keeps what the leak check knows a value by, and the files that it stops**
-//! ([`STEP_42`], the same, rule 7). A new database runs the baseline, then
-//! the steps after it, and owes no reset.
+//! ([`STEP_42`], the same, rule 7). **Step 43 keeps what this device last ran
+//! or added under each secret's name** ([`STEP_43`], the same, rule 8). **Step
+//! 44 keeps what each of the person's devices used at a vault** ([`STEP_44`],
+//! the same, rule 9). A new database runs the baseline, then the steps after
+//! it, and owes no reset.
 //!
 //! **Only alpha.19's to alpha.23's database or a new one is taken** (rules
 //! 4 and 6; decision 2026-12-16 (post-quantum seals), rule 10): one at
@@ -42,7 +45,7 @@ use rusqlite::Connection;
 use crate::StorageError;
 
 /// The schema's version: the last step's number.
-pub const SCHEMA_VERSION: u32 = 42;
+pub const SCHEMA_VERSION: u32 = 44;
 
 /// The step that alpha.19's schema, the baseline, is at.
 pub const ALPHA_19_VERSION: u32 = 33;
@@ -291,7 +294,7 @@ WHERE state = 1
 /// `short`, whether it was too short to be looked for in a program's output
 /// when it was last read (rule 5), which `secret list` marks. `set_at` is
 /// when the name was last added here, and `ran_at` when it last ran here, in
-/// seconds. The names move into a channel in slice 3.
+/// seconds. The names moved into a channel since ([`STEP_43`]).
 pub const STEP_41: &str = r#"
 CREATE TABLE secrets (
     name    TEXT PRIMARY KEY NOT NULL
@@ -345,6 +348,87 @@ CREATE TABLE secret_cleared (
     hash        BLOB NOT NULL CHECK(typeof(hash) = 'blob' AND length(hash) = 32),
     PRIMARY KEY (folder, file, hash)
 ) WITHOUT ROWID;
+"#;
+
+/// Step 43, decision 2026-12-22 (secrets), rule 8: the names sync.
+///
+/// `secrets` keeps a name only while it is in no channel: on a device that
+/// follows no phrase, and until a device that does has read `:secrets` at a
+/// relay.
+///
+/// `secrets_here` is what this device alone knows of a name, and no other
+/// device is told: `entry`, what the name stood for when it last ran or was
+/// last added here; when it last ran here; and whether its value was then too
+/// short to be looked for. **A name that stands for another entry than this one
+/// waits for a person's yes.** `new_entry` is that other one, with the key that
+/// this device first saw it under, whether that key brought it along from
+/// another entry, and when. No value is in it.
+pub const STEP_43: &str = r#"
+CREATE TABLE secrets_here (
+    name      TEXT PRIMARY KEY NOT NULL
+              CHECK(typeof(name) = 'text' AND length(name) >= 1 AND length(name) <= 64),
+    entry     BLOB NOT NULL CHECK(typeof(entry) = 'blob' AND length(entry) >= 1),
+    ran_at    INTEGER CHECK(ran_at IS NULL OR typeof(ran_at) = 'integer'),
+    short     INTEGER NOT NULL DEFAULT 0 CHECK(short IN (0, 1)),
+    new_entry BLOB CHECK(new_entry IS NULL
+                         OR typeof(new_entry) = 'blob' AND length(new_entry) >= 1),
+    new_by    BLOB CHECK(new_by IS NULL OR typeof(new_by) = 'blob' AND length(new_by) = 32),
+    new_brought INTEGER CHECK(new_brought IS NULL OR new_brought IN (0, 1)),
+    new_at    INTEGER CHECK(new_at IS NULL OR typeof(new_at) = 'integer'),
+    CHECK((new_entry IS NULL) = (new_by IS NULL) AND (new_entry IS NULL) = (new_at IS NULL)
+          AND (new_entry IS NULL) = (new_brought IS NULL))
+) WITHOUT ROWID;
+
+INSERT INTO secrets_here (name, entry, ran_at, short)
+    SELECT name, entry, ran_at, short FROM secrets;
+
+ALTER TABLE secrets DROP COLUMN ran_at;
+ALTER TABLE secrets DROP COLUMN short;
+"#;
+
+/// Step 44, decision 2026-12-22 (secrets), rule 9: what a device keeps for when
+/// another one of its person's is removed.
+///
+/// `secret_devices` has what each of them used at a vault, as this one first saw
+/// it. `device` is its key, or no bytes for this device. `kind` says what `part`
+/// is: the accessor of a login, with when it `ends`; a name that ran there; or a
+/// name that a recovery did not copy in, with its `entry`. `secret_places` has each place
+/// that a name was seen to stand for: its `entry`, a form byte and a reference,
+/// the key that signed that, and whom it came `through`, 16 bytes for each.
+/// `secret_reminders` has each device that the person removed on this one: whether a
+/// recovery has `taken` its word, and when they said that all is done there. No token
+/// and no value is in any of them.
+pub const STEP_44: &str = r#"
+CREATE TABLE secret_devices (
+    device   BLOB NOT NULL CHECK(typeof(device) = 'blob' AND length(device) IN (0, 32)),
+    vault    TEXT NOT NULL CHECK(typeof(vault) = 'text'),
+    kind     TEXT NOT NULL
+             CHECK(kind IN ('login', 'ran', 'not_copied')),
+    part     TEXT NOT NULL CHECK(typeof(part) = 'text'),
+    ends     INTEGER CHECK(ends IS NULL OR typeof(ends) = 'integer'),
+    entry    BLOB CHECK(entry IS NULL OR typeof(entry) = 'blob'),
+    seen_at  INTEGER NOT NULL CHECK(typeof(seen_at) = 'integer'),
+    PRIMARY KEY (device, vault, kind, part),
+    CHECK((ends IS NOT NULL) = (kind = 'login')),
+    CHECK((entry IS NOT NULL) = (kind = 'not_copied'))
+);
+
+CREATE TABLE secret_places (
+    id       INTEGER PRIMARY KEY,
+    name     TEXT NOT NULL CHECK(typeof(name) = 'text'),
+    signer   BLOB NOT NULL CHECK(typeof(signer) = 'blob' AND length(signer) = 32),
+    entry    BLOB NOT NULL CHECK(typeof(entry) = 'blob'),
+    through  BLOB NOT NULL CHECK(typeof(through) = 'blob' AND length(through) % 16 = 0),
+    UNIQUE (name, signer, entry)
+);
+
+CREATE TABLE secret_reminders (
+    device   BLOB PRIMARY KEY NOT NULL
+             CHECK(typeof(device) = 'blob' AND length(device) = 32),
+    taken    INTEGER NOT NULL CHECK(taken IN (0, 1)),
+    done_at  INTEGER CHECK(done_at IS NULL OR typeof(done_at) = 'integer')
+) WITHOUT ROWID;
+CREATE INDEX secret_places_by_signer ON secret_places(signer);
 "#;
 
 /// Run `sql` and set the schema version to `version` as one transaction:
@@ -485,6 +569,14 @@ fn steps(conn: &Connection) -> Result<(), StorageError> {
     if current < 42 {
         migrate_in_one(conn, STEP_42, 42).map_err(|e| failed(42, e))?;
         tracing::info!("applied schema step 42 (what the leak check knows a value by)");
+    }
+    if current < 43 {
+        migrate_in_one(conn, STEP_43, 43).map_err(|e| failed(43, e))?;
+        tracing::info!("applied schema step 43 (what this device ran under each secret's name)");
+    }
+    if current < 44 {
+        migrate_in_one(conn, STEP_44, 44).map_err(|e| failed(44, e))?;
+        tracing::info!("applied schema step 44 (what each device used at a vault)");
     }
     Ok(())
 }
@@ -707,6 +799,10 @@ mod tests {
                             | "shared_switch_owed"
                             | "swept_revisions"
                             | "secrets"
+                            | "secrets_here"
+                            | "secret_devices"
+                            | "secret_places"
+                            | "secret_reminders"
                             | "secret_rows"
                             | "secret_refused"
                             | "secret_cleared"
@@ -1027,7 +1123,7 @@ mod tests {
             .filter(|definition| !of_the_older_kind(definition))
             .collect();
         let added = kem_keys_table(&new);
-        assert_eq!(added.len(), 12, "{added:?}");
+        assert_eq!(added.len(), 19, "{added:?}");
         assert!(
             added
                 .iter()

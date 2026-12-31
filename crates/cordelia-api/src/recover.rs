@@ -95,9 +95,10 @@ use zeroize::Zeroizing;
 
 use cordelia_core::protocol::{
     CARRY_READ_MAX_SECS, MAX_STATEMENT_REMOVED, PERSONAL_ADDED_PREFIX, PERSONAL_NAME_PREFIX,
-    RECOVERY_MAX_DEVICES_SHOWN, RECOVERY_MAX_NAMES,
+    RECOVERY_MAX_DEVICES_SHOWN, RECOVERY_MAX_NAMES, SECRETS_CHANNEL_NAME,
 };
 use cordelia_core::revision::band;
+use cordelia_core::secrets::SecretName;
 use cordelia_crypto::addition::SignedAddition;
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry, Value};
@@ -1330,7 +1331,14 @@ pub struct MakeRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToLook {
     pub names: Vec<String>,
+    /// Whether it looks at the names of the person's secrets too, as the word
+    /// of each recovery says (decision 2026-12-22 (secrets), rule 8). They are
+    /// none of `names`: no device lists them, and nothing is said of them but
+    /// where some were there and could not all be read.
+    pub secrets: bool,
     pub takes: Vec<[u8; 32]>,
+    /// The devices that the recovery removes.
+    pub gone: Vec<[u8; 32]>,
     /// What the look's end says beside what it found: how many names the
     /// person was shown that it leaves out ([`Shown::left_out`]), and
     /// whether the person still has a device.
@@ -1347,9 +1355,12 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
     if !word.holds(&entry.author, &own, &entry.id(), now()) {
         return Err(PersonError::NoWord);
     }
-    let Some(Allows::Look { names, takes }) = Allows::of(word) else {
+    let Some(Allows::Look { mut names, takes }) = Allows::of(word) else {
         return Err(PersonError::NoWord);
     };
+    let of_all = names.len();
+    names.retain(|name| name != SECRETS_CHANNEL_NAME);
+    let secrets = names.len() < of_all;
     let not = |why: &str| {
         PersonError::NotCarried(format!(
             "the permission to copy in what your \
@@ -1365,7 +1376,9 @@ fn to_look(state: &AppState, entry: &CheckedEntry, word: &Word) -> Result<ToLook
     let takes: Option<Vec<[u8; 32]>> = takes.iter().map(|key| carry::key_named(key)).collect();
     Ok(ToLook {
         names,
+        secrets,
         takes: takes.ok_or_else(|| not("it lists a device ID that is not valid"))?,
+        gone: Vec::new(),
         left_out: 0,
         still_have: false,
     })
@@ -1431,10 +1444,12 @@ pub fn follow(
     statement_key: &[u8; 32],
     left: &[(u64, [u8; 32])],
     shown: &Shown,
-    word: &Word,
+    (word, read): (&Word, &ReadBefore),
     shared_lists: &[([u8; 32], cordelia_crypto::acts::SharedList)],
 ) -> Result<(u64, ToLook), PersonError> {
+    let gone = shown.gone.iter().chain(&shown.removed_apart);
     let to_look = ToLook {
+        gone: gone.map(|(key, _)| *key).collect(),
         left_out: shown.left_out,
         still_have: !shown.still_have.is_empty(),
         ..to_look(state, entry, word)?
@@ -1493,6 +1508,24 @@ pub fn follow(
             meta::set(conn, meta::PERSON_LOOK_PENDING, "1")?;
             meta::set(conn, meta::PERSON_RECOVERED, &applied.number.to_string())?;
             shared_recovered(conn, identity, shared_lists, shown, at)?;
+            // This machine reminds of what to do at the vaults for each device that it
+            // removes, where it or any relay has a secret (decision 2026-12-22
+            // (secrets), rule 9): from now on, though its look is cut. A fault in that
+            // undoes no recovery.
+            let noted = person::by_itself(conn, || {
+                let at_a_relay = read.secrets.iter().any(|of| !of.entries.is_empty());
+                let here = crate::secret_names::Channel::of(conn)?.map(|channel| channel.id);
+                let here = here.map(|id| crate::secret_devices::knows_any(conn, &id));
+                match at_a_relay || here.transpose()?.unwrap_or(false) {
+                    true => {
+                        crate::secret_devices::removed_here(conn, &to_look.gone, &to_look.takes)
+                    }
+                    false => Ok(()),
+                }
+            })?;
+            if let Err(e) = noted {
+                tracing::error!(error = %e, "secrets: could not note of which devices to remind");
+            }
             Ok(applied.number)
         });
         if applied.is_ok() {
@@ -1569,6 +1602,8 @@ pub struct ReadBefore {
     /// For each name of the look, in its order, what each of those
     /// generations handed; or why no name could be read.
     names: Result<Vec<Vec<carrying::Generation>>, String>,
+    /// What each generation handed of the names of the person's secrets.
+    secrets: Vec<carrying::Generation>,
 }
 
 impl ReadBefore {
@@ -1577,6 +1612,7 @@ impl ReadBefore {
         Self {
             left: Vec::new(),
             names: Ok(Vec::new()),
+            secrets: Vec::new(),
         }
     }
 }
@@ -1611,10 +1647,18 @@ pub async fn read_before(
         .map(|(number, secret)| (*number, Zeroizing::new(*secret)))
         .collect();
     let until = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
-    let names = carrying::read_generations_of(state, &to_look.names, &left, until).await;
+    // The names of secrets have the last turn in each round at a relay.
+    let mut all = to_look.names.clone();
+    all.extend(to_look.secrets.then(|| SECRETS_CHANNEL_NAME.to_string()));
+    let mut names = carrying::read_generations_of(state, &all, &left, until).await;
+    let secrets = match &mut names {
+        Ok(names) if to_look.secrets => names.pop().unwrap_or_default(),
+        _ => Vec::new(),
+    };
     ReadBefore {
         left,
         names: names.map_err(|e| e.to_string()),
+        secrets,
     }
 }
 
@@ -1748,7 +1792,7 @@ pub async fn make(
             &statement_key,
             &left,
             &shown,
-            &body.word,
+            (&body.word, &read),
             &shared_lists,
         )?;
         Ok((made, read))
@@ -1934,6 +1978,8 @@ pub fn the_look(
         Err(why) => (Vec::new(), why),
     };
     let mut read_names = read_names.into_iter();
+    let (secrets_not_read, cut_short) =
+        looks_at_secrets(state, to_look, read.secrets, &changes, &removed);
     // What is said of every channel at every relay.
     let mut said: Vec<serde_json::Value> = Vec::new();
     let mut tally = Tally::default();
@@ -2132,6 +2178,8 @@ pub fn the_look(
         "taken_from": taken_from,
         "failed": failed,
         "lacking": lacking,
+        "secrets_not_read": secrets_not_read,
+        "cut_short": cut_short,
     });
     // The look has ended: what the store has taken up to here is what
     // this machine carried, and it may now come to say that it has sent
@@ -2151,6 +2199,111 @@ pub fn the_look(
     state.own_channels.set_look(found.clone());
     state.own_channels.written();
     found
+}
+
+/// The look at the names of the person's secrets (decision 2026-12-22
+/// (secrets), rule 8), in `read`, what each generation handed of them before
+/// the change was shown: each comes in as any name's versions do, from the same
+/// keys.
+///
+/// **It fails no recovery, and most people have none,** so nothing is said of
+/// it where all went well, or where no relay handed any. Returns whether some
+/// were there and did not all come, so that a person can ask for those again; and
+/// whether a relay did not hand all that it has, also where there were none.
+fn looks_at_secrets(
+    state: &AppState,
+    to_look: &ToLook,
+    mut read: Vec<carrying::Generation>,
+    changes: &[Option<carry::Generation>],
+    removed: &[[u8; 32]],
+) -> (bool, bool) {
+    for (generation, change) in read.iter_mut().zip(changes) {
+        generation.change = *change;
+    }
+    let whole = |at: &serde_json::Value| matches!(at["read"].as_str(), Some("whole" | NOT_HELD));
+    let to_its_end = read
+        .iter()
+        .all(|generation| !generation.said.is_empty() && generation.said.iter().all(whole));
+    // Those that it removes and takes nothing from.
+    let not_taken = removed.iter().filter(|key| !to_look.takes.contains(key));
+    let not_taken: Vec<[u8; 32]> = not_taken.copied().collect();
+    let brought = (|| -> Result<usize, PersonError> {
+        let (mut store, mut came) = (Store::of(state), 0);
+        // The newest first: what it has under a name stands.
+        read.sort_by_key(|generation| std::cmp::Reverse(generation.number));
+        for generation in &read {
+            let was = carry::read(
+                &generation.entries,
+                &generation.secret,
+                generation.number,
+                |key| to_look.takes.contains(key),
+            )?;
+            for version in &was.versions {
+                // As at any removal: what is no secret's name goes with its maker.
+                if SecretName::of(&version.name).is_err()
+                    && crate::secret_devices::goes_with(version, &not_taken)
+                {
+                    continue;
+                }
+                let brought = carry::bring_by_word(
+                    store.held(),
+                    &state.identity,
+                    SECRETS_CHANNEL_NAME,
+                    version,
+                    Rule::Counts(generation.change),
+                    &to_look.takes,
+                    now(),
+                )?;
+                came += usize::from(brought == carry::Brought::Carried);
+            }
+        }
+        Ok(came)
+    })();
+    let there = read.iter().any(|generation| !generation.entries.is_empty());
+    let cut = there && (!to_its_end || brought.is_err());
+    if let Err(e) = notes_what_they_used(state, to_look, &read) {
+        tracing::error!(error = %e, "secrets: the recovery could not note what the devices used");
+    }
+    match brought {
+        Ok(0) => {}
+        Ok(names) => tracing::info!(names, "secrets: the recovery brought their names back"),
+        Err(e) => {
+            tracing::warn!(error = %e, "secrets: the recovery could not bring their names back");
+        }
+    }
+    (cut, !to_its_end)
+}
+
+/// Note what each device that a recovery removes used at a vault, from `read`, for its
+/// list (decision 2026-12-22 (secrets), rule 9).
+///
+/// What was written first is noted first, and the devices whose word is taken before
+/// the others. The store is let go between entries: a thief can have written many.
+fn notes_what_they_used(
+    state: &AppState,
+    to_look: &ToLook,
+    read: &[carrying::Generation],
+) -> Result<(), PersonError> {
+    let (gone, takes) = (&to_look.gone, &to_look.takes);
+    let mut oldest_first: Vec<&carrying::Generation> = read.iter().collect();
+    oldest_first.sort_by_key(|generation| generation.number);
+    let mut store = Store::of(state);
+    for generation in oldest_first {
+        // Whoever knows the secret can have signed with a key that is nobody's.
+        let is_a_device = |key: &[u8; 32]| takes.contains(key) || gone.contains(key);
+        let mut entries: Vec<&CheckedEntry> = generation.entries.iter().collect();
+        entries.retain(|entry| is_a_device(&entry.author));
+        entries.sort_by_key(|entry| (!takes.contains(&entry.author), entry.rev));
+        for entry in entries {
+            crate::secret_devices::heard(store.held(), &generation.secret, entry, now())?;
+        }
+    }
+    let of_nobody = gone.iter().filter(|key| !takes.contains(key));
+    let of_nobody: Vec<[u8; 32]> = of_nobody.copied().collect();
+    let conn = store.held();
+    in_one(conn, || {
+        crate::secret_devices::not_copied_in(conn, read, &of_nobody, now())
+    })
 }
 
 /// [`carry::bring_by_word`], of a name that this machine does not hold yet:
@@ -3205,7 +3358,12 @@ mod tests {
     /// first, device 0 wrote `old.md` in `lab`, which no device carried:
     /// the relay holds it in the generation before.
     fn two_gone() -> TwoGone {
-        let mut s = Several::of_one_person(2);
+        two_gone_and(0)
+    }
+
+    /// The same, where that change removed as many other devices.
+    fn two_gone_and(phones: usize) -> TwoGone {
+        let mut s = Several::of_one_person(2 + phones as u16);
         s.hold(&[0], LAB);
         let first_lab = s[0].own(LAB);
         let old = entry_by(
@@ -3217,7 +3375,7 @@ mod tests {
             &[],
         );
         let mut at_the_relay = vec![(first_lab, vec![old])];
-        s.change(0, &[0, 1], &[]);
+        s.change(0, &[0, 1], &(2..2 + phones).collect::<Vec<_>>());
         s.pass(0, 1);
         syncs(&mut s, 0, LAB);
         syncs(&mut s, 1, LAB);
@@ -3300,8 +3458,9 @@ mod tests {
         .unwrap()
         .sign(&phrase, &from.entry, &[])
         .unwrap();
+        let secrets = SECRETS_CHANNEL_NAME.to_string();
         let allows = Allows::Look {
-            names: names.carried.clone(),
+            names: names.carried.iter().cloned().chain([secrets]).collect(),
             takes: takes(&read.rows, answers).iter().map(hex::encode).collect(),
         };
         let word = Word::give(&phrase, &own, &entry.id(), allows.says().unwrap(), now()).unwrap();
@@ -3335,13 +3494,21 @@ mod tests {
     }
 
     fn follows(node: &Node, made: &Made) -> Result<(u64, ToLook), PersonError> {
+        follows_after(node, made, &ReadBefore::nothing())
+    }
+
+    fn follows_after(
+        node: &Node,
+        made: &Made,
+        read: &ReadBefore,
+    ) -> Result<(u64, ToLook), PersonError> {
         follow(
             &node.state,
             &made.entry,
             &made.statement_key,
             &made.left,
             &made.shown,
-            &made.word,
+            (&made.word, read),
             &made.shared_lists,
         )
     }
@@ -3352,7 +3519,7 @@ mod tests {
     async fn recovered(node: &Node, made: &Made) -> (u64, ToLook, ReadBefore) {
         let looked = to_look(&node.state, &made.entry, &made.word).unwrap();
         let read = read_before(&node.state, &looked, &made.left).await;
-        let (number, to_look) = follows(node, made).unwrap();
+        let (number, to_look) = follows_after(node, made, &read).unwrap();
         (number, to_look, read)
     }
 
@@ -3472,7 +3639,8 @@ mod tests {
         // while it reads.
         node.did.lock().unwrap().clear();
         let (number, to_look, read) = recovered(&node, &made).await;
-        assert_eq!(*node.did.lock().unwrap(), ["read", "read"]);
+        // The name in two generations, and the names of secrets in each.
+        assert_eq!(*node.did.lock().unwrap(), ["read"; 4]);
         let asked_before = node.asked.lock().unwrap().clone();
         assert_eq!(number, 3);
         assert_eq!(to_look.names, [LAB]);
@@ -3563,10 +3731,10 @@ mod tests {
         );
         assert_eq!(found["not_read"], json!([]));
         assert_eq!(node.state.own_channels.look(), Some(found.clone()));
-        // It read the name in each generation that it was handed the
-        // secret of, with the node's own proof, and nothing else: before
-        // the change was shown, and nothing in the look.
-        assert_eq!(asked_before.len(), 2, "{asked_before:?}");
+        // It read the name, and the names of secrets, in each generation that
+        // it was handed the secret of, with the node's own proof, and nothing
+        // else: before the change was shown, and nothing in the look.
+        assert_eq!(asked_before.len(), 4, "{asked_before:?}");
         assert!(asked_before.iter().all(|(_, by_secret)| *by_secret));
         assert!(node.asked.lock().unwrap().is_empty());
         // Each is this machine's own entry, with a first link for the
@@ -5200,6 +5368,7 @@ mod tests {
             in_part: Default::default(),
             per_read: Default::default(),
             short_passes: Default::default(),
+            wanted: Default::default(),
             not_connected: Default::default(),
             away_for: Default::default(),
             no_room: Default::default(),
@@ -5221,6 +5390,286 @@ mod tests {
                 .iter()
                 .all(|one| one["read"] == "no relay was reached")
         );
+    }
+
+    /// **A recovery brings back the names of the person's secrets** (decision
+    /// 2026-12-22 (secrets), rule 8), from each generation and by the keys that
+    /// it takes anything from: nothing of a device in someone else's hands. No
+    /// list has them, and what the look found says nothing of them, nor counts
+    /// them. Only where some were there and were not read to their end does it
+    /// say so. A name that comes back runs as it is, since nothing ran here.
+    #[actix_web::test]
+    async fn the_look_brings_back_the_names_of_secrets_and_counts_none() {
+        use cordelia_core::secrets::{Kept, Reference, SecretName};
+        let gone = two_gone();
+        let from = candidate(&gone.s[0].latest());
+        let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+        let secret_of = |person: &[u8; 32]| derive::own_secret(person, SECRETS_CHANNEL_NAME);
+        let to = |path: &str| Reference::of("work", "secret", path, "token").unwrap();
+        let set = |n: usize, person: &[u8; 32], name: &str, path: &str| {
+            let (secret, value) = (
+                secret_of(person).unwrap(),
+                Value::Other(to(path).to_entry()),
+            );
+            entry_by(&gone.s[n].identity, &secret, 1, name, value, &[])
+        };
+        let (now_it_is, before) = (for_phrase.secret, for_phrase.earlier[0].secret);
+        let there = [
+            (
+                now_it_is,
+                vec![
+                    set(0, &now_it_is, "github", "a"),
+                    set(1, &now_it_is, "planted", "b"),
+                ],
+            ),
+            (
+                before,
+                vec![
+                    set(0, &before, "older", "c"),
+                    set(0, &before, "github", "old"),
+                ],
+            ),
+        ];
+        let points = |node: &Node, name: &str| {
+            let name = SecretName::of(name).unwrap();
+            let one = crate::secret_names::of(&db(&node.state), &name).unwrap()?;
+            assert!(!one.waits());
+            match one.kept() {
+                Ok(Kept::Vault(to)) => Some(to),
+                other => panic!("{other:?}"),
+            }
+        };
+        let answers = [Answer::Lost, Answer::OtherHands];
+        let mut said = Vec::new();
+        for (secrets, in_part) in [(false, false), (true, false), (true, true), (false, true)] {
+            let node = new_machine(9, &gone);
+            if secrets {
+                for (person, entries) in &there {
+                    node.relay_holds(&secret_of(person).unwrap(), entries);
+                }
+            }
+            node.in_part
+                .store(in_part, std::sync::atomic::Ordering::SeqCst);
+            let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
+            assert!(
+                !made
+                    .names
+                    .carried
+                    .iter()
+                    .any(|name| name == SECRETS_CHANNEL_NAME)
+            );
+            let (number, to_look, read) = recovered(&node, &made).await;
+            assert!(to_look.secrets && !to_look.names.iter().any(|name| name.starts_with(':')));
+            let waits_for =
+                |node: &Node| cordelia_storage::secret_devices::waits(&db(&node.state)).unwrap();
+            let mut reminded = match secrets {
+                true => vec![gone.s.key(0), gone.s.key(1)],
+                false => Vec::new(),
+            };
+            reminded.sort_unstable();
+            assert_eq!(
+                waits_for(&node),
+                reminded,
+                "{secrets} {in_part}: before the look"
+            );
+            // The person can say yes though the look never runs.
+            let lists = crate::secret_devices::to_do(&db(&node.state), now()).unwrap();
+            assert_eq!(lists.len(), reminded.len());
+            assert!(lists.iter().all(|of| of.asks));
+            let found = the_look(&node.state, number, &to_look, read);
+            assert_eq!(found["secrets_not_read"], secrets && in_part, "{found}");
+            assert_eq!(points(&node, "github"), secrets.then(|| to("a")));
+            assert_eq!(points(&node, "older"), secrets.then(|| to("c")));
+            assert_eq!(points(&node, "planted"), None);
+            // Each device that it removes, where a relay had any secret: from before the
+            // look began, so also where that never ends.
+            assert_eq!(waits_for(&node), reminded, "{secrets} {in_part}");
+            assert_eq!(found["cut_short"], secrets && in_part);
+            let mut found = found;
+            found["secrets_not_read"].take();
+            found["cut_short"].take();
+            said.push((in_part, found));
+        }
+        // With them and without them, it says the same.
+        assert_eq!(said[0], said[1]);
+        assert_eq!(said[2], said[3]);
+    }
+
+    /// **What the devices that a recovery removes used at a vault is on the new
+    /// machine, which reminds the person** (decision 2026-12-22 (secrets), rule 9): the
+    /// word of one that is lost, and of one in someone else's hands. Each list has the
+    /// vaults and the names that the lost one knew of, with where each value is, also
+    /// one that the other device pointed elsewhere, and whatever that says of itself.
+    /// Of that one nothing is copied in: the names that it alone set are in its list
+    /// with their places. A key that is no device's adds nothing.
+    #[actix_web::test]
+    async fn a_recovery_reminds_of_the_devices_that_it_removes() {
+        use crate::secret_devices::{AtAPlace, to_do};
+        use cordelia_core::secrets::Reference;
+        let gone = two_gone();
+        let from = candidate(&gone.s[0].latest());
+        let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+        let secret_of = |person: &[u8; 32]| derive::own_secret(person, SECRETS_CHANNEL_NAME);
+        let (now_it_is, before) = (for_phrase.secret, for_phrase.earlier[0].secret);
+        let key = |n: usize| cordelia_crypto::bech32::encode_public_key(&gone.s.key(n)).unwrap();
+        let by = |id: &NodeIdentity, person: &[u8; 32], rev: u64, name: &str, value: Value| {
+            let secret = secret_of(person).unwrap();
+            entry_by(id, &secret, rev, name, value, &[])
+        };
+        let entry = |n: usize, person: &[u8; 32], rev: u64, name: &str, value: Value| {
+            by(&gone.s[n].identity, person, rev, name, value)
+        };
+        let word = |text: &str| Value::Other([b"\x01", text.as_bytes()].concat());
+        let to = |vault: &str| Reference::of(vault, "secret", "a", "token").unwrap();
+        let set = |vault: &str| Value::Other(to(vault).to_entry());
+        let (lost, hands) = (format!("device/{}", key(0)), format!("device/{}", key(1)));
+        let ends = "9999999999";
+        let fakes: String = (0..8)
+            .map(|n| format!("vault a{n}\nlogin Fake{n} {ends}\n"))
+            .collect();
+        let stolen = word(&format!("vault work\nlogin Stolen {ends}\n"));
+        for (says, latest) in [
+            ("its login", Some(stolen)),
+            ("nothing", Some(Value::Delete)),
+            ("eight vaults", Some(word(&fakes))),
+            ("never a word", None),
+        ] {
+            let node = new_machine(9, &gone);
+            let nobodys = NodeIdentity::generate().unwrap();
+            let its = format!("vault work\nlogin Lost1 {ends}\nran github\n");
+            let mut there = vec![
+                entry(0, &now_it_is, 1, "github", set("work")),
+                // The thief points a name of the lost device elsewhere.
+                entry(1, &now_it_is, 2, "github", set("evil")),
+                entry(0, &now_it_is, 1, "db", set("work")),
+                entry(1, &now_it_is, 1, "planted", set("evil")),
+                entry(0, &now_it_is, 1, &lost, word(&its)),
+            ];
+            there.extend((0..20).map(|n| {
+                let vault = format!("b{n:02}");
+                by(&nobodys, &now_it_is, 1, &format!("n{n}"), set(&vault))
+            }));
+            let is_there = latest.is_some();
+            there.extend(latest.map(|latest| entry(1, &now_it_is, 9, &hands, latest)));
+            node.relay_holds(&secret_of(&now_it_is).unwrap(), &there);
+            if is_there {
+                let older = word(&format!("vault home\nlogin Older {ends}\nran blog\n"));
+                let older = entry(1, &before, 1, &hands, older);
+                node.relay_holds(&secret_of(&before).unwrap(), &[older]);
+            }
+            let answers = [Answer::Lost, Answer::OtherHands];
+            let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
+            let (number, to_look, read) = recovered(&node, &made).await;
+            let found = the_look(&node.state, number, &to_look, read);
+            assert_eq!(found["secrets_not_read"], false, "{found}");
+            let db = db(&node.state);
+            let every = to_do(&db, now()).unwrap();
+            assert!(every.len() == 2 && every.iter().all(|of| of.asks), "{says}");
+            let list = |n: usize| every.iter().find(|of| of.device == gone.s.key(n)).unwrap();
+            let vaults = |n: usize| -> Vec<&str> {
+                list(n).vaults.iter().map(|at| at.vault.as_str()).collect()
+            };
+            let logins = |n: usize, vault: &str| -> Vec<&str> {
+                let at = list(n).vaults.iter().find(|at| at.vault.as_str() == vault);
+                let logins = at.unwrap().logins.iter();
+                logins.map(|one| one.accessor.as_str()).collect()
+            };
+            let places = |all: &[AtAPlace]| -> Vec<_> {
+                let all = all.iter().map(|one| (one.name.to_string(), one.at.clone()));
+                all.collect()
+            };
+            // The lost one: the person takes its word, so nothing is to be checked.
+            let work = &list(0).vaults[0];
+            assert_eq!(vaults(0)[0], "work", "{says}");
+            assert_eq!(logins(0, "work"), ["Lost1"], "{says}");
+            assert_eq!(places(&work.ran), [("github".into(), Some(to("work")))]);
+            assert_eq!(places(&work.others), [("db".into(), Some(to("work")))]);
+            assert!(list(0).check.is_empty() && !work.ran[0].gone, "{says}");
+            // The one in someone else's hands: what it used first, and then what the
+            // lost one knew of, whatever its word says.
+            let first: &[&str] = match says {
+                "never a word" => &["work", "evil"],
+                "its login" => &["home", "work", "evil"],
+                "nothing" => &["home", "work", "evil"],
+                _ => &[
+                    "home", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "work", "evil",
+                ],
+            };
+            assert_eq!(vaults(1), first, "{says}");
+            if is_there {
+                assert_eq!(logins(1, "home"), ["Older"], "{says}");
+                assert_eq!(places(&list(1).vaults[0].ran), [("blog".into(), None)]);
+            }
+            let stolen: &[&str] = if says == "its login" {
+                &["Stolen"]
+            } else {
+                &[]
+            };
+            assert_eq!(logins(1, "work"), stolen, "{says}");
+            // The name that it alone set, with its place, not copied in.
+            let planted = SecretName::of("planted").unwrap();
+            assert_eq!(list(1).not_copied, [(planted.clone(), to("evil"))]);
+            assert!(crate::secret_names::of(&db, &planted).unwrap().is_none());
+            assert!(
+                !vaults(0).iter().any(|vault| vault.starts_with('b')),
+                "{says}"
+            );
+
+            // Done for the one, and for the other not.
+            cordelia_storage::secret_devices::done(&db, &gone.s.key(0), now()).unwrap();
+            let left = to_do(&db, now()).unwrap();
+            assert!(left.len() == 1 && left[0].device == gone.s.key(1));
+        }
+    }
+
+    /// **A recovery reminds of no device that was removed before it** (rule 9), though
+    /// an older generation has its word. A name that is no secret's goes with its maker, also where the lost
+    /// device signed it again.
+    #[actix_web::test]
+    async fn a_recovery_reminds_of_no_device_that_was_removed_long_before() {
+        use cordelia_core::secrets::Reference;
+        // The phone, device 2, was removed at the change that is recovered from.
+        let gone = two_gone_and(1);
+        let from = candidate(&gone.s[0].latest());
+        let (_, for_phrase) = read_with(&phrase(), &from.entry).unwrap();
+        let secret_of = |person: &[u8; 32]| derive::own_secret(person, SECRETS_CHANNEL_NAME);
+        let (now_it_is, before) = (for_phrase.secret, for_phrase.earlier[0].secret);
+        let to = |vault: &str| Reference::of(vault, "secret", "a", "token").unwrap();
+        let set = |vault: &str| Value::Other(to(vault).to_entry());
+        let key = |n: usize| cordelia_crypto::bech32::encode_public_key(&gone.s.key(n)).unwrap();
+        let entry = |n: usize, person: &[u8; 32], name: &str, value: Value, chain: &[Link]| {
+            let secret = secret_of(person).unwrap();
+            entry_by(&gone.s[n].identity, &secret, 1, name, value, chain)
+        };
+        let node = new_machine(9, &gone);
+        let flood = Value::Other(vec![9]);
+        let of_it = Link::of(&flood, gone.s.key(1));
+        node.relay_holds(
+            &secret_of(&now_it_is).unwrap(),
+            &[
+                entry(0, &now_it_is, "github", set("work"), &[]),
+                entry(0, &now_it_is, "later/one", Value::Other(vec![8]), &[]),
+                entry(0, &now_it_is, "x/flood", flood, &[of_it]),
+            ],
+        );
+        let said = Value::Other(b"\x01vault work\nlogin Phone1 9999999999\n".to_vec());
+        let older = [
+            entry(2, &before, "gone", set("old"), &[]),
+            entry(2, &before, &format!("device/{}", key(2)), said, &[]),
+        ];
+        node.relay_holds(&secret_of(&before).unwrap(), &older);
+        let answers = [Answer::Lost, Answer::OtherHands];
+        let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
+        let (number, to_look, read) = recovered(&node, &made).await;
+        the_look(&node.state, number, &to_look, read);
+        let db = db(&node.state);
+        let mut both = vec![gone.s.key(0), gone.s.key(1)];
+        both.sort_unstable();
+        let waits = cordelia_storage::secret_devices::waits(&db).unwrap();
+        assert_eq!(waits, both);
+        let channel = crate::secret_names::Channel::of(&db).unwrap().unwrap();
+        let has = |name: &str| channel.under(&db, name).unwrap().is_some();
+        assert!(has("github") && has("later/one") && !has("x/flood") && !has("gone"));
     }
 
     /// **A name that only a generation before lists is held only where the
@@ -5425,10 +5874,11 @@ mod tests {
         let found = the_look(&node.state, number, &to_look, read);
         assert_eq!(found["carried"], 4, "{found}");
         // The look read `lab` in two generations, and then `desk` in two,
-        // before the statement was applied, when no name was held (the
-        // third read of slice 8, its third finding).
+        // and the names of secrets in both, before the statement was applied,
+        // when no name was held (the third read of slice 8, its third
+        // finding).
         let at_reads = node.held_back_at_reads.lock().unwrap().clone();
-        assert_eq!(at_reads, vec![BTreeSet::new(); 4]);
+        assert_eq!(at_reads, vec![BTreeSet::new(); 6]);
         // Once the look has ended, each folder has its first cycle.
         assert!(cycles(&node, &desk) && cycles(&node, &lab));
         assert!(held_back(&node, Instant::now()).is_empty());

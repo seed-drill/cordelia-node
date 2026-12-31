@@ -4527,9 +4527,9 @@ message that is over is counted for longer.
 
 ## 17. Secrets
 
-Decision 2026-12-22 (secrets). None of these is on the wire yet: in slice 1
-the names stay in one device's database. The names sync in slice 3, in
-entries of the same form, so the bounds of rule 1 are chosen for that.
+Decision 2026-12-22 (secrets). The names sync, each in an entry of a channel
+of the person's own (rule 8), so the bounds of rule 1 hold what any device of
+the person's can write. A relay sees none of it.
 
 ### SECRET_FORM_VAULT = 1
 
@@ -4556,13 +4556,68 @@ raise it:** 20 names take more of each session's context (rule 6).
 ### SECRETS_MAX = 128
 
 **Rationale:** the most names a device keeps and reads. A device of the
-person's that counts can write names (slice 3), and each costs a line of
+person's that counts can write names (rule 8), and each costs a line of
 `secret list` and room in the session's line.
 
 **Derivation:** chosen: several times what one person's agents use.
 
 **If you lower it:** `secret add` refuses sooner. **If you raise it:** a
 reader reads more entries for each list.
+
+### SECRETS_CHANNEL_NAME = `:secrets`
+
+**Rationale:** the name that the channel of the names is derived from, under
+`LABEL_OWN` as the channel of any name is (rule 8).
+
+**Derivation:** a `:` is in no folder name's set, on any version, so no folder
+maps the name, and no other channel has its secret.
+
+**If you change it:** each device that knows the new name alone holds another
+channel, and the names in the old one are not seen there.
+
+### SECRETS_ASK_AGAIN_SECS = 600
+
+**Rationale:** every device holds the channel of the names, and most people
+never have a name in it. A device where secrets are off, and that holds none
+of it, does not pull it in each pass from a relay that said that it holds
+none. It pulls it once in this time, to hear of the first secret that another
+device sets (rule 8). A command that wants all that a relay has (a removal, a
+renewal, a carry) has it pulled in the next pass.
+
+**Derivation:** chosen: 60 passes (`REALTIME_SYNC_INTERVAL_SECS`), so 144
+pulls a day in the place of 8,640, and a wait that a person who sets up a first
+secret can sit out.
+
+**If you lower it:** each device of a person with no secrets asks each relay
+more often for nothing. **If you raise it:** such a device hears of the first
+secret later.
+
+### SECRETS_HELD_MAX = 1024
+
+**Rationale:** the most names of any kind that a device holds in the channel of
+the names (rule 8). A device that was taken over can sign as many as it likes,
+and each costs every reader an entry to open, under the store's lock.
+
+**Derivation:** chosen: room for every name there can be (128), as many
+deletes, a word of each of 32 devices, what a later version of Cordelia writes
+beside the names, and as much again. It counts names and not entries, since
+every device signs each name again at a change. A list of that many takes about
+0.15 s.
+
+**If you lower it:** what a later version writes, or a person with many
+deletes, can fill it. **If you raise it:** each list takes longer.
+
+### SECRETS_OTHERS_CARRIED_MAX = 512
+
+**Rationale:** the most entries under names that are no secret's that go along
+at a change (rule 8). This version cannot read them and cannot delete them, so
+without a bound a flood would stay for good.
+
+**Derivation:** half of `SECRETS_HELD_MAX`. With 128 names and 128 deletes
+there is room for 256 more after a change.
+
+**If you lower it:** what a later version wrote can stay behind at a change.
+**If you raise it:** a flood leaves less room for new names.
 
 ### SECRET_VAULT_NAME_MAX_BYTES = 32
 
@@ -4590,12 +4645,78 @@ and field, each with the newline that ends it.
 **Derivation:** a vault's name of 32, a mount and a field of 64, and a path of
 five segments of 64, with their marks between them, are 488. With the
 secret's name beside it, it stays in the smallest sizes of an entry, so a
-relay cannot tell one name from another by its size (slice 3).
+relay cannot tell one name from another by its size (rule 8).
+
+### SECRET_FORM_DEVICE = 1
+
+**Rationale:** the first byte of a device's word of what it used at a vault
+(rule 9).
+
+**Derivation:** the first form. A reader passes over any other.
+
+**If you change it:** a device of another version keeps nothing of what this
+one used, so its removal asks for nothing there.
+
+### SECRET_DEVICE_ACCESSORS_MAX = 16
+
+**Rationale:** the most logins to one vault in a device's word (rule 9): its
+latest.
+
+**Derivation:** chosen: a login a day for two weeks, each of which lasts so
+long. One that has ended makes room.
+
+**If you lower it:** a device that logs in often is not named by each login.
+**If you raise it:** the word grows, and the list that a person works through.
+
+### SECRET_DEVICE_VAULTS_MAX = 8
+
+**Rationale:** the most vaults in a device's word, and the most that another
+device keeps of it (rule 9): those that it saw first.
+
+**Derivation:** chosen: a person has one or two. With it, a word has at most
+20,793 bytes, and always fits in an entry.
+
+**If you lower it:** a device's word leaves out the vault that it used longest
+ago. **If you raise it:** see `MAX_ENTRY_NAME_AND_VALUE_BYTES`.
+
+### SECRET_LOGINS_SEEN_MAX = 64
+
+**Rationale:** the most logins of one device to one vault that another one keeps,
+those that it saw first (rule 9). No later one pushes one out, so a thief who
+writes many hides none. One that has ended makes room.
+
+**Derivation:** chosen: a login a day with a token that lasts a month is 30 at a
+time, and leaves as many again.
+
+**If you lower it:** the login that works can be one that was not noted, for a
+person who logs in often. **If you raise it:** a thief can make the list longer.
+
+### SECRET_PLACES_SEEN_MAX = 1024
+
+**Rationale:** the most places of the names of secrets that a device keeps of each
+key that signed them, those that it saw first (rule 9). A removal asks to change the
+value at each, also where the name is deleted or stands for another place now.
+
+**Derivation:** as `SECRETS_HELD_MAX`: as many names as a device can write in the
+channel. A person with 128 names moves each eight times before it is full.
+
+**If you lower it:** a removal can leave out where a value was. **If you raise
+it:** `cordelia secret removed` reads more rows after a flood. No status reads them.
+
+### SECRET_VAULTS_SHOWN_MAX = 16
+
+**Rationale:** the most vaults that the list of one removed device shows (rule 9):
+those that it used first, and then those that were seen first.
+
+**Derivation:** as many as two words have. A person has one or two.
+
+**If you lower it:** a person with many vaults sees fewer, and how many more there
+are. **If you raise it:** a thief can make the list longer.
 
 ### SECRET_ACCESSOR_MAX_BYTES = 64
 
 **Rationale:** the most bytes of a login's accessor. A removal names a login
-by it (slice 3), so a login whose accessor is longer, or has other bytes than
+by it (rule 9), so a login whose accessor is longer, or has other bytes than
 letters, digits, `.` and `-`, is not kept.
 
 **Derivation:** OpenBao 2.7.4 makes accessors of 24 letters and digits, and

@@ -3591,6 +3591,28 @@ pub const SECRET_NAME_MAX_BYTES: usize = 64;
 /// The most secrets that a device keeps and reads (rule 1).
 pub const SECRETS_MAX: usize = 128;
 
+/// The name of the person's own channel that holds the names of their
+/// secrets (rule 8). No folder can have it: a `:` is in no name's set. So
+/// none maps it, on any version. Every device holds it, by what it is and
+/// not by a row that says so, and no device says that it does.
+pub const SECRETS_CHANNEL_NAME: &str = ":secrets";
+
+/// How long a device leaves [`SECRETS_CHANNEL_NAME`] alone at a relay that
+/// holds none of it, where secrets are off and the device holds none of it
+/// either (rule 8): a person who never turns secrets on pays for a proof on
+/// each connection, and one pull in ten minutes.
+pub const SECRETS_ASK_AGAIN_SECS: u64 = 600;
+
+/// The most names in [`SECRETS_CHANNEL_NAME`] that a device holds, of whatever
+/// kind (rule 8). What another device writes above that is not stored: one that
+/// was taken over can sign as many as it likes.
+pub const SECRETS_HELD_MAX: usize = 1024;
+
+/// The most that goes along at a change of devices of what stands under a name
+/// that is no secret's (rule 8). Of the names of secrets [`SECRETS_MAX`] go, and
+/// as many deletes.
+pub const SECRETS_OTHERS_CARRIED_MAX: usize = 512;
+
 /// The most bytes of a vault's name (rule 1). It names two files of the
 /// data directory.
 pub const SECRET_VAULT_NAME_MAX_BYTES: usize = 32;
@@ -3606,6 +3628,29 @@ pub const SECRET_REFERENCE_MAX_BYTES: usize = 512;
 /// The most bytes of a login's accessor (rule 9). A login with a longer
 /// one is not kept: it could not be named at a removal.
 pub const SECRET_ACCESSOR_MAX_BYTES: usize = 64;
+
+/// The most logins of one device to one vault that another one keeps, those that it
+/// saw first (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_LOGINS_SEEN_MAX: usize = 64;
+
+/// The most places of the names of secrets that a device keeps of each key that
+/// signed them, those that it saw first (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_PLACES_SEEN_MAX: usize = 1024;
+
+/// The most vaults that the list of one removed device shows (decision 2026-12-22
+/// (secrets), rule 9).
+pub const SECRET_VAULTS_SHOWN_MAX: usize = 16;
+
+/// The first byte of the word that a device writes of itself in the channel of
+/// the names of secrets (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_FORM_DEVICE: u8 = 1;
+
+/// The most logins to one vault that a device's word has, its latest (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_DEVICE_ACCESSORS_MAX: usize = 16;
+
+/// The most vaults that a device's word has, and that another device keeps of
+/// it (decision 2026-12-22 (secrets), rule 9).
+pub const SECRET_DEVICE_VAULTS_MAX: usize = 8;
 
 /// The most that a run reads of an answer of the program `bao` (rule 3),
 /// in memory that is overwritten after.
@@ -5576,10 +5621,20 @@ mod tests {
         assert_eq!(SECRET_FORM_VAULT, 1);
         assert_eq!(SECRET_NAME_MAX_BYTES, 64);
         assert_eq!(SECRETS_MAX, 128);
+        assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
+        assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
+        assert_eq!(SECRETS_HELD_MAX, 1024);
+        assert_eq!(SECRETS_OTHERS_CARRIED_MAX, 512);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
+        assert_eq!(SECRET_LOGINS_SEEN_MAX, 64);
+        assert_eq!(SECRET_PLACES_SEEN_MAX, 1024);
+        assert_eq!(SECRET_VAULTS_SHOWN_MAX, 16);
+        assert_eq!(SECRET_FORM_DEVICE, 1);
+        assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
+        assert_eq!(SECRET_DEVICE_VAULTS_MAX, 8);
         assert_eq!(SECRET_ANSWER_MAX_BYTES, 256 * 1024);
         assert_eq!(SECRET_VALUE_MAX_BYTES, 64 * 1024);
         assert_eq!(SECRET_BAO_TIMEOUT_SECS, 10);
@@ -5596,6 +5651,21 @@ mod tests {
             // A value fits in the answer that holds it, with each byte
             // written as two (a line end is), and room beside it.
             assert!(3 * SECRET_VALUE_MAX_BYTES <= SECRET_ANSWER_MAX_BYTES);
+            // A device's word fits in an entry at every bound, with a time of
+            // 19 digits for each login: nothing is ever left out for room.
+            let login = "login ".len() + SECRET_ACCESSOR_MAX_BYTES + 1 + 19 + 1;
+            let vault = "vault ".len()
+                + SECRET_VAULT_NAME_MAX_BYTES
+                + 1
+                + SECRET_DEVICE_ACCESSORS_MAX * login;
+            let names = SECRETS_MAX * ("ran ".len() + SECRET_NAME_MAX_BYTES + 1);
+            let word = 1 + SECRET_DEVICE_VAULTS_MAX * vault + names;
+            assert!(word == 20_793 && 2 * word < MAX_ENTRY_NAME_AND_VALUE_BYTES);
+            // After a change there is room again, whatever a device that was
+            // taken over wrote before it: for as many names as there can be.
+            assert!(2 * SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX + SECRETS_MAX < SECRETS_HELD_MAX);
+            // As many names as a device can have written in the channel.
+            assert!(SECRET_PLACES_SEEN_MAX == SECRETS_HELD_MAX);
             // The names of a session are among those a device reads.
             assert!(SECRET_SESSION_NAMES_MAX <= SECRETS_MAX);
         }

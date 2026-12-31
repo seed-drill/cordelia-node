@@ -322,7 +322,10 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
     }
     match open_held {
         Some(why) => state.held.hold(why),
-        None if personal => judge_kept_at_start(&state),
+        None if personal => {
+            judge_kept_at_start(&state);
+            cordelia_api::secret_names::at_start(&state);
+        }
         None => {}
     }
 

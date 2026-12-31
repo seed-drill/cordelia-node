@@ -91,6 +91,8 @@ pub mod publish;
 pub mod reader;
 pub mod recover;
 pub mod repository_status;
+pub mod secret_devices;
+pub mod secret_names;
 pub mod secrets;
 pub mod sender;
 #[cfg(test)]
@@ -178,13 +180,16 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/display/log", web::post().to(display::log))
             .route("/display/mark", web::post().to(display::mark)),
     );
-    // The names of this device's secrets (decision 2026-12-22 (secrets)): a
+    // The names of a person's secrets (decision 2026-12-22 (secrets)): a
     // personal node's. None takes a value, and none has one to give.
     cfg.service(
         web::scope("/api/v1/secrets")
             .route("/list", web::post().to(secrets::list))
             .route("/references", web::post().to(secrets::references))
             .route("/add", web::post().to(secrets::add))
+            .route("/accept", web::post().to(secrets::accept))
+            .route("/to-do", web::post().to(secrets::to_do))
+            .route("/done", web::post().to(secrets::is_done))
             .route("/remove", web::post().to(secrets::remove))
             .route("/ran", web::post().to(secrets::ran))
             .route("/known", web::post().to(secrets::know))

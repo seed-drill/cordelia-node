@@ -588,14 +588,16 @@ async fn a_held_name_is_sent_as_nothing_until_the_list_lets_it_go() {
     crate::names::note_brought_in(&on.db(), "brought").unwrap();
     use crate::at_relays::Kind;
     let name = |name: &str| Kind::Name(name.into());
-    let others = [Kind::Personal, Kind::Messages];
+    // The names of secrets are no folder's, and go on.
+    let others = [Kind::Personal, Kind::Messages, Kind::Secrets];
     assert_eq!(
         on.sends(),
         [
             Kind::Personal,
             name("brought"),
             name("client"),
-            Kind::Messages
+            Kind::Messages,
+            Kind::Secrets
         ]
     );
     on.never(&[&on.home.path("client"), &on.home.path("brought")]);
@@ -653,7 +655,12 @@ async fn a_held_name_is_sent_as_nothing_until_the_list_lets_it_go() {
     change(&on.db(), &SyncNeverRequest::Clear, None).unwrap();
     assert_eq!(
         on.sends(),
-        [Kind::Personal, name("brought"), Kind::Messages]
+        [
+            Kind::Personal,
+            name("brought"),
+            Kind::Messages,
+            Kind::Secrets
+        ]
     );
     maps("brought").unwrap();
 }

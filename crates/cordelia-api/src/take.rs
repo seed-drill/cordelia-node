@@ -58,7 +58,7 @@
 
 use rusqlite::Connection;
 
-use cordelia_core::protocol::PERSONAL_ADDED_PREFIX;
+use cordelia_core::protocol::{PERSONAL_ADDED_PREFIX, SECRETS_CHANNEL_NAME};
 use cordelia_core::revision::{band, may_be_under};
 use cordelia_crypto::addition::{AdditionError, SignedAddition};
 use cordelia_crypto::derive;
@@ -161,6 +161,10 @@ pub enum NotTaken {
     /// keys; or an entry of a key the table let go, at or below what its
     /// row kept (§2.3, rule 4; §6.3).
     SharedFull,
+    /// It is of the channel of the names of secrets, under a name that this
+    /// device holds nothing under, and it holds as many as it takes (decision
+    /// 2026-12-22 (secrets), rule 8).
+    SecretsFull,
 }
 
 /// What an entry in the personal channel, under a record's name, was as a
@@ -324,7 +328,11 @@ fn taken_as_its_own(
     // from a signer that does not count, and in a band above the
     // statement's, as they are.
     let is_messages = entry.channel == derive::channel_id(&derive::messages_secret(&secret)?)?;
-    if !is_personal && !is_messages && held_rows::name_of_channel(conn, &entry.channel)?.is_none() {
+    let its_name = match is_personal || is_messages {
+        true => None,
+        false => name_held(conn, &entry.channel, &secret)?,
+    };
+    if !is_personal && !is_messages && its_name.is_none() {
         return Ok(None);
     }
     if held.state != State::Applied {
@@ -361,14 +369,8 @@ fn taken_as_its_own(
     }
     let own = identity.public_key();
     // The name whose channel it is of, with that channel's secret.
-    let of_a_name = match (taker, is_personal || is_messages) {
-        (Taker::Device, false) => match held_rows::name_of_channel(conn, &entry.channel)? {
-            Some(name) => {
-                let secret = derive::own_secret(&secret, &name)?;
-                Some((name, secret))
-            }
-            None => None,
-        },
+    let of_a_name = match (taker, &its_name) {
+        (Taker::Device, Some(name)) => Some((name.clone(), derive::own_secret(&secret, name)?)),
         _ => None,
     };
     if band(entry.rev) > statement.number {
@@ -376,6 +378,12 @@ fn taken_as_its_own(
             refused_above_the_band(conn, &own, entry, of)?;
         }
         return Ok(Some(Taken::Refused(NotTaken::BandAboveTheStatements)));
+    }
+    if taker == Taker::Device
+        && its_name.as_deref() == Some(SECRETS_CHANNEL_NAME)
+        && !crate::secret_names::has_room(conn, &entry.channel, &entry.slot)?
+    {
+        return Ok(Some(Taken::Refused(NotTaken::SecretsFull)));
     }
 
     // An entry that another key signed in the channel of a name makes
@@ -405,6 +413,17 @@ fn taken_as_its_own(
         )?;
         let took_its_place = before.by_its_author;
         cannot_be_read(conn, &own, entry, &of, statement.number, took_its_place)?;
+    }
+    // A secret's name that came to stand for something else is noted with
+    // this signer (decision 2026-12-22 (secrets), rule 8): a carry signs it
+    // again. And what a device's own word says is kept (rule 9). An error there
+    // is logged, and takes back nothing of the entry.
+    if stored == Outcome::Stored
+        && taker == Taker::Device
+        && its_name.as_deref() == Some(SECRETS_CHANNEL_NAME)
+        && let Err(e) = crate::secret_names::took(conn, identity, entry, now)
+    {
+        tracing::warn!(error = %e, "secrets: could not note who changed a name, or what a device used");
     }
     // What the store kept of the messages channel the reader reads in
     // this write (decision 2026-10-09 §7.1): an entry it held already, or
@@ -452,6 +471,21 @@ fn taken_as_its_own(
         came_to_count: taken.1,
         came_to_add,
     }))
+}
+
+/// The name that this device holds whose channel is `channel`, in the
+/// generation of the person secret `secret`: one of its rows, or `:secrets`,
+/// which every device holds (decision 2026-12-22 (secrets), rule 8).
+fn name_held(
+    conn: &Connection,
+    channel: &[u8; 32],
+    secret: &[u8; 32],
+) -> Result<Option<String>, PersonError> {
+    if let Some(name) = held_rows::name_of_channel(conn, channel)? {
+        return Ok(Some(name));
+    }
+    let of_secrets = derive::channel_id(&derive::own_secret(secret, SECRETS_CHANNEL_NAME)?)?;
+    Ok((of_secrets == *channel).then(|| SECRETS_CHANNEL_NAME.to_string()))
 }
 
 /// What the store took of `entry`, in the channel of the name `of` (with its
@@ -555,7 +589,7 @@ fn opens_under_the_change_followed(
     } else if is_messages {
         derive::messages_secret(secret)?
     } else {
-        match held_rows::name_of_channel(conn, &entry.channel)? {
+        match name_held(conn, &entry.channel, secret)? {
             Some(name) => derive::own_secret(secret, &name)?,
             None => return Ok(false),
         }
@@ -595,8 +629,9 @@ fn is_of_a_generation_left(conn: &Connection, entry: &CheckedEntry) -> Result<bo
                 return Ok(true);
             }
         }
-        for name in &names {
-            let own = derive::own_secret(&left.secret, &name.name)?;
+        let names = names.iter().map(|name| name.name.as_str());
+        for name in names.chain([SECRETS_CHANNEL_NAME]) {
+            let own = derive::own_secret(&left.secret, name)?;
             if derive::channel_id(&own)? == entry.channel {
                 return Ok(true);
             }

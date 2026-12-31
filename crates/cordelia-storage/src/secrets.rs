@@ -1,171 +1,207 @@
-//! The names of this device's secrets (decision 2026-12-22 (secrets), rules
-//! 1 and 6): schema step 41's table `secrets`.
+//! What a device keeps of its person's secrets beside the channel that holds
+//! their names (decision 2026-12-22 (secrets), rules 1, 6 and 8).
 //!
-//! Each row is a name and the bytes of its entry, a form byte and a
-//! reference. **No value is ever here.** One thing about a value is: whether
-//! it was too short to be looked for in a program's output, when it was last
-//! read.
+//! - **A name that is in no channel** (`secrets`, [`apart`]): on a device that
+//!   follows no phrase, and until one that does has read the channel.
+//! - **What this device alone knows of a name** (`secrets_here`, [`here`]):
+//!   what it stood for when it last ran or was last added here, when it ran,
+//!   and what it stands for since, where that is another thing.
+//!
+//! **No value is ever here.** One thing about a value is: whether it was too
+//! short to be looked for in a program's output, when it was last read.
+
+use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use cordelia_core::CordeliaError;
-use cordelia_core::protocol::SECRETS_MAX;
-use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
+use cordelia_core::secrets::SecretName;
 
 fn storage(e: rusqlite::Error) -> CordeliaError {
     CordeliaError::Storage(e.to_string())
 }
 
-/// One secret, as this device keeps it.
+/// A name that is in no channel, with the bytes of its entry: a form byte,
+/// and a reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Secret {
+pub struct Apart {
     pub name: SecretName,
-    /// What its entry holds, or that the entry could not be read.
-    pub kept: Result<Kept, NotOfItsSet>,
+    pub entry: Vec<u8>,
     /// When it was last added here, in seconds.
     pub set_at: i64,
-    /// When it last ran here, in seconds.
-    pub ran_at: Option<i64>,
-    /// Whether its value was too short to be looked for when it was last
-    /// read (rule 5).
-    pub short: bool,
 }
 
-/// The secrets that a reader takes, and how many it passed over (rule 1).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listed {
-    pub secrets: Vec<Secret>,
-    pub passed_over: usize,
-}
-
-const COLUMNS: &str = "name, entry, set_at, ran_at, short";
-
-fn secret_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Secret>> {
-    let (name, entry): (String, Vec<u8>) = (row.get(0)?, row.get(1)?);
-    let Ok(name) = SecretName::of(&name) else {
-        return Ok(None);
-    };
-    Ok(Some(Secret {
-        name,
-        kept: Kept::read(&entry),
-        set_at: row.get(2)?,
-        ran_at: row.get(3)?,
-        short: row.get(4)?,
-    }))
-}
-
-/// The secrets of this device, at most `SECRETS_MAX`: first those that ran
-/// here, the latest first, and then the rest, the newest first (rules 1 and
-/// 6).
-pub fn list(conn: &Connection) -> Result<Listed, CordeliaError> {
-    let mut statement = conn
-        .prepare(&format!(
-            "SELECT {COLUMNS} FROM secrets
-             ORDER BY ran_at IS NULL, ran_at DESC, set_at DESC, name"
-        ))
+/// Every name that is in no channel, in order of name. A row that is no
+/// secret's name is passed over.
+pub fn apart(conn: &Connection) -> Result<Vec<Apart>, CordeliaError> {
+    let mut rows = conn
+        .prepare("SELECT name, entry, set_at FROM secrets ORDER BY name")
         .map_err(storage)?;
-    let mut listed = Listed {
-        secrets: Vec::new(),
-        passed_over: 0,
-    };
-    for secret in statement.query_map([], secret_of).map_err(storage)? {
-        match secret.map_err(storage)? {
-            Some(secret) if listed.secrets.len() < SECRETS_MAX => listed.secrets.push(secret),
-            _ => listed.passed_over += 1,
+    let rows = rows
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(storage)?;
+    let mut all = Vec::new();
+    for row in rows {
+        let (name, entry, set_at): (String, _, _) = row.map_err(storage)?;
+        if let Ok(name) = SecretName::of(&name) {
+            all.push(Apart {
+                name,
+                entry,
+                set_at,
+            });
         }
     }
-    Ok(listed)
+    Ok(all)
 }
 
-/// The secret of that name, where there is one.
-pub fn of(conn: &Connection, name: &SecretName) -> Result<Option<Secret>, CordeliaError> {
-    conn.query_row(
-        &format!("SELECT {COLUMNS} FROM secrets WHERE name = ?1"),
-        [name.as_str()],
-        secret_of,
+/// Keep `name` apart, in the place of what was kept under it.
+pub fn keep_apart(
+    conn: &Connection,
+    name: &SecretName,
+    entry: &[u8],
+    set_at: i64,
+) -> Result<(), CordeliaError> {
+    conn.execute(
+        "INSERT INTO secrets (name, entry, set_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (name) DO UPDATE SET entry = excluded.entry, set_at = excluded.set_at",
+        params![name.as_str(), entry, set_at],
     )
-    .optional()
-    .map(Option::flatten)
+    .map(|_| ())
     .map_err(storage)
 }
 
-/// What became of an `add` or a `remove`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Done {
-    Yes,
-    /// The device has `SECRETS_MAX` secrets, and the name is no one of them.
-    NoRoom,
-    /// What is kept under the name is not what the person was shown.
-    NotAsShown,
-    /// The name is of a form that this version does not know, and is not
-    /// written over.
-    Newer,
-    NoSuchSecret,
+/// Keep `name` apart no longer. Returns whether it was.
+pub fn drop_apart(conn: &Connection, name: &SecretName) -> Result<bool, CordeliaError> {
+    conn.execute("DELETE FROM secrets WHERE name = ?1", [name.as_str()])
+        .map(|rows| rows > 0)
+        .map_err(storage)
 }
 
-/// Set `name` to `reference` at `now`, in the place of `over`: what the
-/// person was shown, and said yes to writing over, or nothing where the name
-/// was a new one. Another command that set it meanwhile is not written over.
-pub fn add(
+/// What this device alone knows of a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Here {
+    /// What the name stood for when it last ran or was last added here.
+    pub entry: Vec<u8>,
+    /// When it last ran here, in seconds.
+    pub ran_at: Option<i64>,
+    /// Whether its value was too short to be looked for when it was last read
+    /// (rule 5).
+    pub short: bool,
+    /// The last other thing that it stood for since.
+    pub new: Option<New>,
+}
+
+/// What a name came to stand for since it last ran or was added here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct New {
+    pub entry: Vec<u8>,
+    /// The key that this device first saw it under. A carry signs every name
+    /// again, so who signed it last says nothing.
+    pub by: [u8; 32],
+    /// Whether that key brought it along from another entry, and did not set it.
+    pub brought: bool,
+    /// When, in seconds.
+    pub at: i64,
+}
+
+const COLUMNS: &str = "name, entry, ran_at, short, new_entry, new_by, new_brought, new_at";
+
+fn here_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Here)> {
+    let new = match (row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?) {
+        (Some(entry), Some(by), Some(brought), Some(at)) => Some(New {
+            entry,
+            by,
+            brought,
+            at,
+        }),
+        _ => None,
+    };
+    let here = Here {
+        entry: row.get(1)?,
+        ran_at: row.get(2)?,
+        short: row.get(3)?,
+        new,
+    };
+    Ok((row.get(0)?, here))
+}
+
+/// What this device knows of `name`: `None` where it never ran here, nor was
+/// added here.
+pub fn here(conn: &Connection, name: &SecretName) -> Result<Option<Here>, CordeliaError> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM secrets_here WHERE name = ?1"),
+        [name.as_str()],
+        here_of,
+    )
+    .optional()
+    .map(|row| row.map(|(_, here)| here))
+    .map_err(storage)
+}
+
+/// [`here`], of every name, by the name.
+pub fn all_here(conn: &Connection) -> Result<BTreeMap<String, Here>, CordeliaError> {
+    let mut rows = conn
+        .prepare(&format!("SELECT {COLUMNS} FROM secrets_here"))
+        .map_err(storage)?;
+    let rows = rows.query_map([], here_of).map_err(storage)?;
+    rows.collect::<Result<_, _>>().map_err(storage)
+}
+
+/// `name` stands for `entry` here, by a person's act or by a run: what it
+/// stood for before is forgotten, and nothing new waits. When it last ran is
+/// kept.
+pub fn stands_for(
     conn: &Connection,
     name: &SecretName,
-    reference: &Reference,
-    over: Option<&Reference>,
+    entry: &[u8],
     short: bool,
-    now: i64,
-) -> Result<Done, CordeliaError> {
-    match of(conn, name)?.map(|secret| secret.kept) {
-        Some(Ok(Kept::Newer(_))) => return Ok(Done::Newer),
-        Some(Ok(Kept::Vault(kept))) if Some(&kept) != over => return Ok(Done::NotAsShown),
-        None if over.is_some() => return Ok(Done::NotAsShown),
-        None => {
-            let held: usize = conn
-                .query_row("SELECT COUNT(*) FROM secrets", [], |row| row.get(0))
-                .map_err(storage)?;
-            if held >= SECRETS_MAX {
-                return Ok(Done::NoRoom);
-            }
-        }
-        // As it was shown; or damaged, which nothing could show.
-        Some(_) => {}
-    }
+) -> Result<(), CordeliaError> {
     conn.execute(
-        "INSERT INTO secrets (name, entry, set_at, short) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO secrets_here (name, entry, short) VALUES (?1, ?2, ?3)
          ON CONFLICT (name) DO UPDATE
-             SET entry = excluded.entry, set_at = excluded.set_at, short = excluded.short",
-        params![name.as_str(), reference.to_entry(), now, short],
+             SET entry = excluded.entry, short = excluded.short,
+                 new_entry = NULL, new_by = NULL, new_brought = NULL, new_at = NULL",
+        params![name.as_str(), entry, short],
     )
-    .map_err(storage)?;
-    Ok(Done::Yes)
+    .map(|_| ())
+    .map_err(storage)
 }
 
-/// Delete `name` (rule 1): not one of a form that this version does not
-/// know.
-pub fn remove(conn: &Connection, name: &SecretName) -> Result<Done, CordeliaError> {
-    match of(conn, name)?.map(|secret| secret.kept) {
-        None => Ok(Done::NoSuchSecret),
-        Some(Ok(Kept::Newer(_))) => Ok(Done::Newer),
-        Some(_) => conn
-            .execute("DELETE FROM secrets WHERE name = ?1", [name.as_str()])
-            .map(|_| Done::Yes)
-            .map_err(storage),
-    }
-}
-
-/// Say that `name` runs here at `now`, and whether its value is too short to
-/// be looked for: a value that has grown since is so no longer. `false`
-/// where there is no such secret.
+/// `name` runs here at `now`, as `entry`, and its value is or is not too short
+/// to be looked for: one that has grown since is so no longer.
 pub fn ran(
     conn: &Connection,
     name: &SecretName,
+    entry: &[u8],
     short: bool,
+    now: i64,
+) -> Result<(), CordeliaError> {
+    stands_for(conn, name, entry, short)?;
+    conn.execute(
+        "UPDATE secrets_here SET ran_at = ?2 WHERE name = ?1",
+        params![name.as_str(), now],
+    )
+    .map(|_| ())
+    .map_err(storage)
+}
+
+/// This device sees at `now` that `name`, which it knows, stands for `new`,
+/// under the key `by`, which `brought` it along or set it. **The first key is
+/// kept:** where it saw the same under another key before, nothing changes.
+/// Returns whether it is new.
+pub fn saw(
+    conn: &Connection,
+    name: &SecretName,
+    new: &[u8],
+    (by, brought): (&[u8; 32], bool),
     now: i64,
 ) -> Result<bool, CordeliaError> {
     conn.execute(
-        "UPDATE secrets SET ran_at = ?2, short = ?3 WHERE name = ?1",
-        params![name.as_str(), now, short],
+        "UPDATE secrets_here SET new_entry = ?2, new_by = ?3, new_brought = ?4, new_at = ?5
+         WHERE name = ?1 AND entry != ?2 AND new_entry IS NOT ?2",
+        params![name.as_str(), new, by.as_slice(), brought, now],
     )
-    .map(|changed| changed == 1)
+    .map(|rows| rows > 0)
     .map_err(storage)
 }
 
@@ -185,181 +221,161 @@ mod tests {
         SecretName::of(text).unwrap()
     }
 
-    fn at(path: &str) -> Reference {
-        Reference::of("work", "secret", path, "token").unwrap()
+    /// A name is kept apart once, in the place of what was there, until it is
+    /// dropped. A row that is no secret's name is passed over.
+    #[test]
+    fn a_name_is_kept_apart_until_it_is_dropped() {
+        let conn = db();
+        keep_apart(&conn, &name("b"), b"\x01one", NOW).unwrap();
+        keep_apart(&conn, &name("a"), b"\x02two", NOW).unwrap();
+        keep_apart(&conn, &name("b"), b"\x01three", NOW + 1).unwrap();
+        conn.execute("INSERT INTO secrets VALUES ('Not/one', X'01', 1)", [])
+            .unwrap();
+        let kept = |text: &str, entry: &[u8], set_at| Apart {
+            name: name(text),
+            entry: entry.into(),
+            set_at,
+        };
+        let both = [kept("a", b"\x02two", NOW), kept("b", b"\x01three", NOW + 1)];
+        assert_eq!(apart(&conn).unwrap(), both);
+        assert!(drop_apart(&conn, &name("a")).unwrap());
+        assert!(!drop_apart(&conn, &name("a")).unwrap());
+        assert_eq!(apart(&conn).unwrap(), both[1..]);
     }
 
-    fn adds(conn: &Connection, text: &str, now: i64) {
-        let done = add(conn, &name(text), &at(text), None, false, now).unwrap();
-        assert_eq!(done, Done::Yes, "{text}");
+    /// What a name stands for here changes by a person's act or a run alone.
+    /// What it comes to stand for elsewhere is kept beside it, under the first
+    /// key it was seen under, and goes with the next such act.
+    #[test]
+    fn what_a_name_stands_for_here_waits_beside_what_is_new() {
+        let conn = db();
+        let github = name("github");
+        let (one, two, three) = (b"\x01one".as_slice(), b"\x01two", b"\x01three");
+        // Nothing is kept of a name that this device does not know.
+        assert!(!saw(&conn, &github, two, (&[7; 32], false), NOW).unwrap());
+        assert_eq!(here(&conn, &github).unwrap(), None);
+
+        stands_for(&conn, &github, one, true).unwrap();
+        let mut is = Here {
+            entry: one.into(),
+            ran_at: None,
+            short: true,
+            new: None,
+        };
+        assert_eq!(here(&conn, &github).unwrap().as_ref(), Some(&is));
+        // The same is nothing new.
+        assert!(!saw(&conn, &github, one, (&[7; 32], false), NOW).unwrap());
+        assert!(saw(&conn, &github, two, (&[7; 32], true), NOW + 1).unwrap());
+        assert!(!saw(&conn, &github, two, (&[8; 32], false), NOW + 2).unwrap());
+        is.new = Some(New {
+            entry: two.to_vec(),
+            by: [7; 32],
+            brought: true,
+            at: NOW + 1,
+        });
+        assert_eq!(here(&conn, &github).unwrap().as_ref(), Some(&is));
+        assert!(saw(&conn, &github, three, (&[8; 32], false), NOW + 2).unwrap());
+        assert_eq!(
+            all_here(&conn).unwrap()["github"].new.as_ref().unwrap().by,
+            [8; 32]
+        );
+
+        ran(&conn, &github, three, false, NOW + 3).unwrap();
+        let is = Here {
+            entry: three.to_vec(),
+            ran_at: Some(NOW + 3),
+            short: false,
+            new: None,
+        };
+        assert_eq!(here(&conn, &github).unwrap(), Some(is));
+        // An add keeps when it ran.
+        stands_for(&conn, &github, one, false).unwrap();
+        assert_eq!(here(&conn, &github).unwrap().unwrap().ran_at, Some(NOW + 3));
     }
 
-    /// An entry that another version wrote.
-    fn write(conn: &Connection, text: &str, entry: &[u8]) {
-        conn.execute(
-            "INSERT OR REPLACE INTO secrets (name, entry, set_at) VALUES (?1, ?2, ?3)",
-            params![text, entry, NOW],
+    /// The tables take no row that is no secret, whoever writes it.
+    #[test]
+    fn the_tables_refuse_a_row_that_is_no_secret() {
+        let conn = db();
+        let insert = |table: &str, values: &str| {
+            conn.execute(&format!("INSERT INTO {table} VALUES ({values})"), [])
+        };
+        let long = "a".repeat(65);
+        assert!(insert("secrets", "'a', X'01', 1").is_ok());
+        for bad in [
+            "'', X'01', 1",
+            "X'61', X'01', 1",
+            "'b', X'', 1",
+            "'b', 'text', 1",
+            "'b', X'01', 'then'",
+            "'b', X'01', NULL",
+            &format!("'{long}', X'01', 1"),
+        ] {
+            assert!(insert("secrets", bad).is_err(), "{bad}");
+        }
+        let key = "zeroblob(32)";
+        assert!(
+            insert(
+                "secrets_here",
+                "'a', X'01', NULL, 0, NULL, NULL, NULL, NULL"
+            )
+            .is_ok()
+        );
+        assert!(
+            insert(
+                "secrets_here",
+                &format!("'c', X'01', 1, 1, X'02', {key}, 1, 1")
+            )
+            .is_ok()
+        );
+        for bad in [
+            "'b', X'01', NULL, 2, NULL, NULL, NULL, NULL",
+            "'b', X'', NULL, 0, NULL, NULL, NULL, NULL",
+            "'b', X'01', NULL, 0, X'02', NULL, NULL, NULL",
+            "'b', X'01', NULL, 0, X'02', zeroblob(31), 0, 1",
+            &format!("'b', X'01', NULL, 0, NULL, {key}, 0, 1"),
+            &format!("'b', X'01', NULL, 0, X'02', {key}, 0, NULL"),
+            &format!("'b', X'01', NULL, 0, X'02', {key}, NULL, 1"),
+            &format!("'b', X'01', NULL, 0, X'02', {key}, 2, 1"),
+            &format!("'{long}', X'01', NULL, 0, NULL, NULL, NULL, NULL"),
+        ] {
+            assert!(insert("secrets_here", bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Step 43 keeps every name of the versions before, and has each stand
+    /// here for what it stood for then, with when it ran and whether its value
+    /// is short: so none waits for a yes by the step itself.
+    #[test]
+    fn step_43_keeps_every_name_and_what_was_known_of_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::init_db(&conn).unwrap();
+        conn.execute_batch(
+            "DROP TABLE secrets; DROP TABLE secrets_here; DROP TABLE secret_devices;
+             DROP TABLE secret_places; DROP TABLE secret_reminders;
+             PRAGMA user_version = 42;",
         )
         .unwrap();
-    }
-
-    fn names(conn: &Connection) -> Vec<String> {
-        let listed = list(conn).unwrap();
-        assert_eq!(listed.passed_over, 0);
-        listed.secrets.iter().map(|s| s.name.to_string()).collect()
-    }
-
-    /// A name is set, set again in the place of what the person was shown,
-    /// and deleted. One that changed meanwhile is not written over.
-    #[test]
-    fn a_name_is_set_over_what_was_shown_and_nothing_else() {
-        let conn = db();
-        let github = name("github-token");
-        assert_eq!(of(&conn, &github).unwrap(), None);
-        let (one, two, three) = (at("one"), at("two"), at("three"));
-        let add = |to: &Reference, over: Option<&Reference>, short, now| {
-            add(&conn, &github, to, over, short, now).unwrap()
-        };
-        assert_eq!(add(&one, Some(&two), false, NOW), Done::NotAsShown);
-        assert_eq!(of(&conn, &github).unwrap(), None);
-        assert_eq!(add(&one, None, true, NOW), Done::Yes);
-        let kept = |reference: &Reference, set_at, ran_at, short| Secret {
-            name: github.clone(),
-            kept: Ok(Kept::Vault(reference.clone())),
-            set_at,
+        conn.execute_batch(crate::schema::STEP_41).unwrap();
+        conn.execute_batch(
+            "INSERT INTO secrets VALUES ('a', X'01AA', 5, 9, 1), ('b', X'02BB', 6, NULL, 0);",
+        )
+        .unwrap();
+        crate::schema::init_db(&conn).unwrap();
+        let names: Vec<_> = apart(&conn).unwrap();
+        assert_eq!(names.len(), 2);
+        assert_eq!(
+            (names[0].entry.as_slice(), names[0].set_at),
+            (&[1, 0xaa][..], 5)
+        );
+        let known = all_here(&conn).unwrap();
+        let is = |entry: &[u8], ran_at, short| Here {
+            entry: entry.into(),
             ran_at,
             short,
+            new: None,
         };
-        assert_eq!(
-            of(&conn, &github).unwrap(),
-            Some(kept(&one, NOW, None, true))
-        );
-        assert!(ran(&conn, &github, true, NOW + 1).unwrap());
-        assert_eq!(add(&two, None, false, NOW + 2), Done::NotAsShown);
-        assert_eq!(add(&two, Some(&three), false, NOW + 2), Done::NotAsShown);
-        let was = kept(&one, NOW, Some(NOW + 1), true);
-        assert_eq!(of(&conn, &github).unwrap(), Some(was));
-        assert_eq!(add(&two, Some(&one), false, NOW + 2), Done::Yes);
-        let is = kept(&two, NOW + 2, Some(NOW + 1), false);
-        assert_eq!(of(&conn, &github).unwrap(), Some(is));
-
-        assert_eq!(remove(&conn, &github).unwrap(), Done::Yes);
-        assert_eq!(remove(&conn, &github).unwrap(), Done::NoSuchSecret);
-        assert!(!ran(&conn, &github, false, NOW).unwrap());
-        assert_eq!(names(&conn), [""; 0]);
-    }
-
-    /// A value that has grown past the shortest that is looked for is no
-    /// longer marked, once it has run; and one that shrank is (rule 5).
-    #[test]
-    fn a_run_says_again_whether_the_value_is_short() {
-        let conn = db();
-        adds(&conn, "pin", NOW);
-        let short = || of(&conn, &name("pin")).unwrap().unwrap().short;
-        assert!(!short());
-        assert!(ran(&conn, &name("pin"), true, NOW).unwrap());
-        assert!(short());
-        assert!(ran(&conn, &name("pin"), false, NOW).unwrap());
-        assert!(!short());
-    }
-
-    /// 128 names are kept, and no more; one that was deleted does not
-    /// count, and one that is there can be set again (rule 1).
-    #[test]
-    fn a_device_keeps_128_names() {
-        let conn = db();
-        for n in 0..SECRETS_MAX {
-            adds(&conn, &format!("n{n}"), NOW);
-        }
-        let (more, n5) = (name("one-more"), at("n5"));
-        let add = |name: &SecretName, over| add(&conn, name, &at("x"), over, false, NOW).unwrap();
-        assert_eq!(add(&more, None), Done::NoRoom);
-        assert_eq!(add(&name("n5"), Some(&n5)), Done::Yes);
-        assert_eq!(remove(&conn, &name("n7")).unwrap(), Done::Yes);
-        assert_eq!(add(&more, None), Done::Yes);
-        assert_eq!(names(&conn).len(), SECRETS_MAX);
-    }
-
-    /// Those that ran here come first, the latest first, then the newest;
-    /// and past 128 a reader says how many it passed over (rules 1 and 6).
-    #[test]
-    fn those_that_ran_come_first_and_then_the_newest() {
-        let conn = db();
-        for (text, set) in [("a", 1), ("b", 3), ("c", 2), ("d", 3), ("e", 0)] {
-            adds(&conn, text, NOW + set);
-        }
-        assert_eq!(names(&conn), ["b", "d", "c", "a", "e"]);
-        ran(&conn, &name("e"), false, NOW + 10).unwrap();
-        ran(&conn, &name("c"), false, NOW + 11).unwrap();
-        assert_eq!(names(&conn), ["c", "e", "b", "d", "a"]);
-        for n in 0..130 {
-            write(&conn, &format!("n{n}"), &at("x").to_entry());
-        }
-        let listed = list(&conn).unwrap();
-        assert_eq!((listed.secrets.len(), listed.passed_over), (SECRETS_MAX, 7));
-        assert_eq!(listed.secrets[0].name, name("c"));
-        assert_eq!(listed.secrets[1].name, name("e"));
-    }
-
-    /// A name of a form that this version does not know is listed as one,
-    /// and is neither written over nor deleted. One whose entry is damaged
-    /// is listed too, and may be both (rule 1).
-    #[test]
-    fn a_name_of_a_newer_form_is_not_written_over() {
-        let conn = db();
-        write(&conn, "newer", &[2, 0xff, 0]);
-        let newer = name("newer");
-        let kept = || of(&conn, &newer).unwrap().unwrap().kept;
-        assert_eq!(kept(), Ok(Kept::Newer(2)));
-        let to = at("x");
-        assert_eq!(
-            add(&conn, &newer, &to, None, false, NOW).unwrap(),
-            Done::Newer
-        );
-        assert_eq!(
-            add(&conn, &newer, &to, Some(&to), false, NOW).unwrap(),
-            Done::Newer
-        );
-        assert_eq!(remove(&conn, &newer).unwrap(), Done::Newer);
-        assert_eq!(kept(), Ok(Kept::Newer(2)));
-
-        write(&conn, "damaged", b"\x01work\nsecret\n../x\ntoken\n");
-        let damaged = name("damaged");
-        let kept = of(&conn, &damaged).unwrap().unwrap().kept;
-        assert_eq!(kept, Err(NotOfItsSet::Path));
-        assert_eq!(names(&conn), ["damaged", "newer"]);
-        assert_eq!(
-            add(&conn, &damaged, &to, None, false, NOW).unwrap(),
-            Done::Yes
-        );
-        write(&conn, "damaged", b"\x01");
-        assert_eq!(remove(&conn, &damaged).unwrap(), Done::Yes);
-    }
-
-    /// The table takes no row that is no secret, whoever writes it.
-    #[test]
-    fn the_table_refuses_a_row_that_is_no_secret() {
-        let conn = db();
-        let insert = |values: &str| {
-            let columns = "name, entry, set_at, short";
-            conn.execute(
-                &format!("INSERT INTO secrets ({columns}) VALUES ({values})"),
-                [],
-            )
-        };
-        assert!(insert("'a', X'01', 1, 0").is_ok());
-        for bad in [
-            "'', X'01', 1, 0",
-            "X'61', X'01', 1, 0",
-            "'b', X'', 1, 0",
-            "'b', 'text', 1, 0",
-            "'b', X'01', 'then', 0",
-            "'b', X'01', 1, 2",
-            "'b', X'01', NULL, 0",
-        ] {
-            assert!(insert(bad).is_err(), "{bad}");
-        }
-        assert!(insert(&format!("'{}', X'01', 1, 0", "a".repeat(65))).is_err());
-        assert!(insert(&format!("'{}', X'01', 1, 0", "a".repeat(64))).is_ok());
+        assert_eq!(known["a"], is(&[1, 0xaa], Some(9), true));
+        assert_eq!(known["b"], is(&[2, 0xbb], None, false));
     }
 }

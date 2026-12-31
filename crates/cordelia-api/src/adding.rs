@@ -67,7 +67,7 @@ use rusqlite::Connection;
 
 use cordelia_core::protocol::{
     HAND_OVER_KEPT_SECS, HAND_OVER_NAME, HAND_OVER_PARTS, MAX_COUNTED_DEVICES, PAIR_KEY_TYPED_SECS,
-    TYPED_KEY_KEPT_SECS,
+    SECRETS_CHANNEL_NAME, TYPED_KEY_KEPT_SECS,
 };
 use cordelia_core::revision::next_under;
 use cordelia_crypto::addition::{Addition, SignedAddition};
@@ -1520,6 +1520,10 @@ pub(crate) fn leave(
     // What is held holds together: the secret applied is the statement's.
     applied_secret(conn, &held.statement.statement)?;
     drop_hand_overs(conn, |_| false)?;
+    // The names of its secrets it keeps, in no channel, and what it knew of
+    // them (decision 2026-12-22 (secrets), rule 8).
+    crate::secret_names::keep_as_it_leaves(conn)?;
+    cordelia_storage::secret_devices::forget_others(conn)?;
     let names = held_rows::names(conn)?;
     for generation in held_rows::secrets(conn)? {
         let personal = derive::personal_secret(&generation.secret)?;
@@ -1528,8 +1532,9 @@ pub(crate) fn leave(
             entries::remove_channel(conn, &derive::channel_id(&secret)?)?;
             kept_rows::forget_channel(conn, &derive::channel_id(&secret)?)?;
         }
-        for name in &names {
-            let own = derive::own_secret(&generation.secret, &name.name)?;
+        let names = names.iter().map(|name| name.name.as_str());
+        for name in names.chain([SECRETS_CHANNEL_NAME]) {
+            let own = derive::own_secret(&generation.secret, name)?;
             entries::remove_channel(conn, &derive::channel_id(&own)?)?;
             kept_rows::forget_channel(conn, &derive::channel_id(&own)?)?;
         }
@@ -1559,6 +1564,7 @@ pub(crate) fn leave(
     meta::remove(conn, meta::SHARED_TAKEN_OUT_OF)?;
     meta::remove(conn, meta::PERSON_WORDS_TAKEN)?;
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;
+    meta::remove(conn, meta::SECRETS_NOT_CARRIED)?;
     meta::remove(conn, meta::PERSON_RECOVERED)?;
     meta::remove(conn, meta::PERSON_MOVED_FROM)?;
     // What it knew of which relay holds which change was of entries of

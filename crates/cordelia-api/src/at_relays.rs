@@ -82,7 +82,7 @@ use rusqlite::Connection;
 
 use cordelia_core::protocol::{
     ENTRY_WIRE_OVERHEAD_BYTES, PERSONAL_NAME_PREFIX, REACHED_WORD_MAX_COUNT,
-    REACHED_WORD_MAX_RELAYS,
+    REACHED_WORD_MAX_RELAYS, SECRETS_CHANNEL_NAME,
 };
 use cordelia_core::revision::next_under;
 use cordelia_crypto::derive;
@@ -336,10 +336,32 @@ pub enum Kind {
     Personal,
     /// The channel of this name, in the generation it has applied.
     Name(String),
+    /// The names of the person's secrets, in the generation it has applied
+    /// (decision 2026-12-22 (secrets), rule 8): the person's own channel by the
+    /// name `:secrets`. Its entries are kept, carried and swept as a name's
+    /// are. It is no name that a person is shown ([`Kind::is_memory`]).
+    Secrets,
     /// The messages channel of the generation it has applied (decision
     /// 2026-10-09 §2.1): a channel of its own in every rule of decision
-    /// 2026-10-04, last in a pass, and in none where sync is off.
+    /// 2026-10-04, after every name in a pass, and in none where sync is off.
     Messages,
+}
+
+impl Kind {
+    /// Whether the entries of a slot are versions of one file, whoever signed
+    /// them. In any other channel each entry is its device's own word.
+    pub fn has_versions(&self) -> bool {
+        matches!(self, Self::Name(_) | Self::Secrets)
+    }
+
+    /// Whether the channel is of the person's memory, or of what that needs. **A
+    /// status speaks of these alone.** What waits or was refused in the messages
+    /// channel or in `:secrets` sets no level, makes no pass short, and has no
+    /// place before these on a connection (decision 2026-10-09 §8; decision
+    /// 2026-12-22 (secrets), rule 8).
+    pub fn is_memory(&self) -> bool {
+        !matches!(self, Self::Messages | Self::Secrets)
+    }
 }
 
 /// A channel of a device's own, as a pass goes through it.
@@ -382,15 +404,17 @@ impl Own {
 /// The channels that a pass goes through, in its order: the pair channels
 /// in which this device has something of its own, since a hand-over goes
 /// ahead of everything (decision 2026-10-04 §6); the personal channel; the
-/// channel of each name it holds, in order of name; and the messages
-/// channel.
+/// channel of each name it holds, in order of name; the messages channel; and
+/// the names of the person's secrets, which every device holds (decision
+/// 2026-12-22 (secrets), rule 8).
 ///
-/// **The messages channel is last** (decision 2026-10-09 §2.1, C14): a
-/// device that is added pulls its memory before its messages, and a relay
+/// **The messages channel is after every name** (decision 2026-10-09 §2.1, C14):
+/// a device that is added pulls its memory before its messages, and a relay
 /// short of room drops messages before every name it held when the
 /// generation began. **It is in the list only where sync is on** (C12):
 /// where the node's settings hold no Claude Code directory, nothing of it
-/// is proved, pulled or pushed.
+/// is proved, pulled or pushed. The names of secrets are last, so that they
+/// take the place of nothing: most people have none.
 ///
 /// **The channel of a name that the never-sync list holds is not in the
 /// list, as no kind of channel** (cordelia-node#50): nothing of it is proved,
@@ -433,6 +457,12 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
         id: derive::channel_id(&messages)?,
         secret: Some(messages),
     };
+    let secrets = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
+    let secrets = Own {
+        kind: Kind::Secrets,
+        id: derive::channel_id(&secrets)?,
+        secret: Some(secrets),
+    };
     // Whatever else this device wrote in is a pair channel: its store
     // holds nothing of its own but in its own channels, where it handed a
     // device what it needs, and in the shared channels, which have a pass
@@ -440,7 +470,11 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
     // never one, with sync off as with it on, and nor is a shared channel
     // or a share pair channel, or the channel of a name that is held back.
     // A share pair channel is no pair channel either: its shares go only
-    // to their cards' relays, through a door of their own (§3.1, §8.4).
+    // to their cards' relays, through a door of their own (§3.1, §8.4). Nor is
+    // the channel of the names of secrets in a generation that was left, whose
+    // carry failed: what it holds waits here for the next try, and is sent
+    // nowhere under that secret (decision 2026-12-22 (secrets), rule 8).
+    let left_behind = crate::person::secrets_left_behind(conn)?;
     let share_pairs: Vec<[u8; 32]> = cordelia_storage::shared_sharing::shares(conn)?
         .into_iter()
         .map(|share| share.pair)
@@ -448,6 +482,8 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
     let mut pairs: Vec<Own> = Vec::new();
     for id in kept_rows::channels_written_by(conn, &identity.public_key())? {
         if id == messages.id
+            || id == secrets.id
+            || left_behind.contains(&id)
             || own.iter().any(|channel| channel.id == id)
             || not_sent.contains(&id)
             || cordelia_storage::shared::channel(conn, &id)?.is_some()
@@ -464,6 +500,7 @@ pub fn channels(conn: &Connection, identity: &NodeIdentity) -> Result<Vec<Own>, 
     if meta::get(conn, meta::SYNC_CLAUDE_DIR)?.is_some() {
         own.push(messages);
     }
+    own.push(secrets);
     pairs.append(&mut own);
     Ok(pairs)
 }
@@ -906,8 +943,9 @@ pub fn carried_waits_at(
             Kind::Personal => kept.sent_to,
             Kind::Name(_) => kept.carried_to,
             // Nothing is carried into the messages channel (decision
-            // 2026-10-09 §9.1).
-            Kind::Pair | Kind::Messages => continue,
+            // 2026-10-09 §9.1). And the names of secrets are waited for by
+            // nobody, as what waits there is said by no status.
+            Kind::Pair | Kind::Messages | Kind::Secrets => continue,
         };
         let next = entries::channel_entries_after(conn, &channel.id, from, 1)?;
         if next.first().is_some_and(|held| held.seq <= carried_up_to) {
@@ -1431,7 +1469,7 @@ fn sent_from(
     kept: &kept_rows::KeptThere,
 ) -> Result<i64, PersonError> {
     Ok(match channel.kind {
-        Kind::Name(_) => kept.sent_to.max(kept_rows::carried_up_to(conn)?),
+        Kind::Name(_) | Kind::Secrets => kept.sent_to.max(kept_rows::carried_up_to(conn)?),
         Kind::Pair | Kind::Personal | Kind::Messages => kept.sent_to,
     })
 }
@@ -1554,7 +1592,7 @@ fn batch_of(
     let carried_up_to = kept_rows::carried_up_to(conn)?;
     let (mut after, up_to) = match (which, &channel.kind) {
         (Which::Since, _) => (sent_from(conn, channel, &kept)?, i64::MAX),
-        (Which::Carried, Kind::Name(_)) => (kept.carried_to, carried_up_to),
+        (Which::Carried, kind) if kind.has_versions() => (kept.carried_to, carried_up_to),
         // Only the channel of a name has what was carried sent apart.
         (Which::Carried, _) => (0, 0),
     };
@@ -1575,7 +1613,7 @@ fn batch_of(
             let passed = match (&channel.kind, which) {
                 // Only what the device wrote itself.
                 (Kind::Pair, _) => held.entry.author != own,
-                (Kind::Name(_), Which::Carried) => {
+                (kind, Which::Carried) if kind.has_versions() => {
                     held.entry.author != own || held_back(conn, channel, &held.entry, &own)?
                 }
                 _ => false,
@@ -2176,8 +2214,8 @@ mod tests {
         );
         assert_eq!(kept_id(&s[0].conn).unwrap(), Some(first.id()));
         // Its pair channels with the two devices it added, the personal
-        // channel, and the name.
-        assert_eq!(channels(&s[0].conn, &s[0].identity).unwrap().len(), 4);
+        // channel, the name, and the names of secrets.
+        assert_eq!(channels(&s[0].conn, &s[0].identity).unwrap().len(), 5);
 
         // A change is made on it: the entry it keeps is another.
         let by_0 = s.change(0, &[0, 1, 2], &[]);
@@ -2292,8 +2330,10 @@ mod tests {
 
     /// A pass goes through the pair channels in which the device has
     /// something of its own, then the personal channel, then the channel
-    /// of each name it holds, in order of name. It proves and pulls each
-    /// but a pair channel, which it only writes.
+    /// of each name it holds, in order of name, and last the names of the
+    /// person's secrets, with no act and no row (decision 2026-12-22 (secrets),
+    /// rule 8). It proves and pulls each but a pair channel, which it only
+    /// writes.
     #[test]
     fn test_a_pass_goes_through_the_pair_channels_the_personal_channel_and_each_name() {
         let mut s = Several::new(2);
@@ -2308,9 +2348,12 @@ mod tests {
             [
                 Kind::Personal,
                 Kind::Name("a team".into()),
-                Kind::Name("notes".into())
+                Kind::Name("notes".into()),
+                Kind::Secrets,
             ]
         );
+        let secrets = derive::channel_id(&on.own(SECRETS_CHANNEL_NAME)).unwrap();
+        assert_eq!(own[3].id, secrets);
         assert_eq!(own[0].id, derive::channel_id(&on.personal()).unwrap());
         assert_eq!(own[1].id, derive::channel_id(&on.own("a team")).unwrap());
         assert_eq!(own[2].id, derive::channel_id(&on.own("notes")).unwrap());
@@ -2330,7 +2373,7 @@ mod tests {
         let handed = s.hand(0, 1).hand_over;
         let on = &s[0];
         let own = channels(&on.conn, &on.identity).unwrap();
-        assert_eq!(own.len(), 4);
+        assert_eq!(own.len(), 5);
         assert_eq!(
             (own[0].kind.clone(), own[0].id),
             (Kind::Pair, handed.channel)
@@ -2345,12 +2388,13 @@ mod tests {
         assert!(!printed.contains(&hex::encode(on.own("notes"))));
     }
 
-    /// The messages channel is the last channel of a pass, after every
-    /// name, and after a pair channel too (decision 2026-10-09 §2.1, C14).
+    /// The messages channel comes after every name in a pass, and after a pair
+    /// channel too (decision 2026-10-09 §2.1, C14), and before the names of
+    /// secrets alone.
     /// It is in the list only where sync is on (C12). It is proved with
     /// its own key and pulled, as the personal channel is.
     #[test]
-    fn test_the_messages_channel_is_last_in_the_pass() {
+    fn test_the_messages_channel_is_after_every_name_in_the_pass() {
         let mut s = Several::new(2);
         s.make_phrase(0);
         s.hold(&[0], "notes");
@@ -2361,12 +2405,13 @@ mod tests {
             Kind::Name("notes".into()),
         ];
         // Sync is off: there is no messages channel.
-        assert_eq!(kinds_of(&s[0]), names);
+        let and_secrets = |kinds: &[Kind]| [kinds, &[Kind::Secrets]].concat();
+        assert_eq!(kinds_of(&s[0]), and_secrets(&names));
 
         meta::set(&s[0].conn, meta::SYNC_CLAUDE_DIR, "/home/sam/.claude").unwrap();
         let mut with = names.to_vec();
         with.push(Kind::Messages);
-        assert_eq!(kinds_of(&s[0]), with);
+        assert_eq!(kinds_of(&s[0]), and_secrets(&with));
         let on = &s[0];
         let own = channels(&on.conn, &on.identity).unwrap();
         let messages = derive::messages_secret(&on.secret()).unwrap();
@@ -2378,14 +2423,14 @@ mod tests {
         // Neither the personal channel's nor a name's.
         assert!(own[..3].iter().all(|channel| channel.id != own[3].id));
 
-        // A name held later, and a pair channel: it is still last.
+        // A name held later, and a pair channel: it is still after them.
         s.hold(&[0], "z");
         s.hand(0, 1);
         let kinds = kinds_of(&s[0]);
         assert_eq!(kinds.first(), Some(&Kind::Pair));
         assert_eq!(
-            kinds[kinds.len() - 2..],
-            [Kind::Name("z".into()), Kind::Messages]
+            kinds[kinds.len() - 3..],
+            [Kind::Name("z".into()), Kind::Messages, Kind::Secrets]
         );
 
         // Sync off again: it is gone from the pass, and an entry of the
@@ -2395,11 +2440,11 @@ mod tests {
         let value = Value::Other(cordelia_crypto::message::clearing_value());
         let entry = entry_by(&on.identity, &messages, 2, &name, value, &[]);
         entries::store(&on.conn, &entry, s.now).unwrap();
-        assert_eq!(kinds_of(&s[0]).last(), Some(&Kind::Messages));
+        assert!(kinds_of(&s[0]).contains(&Kind::Messages));
         meta::remove(&s[0].conn, meta::SYNC_CLAUDE_DIR).unwrap();
         let own = channels(&s[0].conn, &s[0].identity).unwrap();
         assert!(own.iter().all(|channel| channel.id != entry.channel));
-        assert_eq!(own.len(), 5);
+        assert_eq!(own.len(), 6);
     }
 
     /// The kinds of the channels that a pass on `on` goes through, in

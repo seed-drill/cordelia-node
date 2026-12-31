@@ -820,6 +820,8 @@ pub(crate) struct Node {
     /// How many of the next whole passes end before they have read every
     /// channel to its end.
     pub(crate) short_passes: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many of its whole passes a command wanted everything of.
+    pub(crate) wanted: Arc<std::sync::atomic::AtomicUsize>,
     /// Whether the relay is not connected: it has no session.
     pub(crate) not_connected: Arc<std::sync::atomic::AtomicBool>,
     /// For how many reads through the door the relay is not reached.
@@ -981,12 +983,16 @@ impl Node {
         let (passes, order) = (Arc::clone(&state), Arc::clone(&did));
         let short_passes: Arc<std::sync::atomic::AtomicUsize> = Default::default();
         let short = Arc::clone(&short_passes);
+        let wanted: Arc<std::sync::atomic::AtomicUsize> = Default::default();
+        let wants = Arc::clone(&wanted);
         tokio::spawn(async move {
             use std::sync::atomic::Ordering::SeqCst;
             loop {
                 passes.own_channels.wait_asked().await;
                 let pass = passes.own_channels.whole_pass_begins();
                 order.lock().unwrap().push("pass");
+                let wanted = passes.own_channels.everything_is_wanted();
+                wants.fetch_add(usize::from(wanted), SeqCst);
                 let ends_short = short
                     .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
                     .is_ok();
@@ -1202,6 +1208,7 @@ impl Node {
             in_part,
             per_read,
             short_passes,
+            wanted,
             not_connected,
             away_for,
             no_room,

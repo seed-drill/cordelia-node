@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use cordelia_core::load::{Load, Ran};
@@ -162,6 +162,16 @@ impl HeldUp {
     }
 }
 
+/// A command waits for all that the relays have ([`OwnChannels::wants_everything`]).
+#[must_use]
+pub struct WantsEverything<'a>(&'a OwnChannels);
+
+impl Drop for WantsEverything<'_> {
+    fn drop(&mut self) {
+        self.0.everything_wanted.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// What a status will read of a device's side of its relays, for the
 /// channels of its own (decision 2026-10-04 §4.6, §8).
 ///
@@ -242,6 +252,8 @@ pub struct OwnChannels {
     /// The number of the last whole pass that ended before it had read
     /// every channel to its end at every relay it reached.
     short: AtomicU64,
+    /// How many commands wait for all that the relays have.
+    everything_wanted: AtomicUsize,
     /// For each relay, by its name: the number of the last whole pass
     /// that read every channel of the device's own to its end there
     /// ([`Self::whole_pass_read_all_at`]).
@@ -622,6 +634,7 @@ impl OwnChannels {
             begun: _,
             ended: _,
             short: _,
+            everything_wanted: _,
             read_all_at: _,
             fetched: _,
             per_folder_per_hour: _,
@@ -756,6 +769,22 @@ impl OwnChannels {
     /// after it asked has ended.
     pub fn ask_whole(&self) {
         self.asked.notify_one();
+    }
+
+    /// A command waits for a whole pass, and wants all that the relays have,
+    /// until what this gives is dropped: also the names of the person's secrets,
+    /// which a pass leaves alone for a while where nobody has any, and passes
+    /// over where it cannot read them (decision 2026-12-22 (secrets), rule 8). A
+    /// change of the person's devices is such a command, and a carry: what only
+    /// one relay has would stay behind.
+    pub fn wants_everything(&self) -> WantsEverything<'_> {
+        self.everything_wanted.fetch_add(1, Ordering::SeqCst);
+        WantsEverything(self)
+    }
+
+    /// Whether a command waits so now.
+    pub fn everything_is_wanted(&self) -> bool {
+        self.everything_wanted.load(Ordering::SeqCst) > 0
     }
 
     /// Wait for a command to ask for a whole pass.
