@@ -103,12 +103,12 @@ impl Openers {
         NodeIdentity::from_seed([100 + n; 32]).unwrap()
     }
 
-    /// The name and the record of that opener, by hand: no version makes one yet. `of` is
-    /// 2 for one that counts, and 0 for one that is gone.
-    fn of_the_persons_own(&self, n: u8, of: u8, date: u64) -> (String, Vec<u8>) {
+    /// The name and the record of that opener where it asks `asks`, by hand: no version
+    /// makes one yet. `of` is 2 for one that counts, and 0 for one that is gone.
+    fn of_the_persons_own(&self, (n, asks): (u8, u8), of: u8, date: u64) -> (String, Vec<u8>) {
         let seed = Self::own_key(n);
         let key = seed.public_key();
-        let mut word = [&date.to_be_bytes()[..], &key, &[of, 9], &key].concat();
+        let mut word = [&date.to_be_bytes()[..], &key, &[of, 9, asks], &key].concat();
         let label = cordelia_core::protocol::LABEL_OPENER;
         let signature = self.phrase.sign(&[label, &word].concat());
         word.extend(signature);
@@ -117,22 +117,41 @@ impl Openers {
             record.extend(seed.signed_kem_key().unwrap().to_bytes());
         }
         let key = cordelia_crypto::bech32::encode_public_key(&key).unwrap();
-        (format!("opener/{key}"), record)
+        (format!("opener/{key}/{asks}"), record)
     }
 
-    /// A record of a later version, by device `by`: it asks for something. Its opener is of
-    /// a kind that opens at a touch alone, since one that opens unasked may not say so.
-    fn asks(&self, by: usize, name: &str, date: u64, is_removed: bool) -> Vec<u8> {
-        let (opener, word) = &self.of_a_device[by];
-        let (key, keeper) = (*word.whose(), 4);
-        let whose = Whose::Device { key, keeper };
-        let word = Word::by(&self.phrase, word.date(), whose, &opener.public_key());
+    /// The opener of device `n` that asks `asks`, with a seed of its own: no version makes
+    /// one yet that asks for something.
+    fn asking(&self, n: usize, asks: u8, date: u64) -> (NodeIdentity, Word) {
+        let mut seed = [30 + n as u8; 32];
+        seed[0] = asks;
+        let opener = NodeIdentity::from_seed(seed).unwrap();
+        let whose = Whose::Device {
+            key: *self.of_a_device[n].1.whose(),
+            keeper: 4,
+            asks,
+        };
+        let word = Word::by(&self.phrase, date, whose, &opener.public_key());
+        (opener, word)
+    }
+
+    /// The name and the record of that opener.
+    fn asking_record(&self, n: usize, asks: u8, date: u64) -> (String, Vec<u8>) {
+        let (opener, word) = self.asking(n, asks, date);
+        let name = word.entry_name(&self.phrase.public_key()).unwrap();
+        (name, Opener::record(&word, &opener).unwrap())
+    }
+
+    /// A record of a later version, by device `by`: it asks for `asks`, by an opener that
+    /// asks as much.
+    fn asks(&self, (by, asks): (usize, u8), name: &str, date: u64, is_removed: bool) -> Vec<u8> {
+        let (opener, word) = &self.asking(by, asks, 5);
         let mut record = match is_removed {
-            true => Native::removed(opener, &word, name, date).unwrap(),
-            false => self.value_by(opener, &word, name, date, "at a touch"),
+            true => Native::removed(opener, word, name, date).unwrap(),
+            false => self.value_by(opener, word, name, date, "at a touch"),
         };
         record.truncate(record.len() - 64);
-        record[171] = 2;
+        record[172] = asks;
         let label = cordelia_core::protocol::LABEL_SECRET_SIGNED;
         let hash = cordelia_crypto::sha256(name.as_bytes());
         let signature = opener.sign(&[label, &hash, &record].concat());
@@ -170,6 +189,7 @@ fn word_for(phrase: &NodeIdentity, device: [u8; 32], opener: &NodeIdentity, date
     let whose = Whose::Device {
         key: device,
         keeper: SECRET_KEEPER_TPM,
+        asks: SECRET_ASKS_NOTHING,
     };
     Word::by(phrase, date, whose, &opener.public_key())
 }
@@ -1054,11 +1074,19 @@ fn what_a_thief_plants_pushes_out_nothing_of_the_persons() {
             Taken::Own { .. }
         ));
     }
+    // And one that the person set with a key of their own, which no change lists: the
+    // record says that key of who set it.
+    let key = Openers::own_key(9);
+    let word = word_for(&openers.phrase, key.public_key(), &key, 5);
+    let by_the_key = openers.value_by(&key, &word, "value/mine9", 92, "by the key");
+    let entry = planted(&s, 0, 1, 2, "value/mine9", Value::Other(by_the_key));
+    assert!(matches!(given(&s, 0, &entry), Taken::Own { .. }));
     s.now += DAY;
     s.change(0, &[0, 1], &[2]);
-    for name in &mine {
+    for name in &mine[..9] {
         assert_eq!(openers.counts(&s[0], name), some(91, "mine"));
     }
+    assert_eq!(openers.counts(&s[0], "value/mine9"), some(92, "by the key"));
     let values = |s: &Several| {
         let names = (0..SECRETS_MAX).map(|n| format!("value/p{n:03}"));
         names
@@ -1107,10 +1135,10 @@ fn a_name_that_was_removed_last_stays_removed() {
     let date = s.now as u64;
     let last = SECRET_OPENERS_MAX as u8 + 2;
     for n in 0..last {
-        let (name, record) = openers.of_the_persons_own(n, 2, 5);
+        let (name, record) = openers.of_the_persons_own((n, 1), 2, 5);
         assert_eq!(keeps(&mut s, 0, &name, record), Kept::Yes, "{n}");
         assert_eq!(super::openers(&s[0].conn).unwrap().len(), 2, "{n}");
-        let (name, record) = openers.of_the_persons_own(n, 0, date + u64::from(n));
+        let (name, record) = openers.of_the_persons_own((n, 1), 0, date + u64::from(n));
         assert_eq!(keeps(&mut s, 0, &name, record), Kept::Yes, "{n}");
         assert_eq!(super::openers(&s[0].conn).unwrap().len(), 1, "{n}");
     }
@@ -1135,7 +1163,7 @@ fn a_name_that_was_removed_last_stays_removed() {
     // Of the openers too: whoever brings back the record from before, nothing is sealed to
     // the eight that went last.
     for n in 0..last {
-        let (name, before) = openers.of_the_persons_own(n, 2, 5);
+        let (name, before) = openers.of_the_persons_own((n, 1), 2, 5);
         assert_eq!(has(&name), n >= 2, "{n}");
         given(&s, 0, &planted(&s, 0, 2, 9, &name, Value::Other(before)));
     }
@@ -1146,6 +1174,204 @@ fn a_name_that_was_removed_last_stays_removed() {
     let mut back = [0, 1].map(|n| Openers::own_key(n).public_key());
     back.sort_unstable();
     assert_eq!(whose, back.iter().collect::<Vec<_>>());
+}
+
+/// **A device has an opener of each kind,** each under a name of its own (rule 3): the
+/// laptop one that opens unasked, one for a touch that lasts for a day, and one for a touch
+/// each time. A value that asks nothing is sealed to those that ask nothing and to the
+/// phrase. Each of them, and the phrase, can have a later word. One that is gone takes no
+/// other with it. All go along at a change, and none of a removed device.
+#[test]
+fn a_device_has_an_opener_of_each_kind() {
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    let date = s.now as u64;
+    let all: Vec<(usize, u8)> = (0..3)
+        .flat_map(|n| [1, 100, 200].map(|asks| (n, asks)))
+        .collect();
+    for later in [0, 1] {
+        for (n, asks) in &all {
+            let (name, record) = openers.asking_record(*n, *asks, date + later);
+            assert_eq!(keeps(&mut s, 0, &name, record), Kept::Yes, "{name}");
+        }
+        let opener = &openers.of_the_phrase;
+        let word = Word::by(
+            &openers.phrase,
+            date + later,
+            Whose::ThePhrase,
+            &opener.public_key(),
+        );
+        let record = Opener::record(&word, opener).unwrap();
+        assert_eq!(keeps(&mut s, 0, "opener/phrase", record), Kept::Yes);
+    }
+    let named = |s: &Several| {
+        let named = super::openers(&s[0].conn).unwrap().into_iter();
+        let named = named.map(|one| (one.word().device().copied(), one.word().asks()));
+        named.collect::<BTreeSet<_>>()
+    };
+    let of = |s: &Several, devices: &[usize]| {
+        let mut of: BTreeSet<_> = devices.iter().map(|n| (Some(s.key(*n)), 1)).collect();
+        of.insert((None, 255));
+        of
+    };
+    assert_eq!(named(&s), of(&s, &[0, 1, 2]));
+    // A value that asks nothing is kept for those alone.
+    let read = |n: usize, asks: u8| {
+        let (name, record) = openers.asking_record(n, asks, date);
+        Opener::read(&openers.phrase.public_key(), &name, &record).unwrap()
+    };
+    let (writer, word) = &openers.of_a_device[0];
+    let phrase = super::openers(&s[0].conn).unwrap();
+    let phrase = phrase.into_iter().find(Opener::is_the_phrase).unwrap();
+    for (asks, kept) in [(200, Kept::ForAnother), (1, Kept::Yes)] {
+        let to = [phrase.clone(), read(0, asks)];
+        let record = Native::set(writer, word, TOKEN, date, b"it", &to).unwrap();
+        assert_eq!(keeps(&mut s, 0, TOKEN, record), kept, "{asks}");
+    }
+
+    // The phrase says that one of the laptop's is gone.
+    let has = |s: &Several, n: usize, asks: u8| {
+        let name = openers.asking_record(n, asks, 1).0;
+        let its = record(&s[0].conn, &name).unwrap();
+        its.is_some_and(|its| Opener::read(&openers.phrase.public_key(), &name, &its).is_some())
+    };
+    let (name, _) = openers.asking_record(0, 100, 1);
+    let gone = openers.asking(0, 100, 1).1.gone(&openers.phrase, date + 2);
+    assert_eq!(keeps(&mut s, 0, &name, gone.gone_record()), Kept::Yes);
+    s.now += DAY;
+    s.change(0, &[0, 1], &[2]);
+    for (n, asks) in all {
+        assert_eq!(
+            has(&s, n, asks),
+            n != 2 && (n, asks) != (0, 100),
+            "{n} {asks}"
+        );
+    }
+    assert!(record(&s[0].conn, &name).unwrap().is_some());
+    assert_eq!(named(&s), of(&s, &[0, 1]));
+}
+
+/// **At most 8 openers that ask the same, and the phrase has its place among them**
+/// (rule 3), also where its record comes last: nothing is sealed without it. The three
+/// kinds that there are to be go along at a change, each with as many.
+#[test]
+fn the_phrase_has_its_place_among_the_openers_of_each_kind() {
+    let mut s = Several::of_one_person(2);
+    let openers = Openers::of(&s, 1);
+    let keeps_it = |s: &mut Several, (name, record): (String, Vec<u8>)| {
+        let when = agreed(s.tick());
+        keep(&s[0].conn, &s[0].identity, &name, record, when).unwrap()
+    };
+    let most = SECRET_OPENERS_MAX as u8;
+    for asks in [1, 100, 200] {
+        for n in 1..most {
+            let one = openers.of_the_persons_own((n, asks), 2, 5);
+            assert_eq!(keeps_it(&mut s, one), Kept::Yes, "{n} {asks}");
+        }
+        let one = openers.of_the_persons_own((most, asks), 2, 5);
+        assert_eq!(keeps_it(&mut s, one), Kept::NoRoom, "{asks}");
+        // One that is there takes a later word.
+        let one = openers.of_the_persons_own((1, asks), 2, 6);
+        assert_eq!(keeps_it(&mut s, one), Kept::Yes, "{asks}");
+    }
+    let phrase = ("opener/phrase".to_string(), openers.of_the_phrase());
+    assert_eq!(keeps_it(&mut s, phrase), Kept::Yes);
+    let named = |s: &Several| {
+        let to = super::openers(&s[0].conn).unwrap();
+        assert_eq!(to.iter().filter(|one| one.is_the_phrase()).count(), 1);
+        let (writer, word) = &openers.of_a_device[0];
+        assert!(Native::set(writer, word, TOKEN, 90, b"it", &to).is_ok());
+        to.len()
+    };
+    assert_eq!(named(&s), SECRET_OPENERS_MAX);
+    s.now += DAY;
+    s.change(0, &[0, 1], &[]);
+    assert_eq!(named(&s), SECRET_OPENERS_MAX);
+    let has = |s: &Several, n: u8, asks: u8| {
+        let (name, _) = openers.of_the_persons_own((n, asks), 2, 5);
+        record(&s[0].conn, &name).unwrap().is_some()
+    };
+    for asks in [1, 100, 200] {
+        assert!((1..most).all(|n| has(&s, n, asks)), "{asks}");
+    }
+
+    // More than there can be, from devices that were set up apart: the phrase goes along,
+    // and those with the earliest words.
+    for asks in [1, 100, 200] {
+        for n in most..40 {
+            let (name, record) = openers.of_the_persons_own((n, asks), 2, 90 - u64::from(n));
+            given(&s, 0, &planted(&s, 0, 1, 1, &name, Value::Other(record)));
+        }
+    }
+    s.now += DAY;
+    s.change(0, &[0, 1], &[]);
+    assert_eq!(named(&s), SECRET_OPENERS_MAX);
+    let each = [1, 100, 200].into_iter();
+    let others = each.flat_map(|asks| (1..40).map(move |n| (n, asks)));
+    let others = others.filter(|(n, asks)| has(&s, *n, *asks)).count();
+    assert_eq!(others, SECRET_OPENERS_CARRIED_MAX - 1);
+    for asks in [1, 100, 200] {
+        assert!(has(&s, 1, asks) && has(&s, 39, asks) && !has(&s, most, asks));
+    }
+}
+
+/// **Two devices that were set up apart make one opener too many** (rule 3). Each device
+/// leaves out the same one, that with the latest word, and never the phrase, whose word is
+/// later still. So a value can be sealed. The one left out has its place once another goes.
+#[test]
+fn one_opener_too_many_is_left_out_by_every_device() {
+    let mut s = Several::of_one_person(2);
+    let openers = Openers::of(&s, 1);
+    let most = SECRET_OPENERS_MAX as u8;
+    let keeps_it = |s: &mut Several, on: usize, (name, record): (String, Vec<u8>)| {
+        let kept = keeps(s, on, &name, record);
+        assert_eq!(kept, Kept::Yes, "{name} on {on}");
+    };
+    for n in 1..most - 1 {
+        keeps_it(&mut s, 0, openers.of_the_persons_own((n, 1), 2, 5));
+    }
+    s.meet(&[0, 1]);
+    let date = s.now as u64;
+    for (on, n) in [(1, most - 1), (0, most)] {
+        let word = date + u64::from(n);
+        keeps_it(&mut s, on, openers.of_the_persons_own((n, 1), 2, word));
+        let opener = &openers.of_the_phrase;
+        let word = Word::by(
+            &openers.phrase,
+            word + 20,
+            Whose::ThePhrase,
+            &opener.public_key(),
+        );
+        let record = Opener::record(&word, opener).unwrap();
+        keeps_it(&mut s, on, ("opener/phrase".into(), record));
+    }
+    s.meet(&[0, 1]);
+    let named = |s: &Several, on: usize| {
+        let to = super::openers(&s[on].conn).unwrap();
+        let (writer, word) = &openers.of_a_device[on];
+        assert!(Native::set(writer, word, TOKEN, 90, b"it", &to).is_ok());
+        let named = to.iter().map(|one| *one.word().opener());
+        named.collect::<BTreeSet<_>>()
+    };
+    let of = |own: &[u8]| {
+        let own = own.iter().map(|n| Openers::own_key(*n).public_key());
+        let phrase = openers.of_the_phrase.public_key();
+        own.chain([phrase]).collect::<BTreeSet<_>>()
+    };
+    for on in [0, 1] {
+        assert_eq!(named(&s, on), of(&[1, 2, 3, 4, 5, 6, 7]), "{on}");
+    }
+    let (name, record) = openers.of_the_persons_own((most + 1, 1), 2, date);
+    assert_eq!(keeps(&mut s, 0, &name, record), Kept::NoRoom);
+
+    s.now += DAY;
+    let change = s.change(0, &[0, 1], &[]);
+    given(&s, 1, &change);
+    keeps_it(&mut s, 0, openers.of_the_persons_own((3, 1), 0, date + 1));
+    s.meet(&[0, 1]);
+    for on in [0, 1] {
+        assert_eq!(named(&s, on), of(&[1, 2, 4, 5, 6, 7, 8]), "{on}");
+    }
 }
 
 /// A record that was sealed before a removal is not kept after it, where it has a copy for
@@ -1176,7 +1402,7 @@ fn a_record_for_a_removed_opener_and_one_over_a_later_kind_are_refused() {
     // Of a value, and of a removal: that asks too, or it would not count over the value.
     given(&s, 1, &s[0].latest());
     for (name, is_removed) in [("value/asks", false), ("value/asked", true)] {
-        let later = openers.asks(0, name, 95, is_removed);
+        let later = openers.asks((0, 100), name, 95, is_removed);
         let entry = planted(&s, 0, 0, 1, name, Value::Other(later.clone()));
         assert!(matches!(given(&s, 1, &entry), Taken::Own { .. }));
         assert_eq!(record(&s[1].conn, name).unwrap(), Some(later));
@@ -1189,6 +1415,71 @@ fn a_record_for_a_removed_opener_and_one_over_a_later_kind_are_refused() {
             assert_eq!(keeps(&mut s, 1, name, over), Kept::OfALaterVersion);
         }
     }
+}
+
+/// **A device of a later version beside two of this one** (rules 5 and 7). It puts a touch
+/// on a value, removes one that asked for a touch, and writes under names of its own. This
+/// version keeps all of it and carries it, and neither `set`, `rm` nor `setup` goes over
+/// it. After the removal of that device what the lock knows stays, and what this version
+/// does not know goes with its maker.
+#[test]
+fn what_a_later_version_set_is_kept_and_carried() {
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    let date = s.now as u64;
+    keeps(&mut s, 0, TOKEN, openers.value(0, TOKEN, date, "old"));
+    let of_the_db = openers.value(0, "value/db", date, "db");
+    keeps(&mut s, 0, "value/db", of_the_db);
+    s.meet(&[0, 1, 2]);
+    s.now += DAY;
+    let at = s.now as u64;
+    let asks = |asks: u8, name: &str, is_removed: bool| {
+        Value::Other(openers.asks((1, asks), name, at, is_removed))
+    };
+    let there = [
+        (TOKEN, asks(200, TOKEN, false)),
+        ("value/db", asks(100, "value/db", true)),
+        ("policy/github-token", Value::Other(vec![7; 40])),
+        ("session/x", text("a text")),
+    ];
+    for (name, value) in &there {
+        let entry = planted(&s, 0, 1, 5, name, value.clone());
+        for n in [0, 2] {
+            given(&s, n, &entry);
+        }
+    }
+    let reads = |s: &Several, n: usize| {
+        there.each_ref().map(|(name, value)| {
+            let current = s[n].slot(SECRETS_CHANNEL_NAME, name).current;
+            current.is_some_and(|it| it.value == *value)
+        })
+    };
+    assert_eq!([reads(&s, 0), reads(&s, 2)], [[true; 4]; 2]);
+    for name in [TOKEN, "value/db"] {
+        for over in [
+            openers.value(0, name, at + 9, "x"),
+            openers.removed(0, name, at + 9),
+        ] {
+            assert_eq!(keeps(&mut s, 0, name, over), Kept::OfALaterVersion);
+        }
+    }
+    let held = record(&s[0].conn, TOKEN).unwrap().unwrap();
+    let native = Native::read(&openers.phrase.public_key(), TOKEN, &held).unwrap();
+    let (opener, phrase) = (&openers.of_the_phrase, &openers.phrase);
+    let word = Word::by(phrase, at + 9, Whose::ThePhrase, &opener.public_key());
+    let its = Opener::record(&word, opener).unwrap();
+    let to = [Opener::read(&phrase.public_key(), "opener/phrase", &its).unwrap()];
+    assert!(native.sealed_again(opener, &word, TOKEN, &to).is_err());
+
+    s.now += DAY;
+    let change = s.change(0, &[0, 1, 2], &[]);
+    given(&s, 2, &change);
+    assert_eq!([reads(&s, 0), reads(&s, 2)], [[true; 4]; 2]);
+    s.now += DAY;
+    let change = s.change(0, &[0, 2], &[1]);
+    given(&s, 2, &change);
+    let of_the_lock = [true, true, false, false];
+    assert_eq!([reads(&s, 0), reads(&s, 2)], [of_the_lock; 2]);
 }
 
 /// **The values and the openers have places of their own** (decision 2026-12-22

@@ -3743,8 +3743,8 @@ pub const LABEL_PHRASE_OPENER: &[u8] = b"cordelia v2 phrase opener";
 pub const SECRET_VALUE_PREFIX: &str = "value/";
 
 /// The first part of the name of an opener's entry in
-/// [`SECRETS_CHANNEL_NAME`] (rule 3): the key of the device whose it is
-/// follows it, as a device's key is written.
+/// [`SECRETS_CHANNEL_NAME`] (rule 3): the key of the device whose it is follows it, as
+/// a device's key is written, and then a `/` and what the opener asks, as a number.
 pub const SECRET_OPENER_PREFIX: &str = "opener/";
 
 /// The name of the entry of the recovery phrase as an opener (rule 3).
@@ -3764,16 +3764,33 @@ pub const SECRET_NATIVE_VALUE_MAX_BYTES: usize = 4096;
 /// (rules 1 and 3).
 pub const SECRET_OPENERS_MAX: usize = 8;
 
-/// What a secret asks before it opens (rules 1 and 5): nothing. This version opens
-/// no value that asks for anything else, and 0 is no value's.
+/// The most copies that a value's record may have where it is read (rule 1): one for each
+/// device that a person can have. It is more than this version writes
+/// ([`SECRET_OPENERS_MAX`]), so that a later one can write more, and this one does not
+/// refuse its values and keep the old ones.
+pub const SECRET_COPIES_READ_MAX: usize = 32;
+
+/// The most openers that go along at a change of devices (rule 4): as many as a record may
+/// have copies, of each kind. A device can have one of each, and three are planned
+/// (section 5).
+pub const SECRET_OPENERS_CARRIED_MAX: usize = 3 * SECRET_COPIES_READ_MAX;
+
+/// What a secret asks before it opens, and what an opener asks (rules 1, 3 and 5):
+/// nothing. A higher number asks for more. This version opens no value that asks for
+/// anything else, and 0 is no value's and no opener's.
 pub const SECRET_ASKS_NOTHING: u8 = 1;
+
+/// What the recovery phrase asks as an opener (rule 3): that somebody types it. There is
+/// no higher number.
+pub const SECRET_ASKS_THE_PHRASE: u8 = 255;
 
 /// The most names of the native lock that a device has places for in
 /// [`SECRETS_CHANNEL_NAME`]: `SECRETS_MAX` values, as many removed names, the
-/// openers, and as many that are gone. They are counted apart, at the door and at a
-/// change of devices, so that nothing else there pushes one out, and none of them
-/// pushes out a name.
-pub const SECRETS_LOCKED_MAX: usize = 2 * SECRETS_MAX + 2 * SECRET_OPENERS_MAX;
+/// openers, and `SECRET_OPENERS_MAX` that are gone. They are counted apart, at the door
+/// and at a change of devices, so that nothing else there pushes one out, and none of
+/// them pushes out a name.
+pub const SECRETS_LOCKED_MAX: usize =
+    2 * SECRETS_MAX + SECRET_OPENERS_CARRIED_MAX + SECRET_OPENERS_MAX;
 
 /// How far ahead of the time that another node agreed to a date may be, in
 /// seconds (rule 4). What is dated further ahead does not count yet.
@@ -3801,9 +3818,9 @@ pub const SECRET_KEEPER_ENCLAVE: u8 = 2;
 pub const SECRET_KEEPER_PHRASE: u8 = 3;
 
 /// The phrase's word for an opener (rule 3): its date, whose it is (a key, and
-/// which of the two kinds), what keeps its seed, the opener's key, and the
-/// phrase's signature.
-pub const SECRET_WORD_BYTES: usize = 8 + 32 + 1 + 1 + 32 + 64;
+/// which of the two kinds), what keeps its seed, what it asks, the opener's key, and
+/// the phrase's signature.
+pub const SECRET_WORD_BYTES: usize = 8 + 32 + 1 + 1 + 1 + 32 + 64;
 
 /// An opener's record (rule 3): its form, the phrase's word, and the opener's
 /// ML-KEM key, which the opener signed.
@@ -3816,10 +3833,10 @@ pub const SECRET_COPY_BYTES: usize = 32 + HYBRID_SEAL_OVERHEAD_BYTES + 32;
 /// The record that an opener is gone (rule 3): its form and the phrase's word.
 pub const SECRET_GONE_RECORD_BYTES: usize = 1 + SECRET_WORD_BYTES;
 
-/// The most bytes of a value's record (rule 1): its form, the phrase's word for the
+/// The most bytes of a value's record that is read (rule 1): its form, the phrase's word for the
 /// opener that signed it, who set it, what it asks, its date, a count, the hash of
 /// the value and its key, the value under that key, a copy of the key for each opener,
-/// and the signature.
+/// and the signature. This version writes 14,098 at most, for [`SECRET_OPENERS_MAX`].
 pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
     + SECRET_WORD_BYTES
     + 32
@@ -3828,15 +3845,16 @@ pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
     + 1
     + 32
     + (ITEM_SEAL_OVERHEAD_BYTES + SECRET_NATIVE_VALUE_MAX_BYTES)
-    + SECRET_OPENERS_MAX * SECRET_COPY_BYTES
+    + SECRET_COPIES_READ_MAX * SECRET_COPY_BYTES
     + 64;
 
 // Checked at compile time: the largest record of each kind fits in an entry with
 // its name.
-const _: () = assert!(SECRET_WORD_BYTES == 138);
-const _: () = assert!(SECRET_OPENER_RECORD_BYTES == 1388);
+const _: () = assert!(SECRET_WORD_BYTES == 139);
+const _: () = assert!(SECRET_OPENER_RECORD_BYTES == 1389);
 const _: () = assert!(SECRET_COPY_BYTES == 1212);
-const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 14_097);
+const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 43_186);
+const _: () = assert!(SECRET_COPIES_READ_MAX == MAX_CHANGE_DEVICES);
 const _: () = assert!(
     SECRET_VALUE_PREFIX.len() + SECRET_NAME_MAX_BYTES + SECRET_NATIVE_RECORD_MAX_BYTES
         <= MAX_ENTRY_NAME_AND_VALUE_BYTES
@@ -5767,15 +5785,15 @@ mod tests {
         assert_eq!(SECRETS_MAX, 128);
         assert_eq!(SECRETS_CHANNEL_NAME, ":secrets");
         assert_eq!(SECRETS_ASK_AGAIN_SECS, 600);
-        assert_eq!(SECRETS_HELD_MAX, 1296);
-        assert_eq!(SECRETS_LOCKED_MAX, 272);
+        assert_eq!(SECRETS_HELD_MAX, 1384);
+        assert_eq!(SECRETS_LOCKED_MAX, 360);
         assert_eq!(SECRETS_OTHERS_CARRIED_MAX, 512);
         assert_eq!(SECRET_VAULT_NAME_MAX_BYTES, 32);
         assert_eq!(SECRET_SEGMENT_MAX_BYTES, 64);
         assert_eq!(SECRET_REFERENCE_MAX_BYTES, 512);
         assert_eq!(SECRET_ACCESSOR_MAX_BYTES, 64);
         assert_eq!(SECRET_LOGINS_SEEN_MAX, 64);
-        assert_eq!(SECRET_PLACES_SEEN_MAX, 1296);
+        assert_eq!(SECRET_PLACES_SEEN_MAX, 1384);
         assert_eq!(SECRET_VAULTS_SHOWN_MAX, 16);
         assert_eq!(SECRET_FORM_DEVICE, 1);
         assert_eq!(SECRET_DEVICE_ACCESSORS_MAX, 16);
@@ -5825,8 +5843,9 @@ mod tests {
         assert!(SECRET_PHRASE_OPENER_NAME.starts_with(SECRET_OPENER_PREFIX));
         assert_eq!((SECRET_FORM_NATIVE, SECRET_FORM_OPENER), (1, 1));
         assert_eq!(SECRET_NATIVE_VALUE_MAX_BYTES, 4096);
-        assert_eq!(SECRET_OPENERS_MAX, 8);
-        assert_eq!(SECRET_ASKS_NOTHING, 1);
+        assert_eq!((SECRET_OPENERS_MAX, SECRET_COPIES_READ_MAX), (8, 32));
+        assert_eq!(SECRET_OPENERS_CARRIED_MAX, 96);
+        assert_eq!((SECRET_ASKS_NOTHING, SECRET_ASKS_THE_PHRASE), (1, u8::MAX));
         assert_eq!(SECRET_DATE_AHEAD_MAX_SECS, 24 * 60 * 60);
         assert_eq!(
             [
@@ -5836,7 +5855,7 @@ mod tests {
             ],
             [0, 1, 2]
         );
-        assert_eq!(SECRET_GONE_RECORD_BYTES, 139);
+        assert_eq!(SECRET_GONE_RECORD_BYTES, 140);
         assert_eq!(
             [
                 SECRET_KEEPER_TPM,
@@ -5845,12 +5864,12 @@ mod tests {
             ],
             [1, 2, 3]
         );
-        // A removed name's record is 245 bytes. A value adds 60 and itself, and
+        // A removed name's record is 246 bytes. A value adds 60 and itself, and
         // each copy 1,212.
         assert_eq!(SECRET_COPY_BYTES, 1212);
         assert_eq!(
             SECRET_NATIVE_RECORD_MAX_BYTES,
-            245 + 60 + SECRET_NATIVE_VALUE_MAX_BYTES + 8 * SECRET_COPY_BYTES
+            246 + 60 + SECRET_NATIVE_VALUE_MAX_BYTES + 32 * SECRET_COPY_BYTES
         );
         // Two honest clocks are far closer than a day (rule 4).
         const { assert!(SECRET_DATE_AHEAD_MAX_SECS > 100 * MAX_CLOCK_SKEW_SECS) };

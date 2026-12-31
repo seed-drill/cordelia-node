@@ -7,7 +7,7 @@
 //! phrase. There are three records. A number is eight bytes, the higher byte
 //! first.
 //!
-//! **The phrase's word** for an opener ([`Word`]), 138 bytes. It stands inside
+//! **The phrase's word** for an opener ([`Word`]), 139 bytes. It stands inside
 //! each of the two others:
 //!
 //! ```text
@@ -17,34 +17,38 @@
 //! of         1    0 it is gone, 1 a device's, 2 the person's own
 //! keeper     1    what keeps the seed: 1 a TPM, 2 a Secure Enclave, 3 the
 //!                 recovery phrase
+//! asks       1    what the opener asks before it opens: 1 nothing, and 255 that
+//!                 the phrase is typed. More by a higher number
 //! opener     32   the opener's key
 //! signature  64   the phrase's, over `cordelia v2 opener` and all of the above
 //! ```
 //!
-//! **An opener's record** ([`Opener`]), 1,388 bytes, under `opener/` and the
-//! device's key, or `opener/phrase`:
+//! **An opener's record** ([`Opener`]), 1,389 bytes, under `opener/`, the device's key,
+//! `/` and what it asks, or under `opener/phrase`:
 //!
 //! ```text
 //! form       1    1
-//! word       138  the phrase's word for it
+//! word       139  the phrase's word for it
 //! kem        1249 the opener's ML-KEM key, which the opener signed
 //! ```
 //!
 //! That an opener is gone is a record under the same name, with a later word: the form
-//! and that word alone, 139 bytes.
+//! and that word alone, 140 bytes.
 //!
-//! **A value's record** ([`Native`]), 245 to 14,097 bytes, under `value/` and
+//! **A value's record** ([`Native`]), 246 to 43,186 bytes, under `value/` and
 //! the secret's name. The value is sealed once, under a key of its own, and that
 //! key to each opener:
 //!
 //! ```text
 //! form       1    1
-//! word       138  the phrase's word for the opener that signed the record
+//! word       139  the phrase's word for the opener that signed the record
 //! set by     32   the key of the device that set the value
-//! asks       1    what the secret asks before it opens: 1 is nothing
+//! asks       1    what the secret asks before it opens, no more than the opener
+//!                 that signed the record: 1 is nothing
 //! date       8    when the value was set, in seconds since 1970
-//! count      1    how many copies: 1 to 8. 0 is a name that was removed, and
-//!                 then the signature follows
+//! count      1    how many copies: 1 to 32, of which this version writes 8 at
+//!                 most. 0 is a name that was removed, and then the signature
+//!                 follows
 //! hash       32   the SHA-256 of `cordelia v2 secret hash`, the value's key and
 //!                 the value
 //! value           what is left: the value under its key (AES-256-GCM), 28
@@ -65,12 +69,12 @@
 //! - **All who can open it read one value,** or see that their copy does not open:
 //!   each checks the hash. That the phrase's copy opens only the phrase can tell. And
 //!   `setup` keeps the key, so everybody sees that it sealed the very same value again.
-//! - **An opener that opens without asking says so of each value:** under a TPM's or an
-//!   Enclave's opener `asks` is 1. A later kind is for a later keeper, and the phrase.
-//! - **A byte that this version does not know in `of` or `keeper` changes
-//!   nothing:** the phrase has signed it (rule 3). In `asks` too, but for one thing:
-//!   this version does not open such a value. A form that it does not know does not
-//!   stand: a later form goes under another name (rule 7).
+//! - **No opener says of a value that it asks for more than the opener itself does.** So
+//!   a thief who took one that opens unasked shuts no name with it.
+//! - **A byte that this version does not know in `of`, `keeper` or `asks` changes
+//!   nothing:** the phrase has signed it (rule 3). But this version does not open a value
+//!   that asks. A form that it does not know does not stand: a later form goes under
+//!   another name (rule 7).
 //!
 //! **[`judge`] is the one function that says what counts** (rule 4), wherever an
 //! entry comes in.
@@ -81,9 +85,9 @@ use std::collections::BTreeSet;
 
 use cordelia_core::protocol::{
     ITEM_SEAL_OVERHEAD_BYTES, LABEL_OPENER, LABEL_SECRET_HASH, LABEL_SECRET_SIGNED,
-    LABEL_SECRET_VALUE, SECRET_ASKS_NOTHING, SECRET_COPY_BYTES, SECRET_DATE_AHEAD_MAX_SECS,
-    SECRET_FORM_NATIVE, SECRET_FORM_OPENER, SECRET_KEEPER_ENCLAVE, SECRET_KEEPER_PHRASE,
-    SECRET_KEEPER_TPM, SECRET_NATIVE_VALUE_MAX_BYTES, SECRET_OPENER_GONE,
+    LABEL_SECRET_VALUE, SECRET_ASKS_NOTHING, SECRET_ASKS_THE_PHRASE, SECRET_COPIES_READ_MAX,
+    SECRET_COPY_BYTES, SECRET_DATE_AHEAD_MAX_SECS, SECRET_FORM_NATIVE, SECRET_FORM_OPENER,
+    SECRET_KEEPER_PHRASE, SECRET_NATIVE_VALUE_MAX_BYTES, SECRET_OPENER_GONE,
     SECRET_OPENER_OF_A_DEVICE, SECRET_OPENER_OF_THE_PERSON, SECRET_OPENER_PREFIX,
     SECRET_OPENERS_MAX, SECRET_PHRASE_OPENER_NAME, SECRET_VALUE_PREFIX, SECRET_WORD_BYTES,
 };
@@ -106,9 +110,10 @@ const SIGNATURE_BYTES: usize = 64;
 /// Whose an opener is, as the phrase is asked to say it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose {
-    /// A device's, by its key. `keeper` is what keeps the seed:
-    /// `SECRET_KEEPER_TPM` or `SECRET_KEEPER_ENCLAVE`.
-    Device { key: [u8; 32], keeper: u8 },
+    /// A device's, by its key. `keeper` is what keeps the seed (`SECRET_KEEPER_TPM` or
+    /// `SECRET_KEEPER_ENCLAVE`), and `asks` what it asks before it opens
+    /// (`SECRET_ASKS_NOTHING`).
+    Device { key: [u8; 32], keeper: u8, asks: u8 },
     /// The person's own: the recovery phrase itself.
     ThePhrase,
 }
@@ -122,6 +127,7 @@ pub struct Word {
     whose: [u8; 32],
     of: u8,
     keeper: u8,
+    asks: u8,
     opener: [u8; 32],
     signature: [u8; SIGNATURE_BYTES],
 }
@@ -130,12 +136,13 @@ impl Word {
     /// What `phrase`, the phrase's signing key, says at `date` of the opener
     /// whose key is `opener`.
     pub fn by(phrase: &NodeIdentity, date: u64, whose: Whose, opener: &[u8; 32]) -> Self {
-        let (whose, of, keeper) = match whose {
-            Whose::Device { key, keeper } => (key, SECRET_OPENER_OF_A_DEVICE, keeper),
+        let (whose, of, keeper, asks) = match whose {
+            Whose::Device { key, keeper, asks } => (key, SECRET_OPENER_OF_A_DEVICE, keeper, asks),
             Whose::ThePhrase => (
                 phrase.public_key(),
                 SECRET_OPENER_OF_THE_PERSON,
                 SECRET_KEEPER_PHRASE,
+                SECRET_ASKS_THE_PHRASE,
             ),
         };
         let word = Self {
@@ -143,6 +150,7 @@ impl Word {
             whose,
             of,
             keeper,
+            asks,
             opener: *opener,
             signature: [0; SIGNATURE_BYTES],
         };
@@ -150,7 +158,9 @@ impl Word {
     }
 
     /// What `phrase` says at `date` of this opener once it is gone, as a key that was
-    /// lost: nothing is sealed to it any more, and it signs nothing.
+    /// lost: nothing is sealed to it from then on. With a device that counts, whoever has
+    /// it can still set a value by its word from before, as with the opener of a device
+    /// that was removed.
     pub fn gone(self, phrase: &NodeIdentity, date: u64) -> Self {
         let of = SECRET_OPENER_GONE;
         Self { date, of, ..self }.signed_by(phrase)
@@ -184,7 +194,7 @@ impl Word {
             LABEL_OPENER,
             &self.date.to_be_bytes(),
             &self.whose,
-            &[self.of, self.keeper],
+            &[self.of, self.keeper, self.asks],
             &self.opener,
         ]
         .concat()
@@ -196,21 +206,23 @@ impl Word {
     }
 
     /// The word in `bytes`, where the phrase whose key is `phrase_key` signed
-    /// it, for a key that only its holder can sign with.
+    /// it, for a key that only its holder can sign with. An opener that asks 0 is none.
     fn read(phrase_key: &[u8; 32], bytes: &[u8; SECRET_WORD_BYTES]) -> Option<Self> {
         let (date, rest) = bytes.split_first_chunk()?;
         let (whose, rest) = rest.split_first_chunk()?;
-        let ([of, keeper], rest) = rest.split_first_chunk()?;
+        let ([of, keeper, asks], rest) = rest.split_first_chunk()?;
         let (opener, signature) = rest.split_first_chunk()?;
         let word = Self {
             date: u64::from_be_bytes(*date),
             whose: *whose,
             of: *of,
             keeper: *keeper,
+            asks: *asks,
             opener: *opener,
             signature: signature.try_into().ok()?,
         };
-        (verify_signature(phrase_key, &word.signed(), &word.signature)
+        (word.asks != 0
+            && verify_signature(phrase_key, &word.signed(), &word.signature)
             && is_usable_public_key(&word.opener))
         .then_some(word)
     }
@@ -238,19 +250,23 @@ impl Word {
         self.of == SECRET_OPENER_GONE
     }
 
-    /// Whether the opener may sign a value that asks `asks` (rule 1). One that a TPM or
-    /// an Enclave opens without asking says that of every value. Else a thief who took
-    /// one would say of a value that it asks for what no version knows, and nobody
-    /// could set that name again.
+    /// Whether the opener may sign a value that asks `asks` (rule 1): what is no more than
+    /// it asks itself. Else a thief who took one that opens unasked would say of a value
+    /// that it asks for more, and nobody could set that name again with such an opener.
     fn may_sign(&self, asks: u8) -> bool {
-        let opens_unasked = [SECRET_KEEPER_TPM, SECRET_KEEPER_ENCLAVE].contains(&self.keeper);
-        !self.is_gone() && (asks == SECRET_ASKS_NOTHING || (asks != 0 && !opens_unasked))
+        !self.is_gone() && asks != 0 && asks <= self.asks
     }
 
-    /// What keeps the seed (`SECRET_KEEPER_TPM` and the others). To be shown, and
-    /// nothing goes by it but what the opener may say that a value asks (rule 3).
+    /// What keeps the seed (`SECRET_KEEPER_TPM` and the others). It is to be shown, and
+    /// nothing goes by it (rule 3).
     pub fn keeper(&self) -> u8 {
         self.keeper
+    }
+
+    /// What the opener asks before it opens (`SECRET_ASKS_NOTHING`, and more by a higher
+    /// number).
+    pub fn asks(&self) -> u8 {
+        self.asks
     }
 
     /// The opener's key.
@@ -258,15 +274,15 @@ impl Word {
         &self.opener
     }
 
-    /// The name of the entry that holds this opener's record: `opener/phrase`
-    /// for the phrase whose key is `phrase_key`, and else `opener/` with whose
-    /// it is.
+    /// The name of the entry that holds this opener's record: `opener/phrase` for the
+    /// phrase whose key is `phrase_key`, and else `opener/` with whose it is and what it
+    /// asks. So one device can have an opener of each kind.
     pub fn entry_name(&self, phrase_key: &[u8; 32]) -> Result<String, CryptoError> {
         if self.whose == *phrase_key {
             return Ok(SECRET_PHRASE_OPENER_NAME.into());
         }
-        let whose = encode_public_key(&self.whose)?;
-        Ok(format!("{SECRET_OPENER_PREFIX}{whose}"))
+        let (whose, asks) = (encode_public_key(&self.whose)?, self.asks);
+        Ok(format!("{SECRET_OPENER_PREFIX}{whose}/{asks}"))
     }
 }
 
@@ -467,9 +483,9 @@ impl<'a> Native<'a> {
 
     /// The value whose record stands under `name`, for the phrase whose key is
     /// `phrase_key`. `None` where the record is of another form, is cut or has
-    /// more after its end, has more copies than openers can be or two for one
-    /// opener, has a value of no length that one gives, or asks for what its opener may
-    /// not say ([`Word::may_sign`]); where the phrase did not sign its word, where the
+    /// more after its end, has more copies than are read or two for one
+    /// opener, has a value of no length that one gives, or asks for more than its opener
+    /// ([`Word::may_sign`]); where the phrase did not sign its word, where the
     /// opener of that word is gone or did not sign this record for this name, or where
     /// that is not the phrase and another is said to have set it.
     ///
@@ -592,7 +608,7 @@ impl<'a> Sealed<'a> {
     /// What follows the count in `said`, a record without its signature: `rest`,
     /// with `count` copies. The value is what the copies leave of it.
     fn read(said: &'a [u8], rest: &'a [u8], count: usize) -> Option<Self> {
-        if count > SECRET_OPENERS_MAX {
+        if count > SECRET_COPIES_READ_MAX {
             return None;
         }
         let (hash, rest) = rest.split_first_chunk()?;
@@ -660,10 +676,10 @@ pub fn is_judged(name: &str) -> bool {
 /// everything that reads the channel goes by, beside its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stands {
-    /// What decides which of two counts, the greater winning: whether it asks for
-    /// something, the date, the date of the word of the opener that signed it, and the
-    /// hash of the bytes. An opener's record has one date, that of its word.
-    pub place: (bool, u64, u64, Option<[u8; 32]>),
+    /// What decides which of two counts, the greater winning: what it asks, the date, the
+    /// date of the word of the opener that signed it, and the hash of the bytes. An
+    /// opener's record has one date, that of its word, and asks what its name says.
+    pub place: (u8, u64, u64, Option<[u8; 32]>),
     pub what: What,
     /// Who set it: a device, or the phrase. Of an opener's record whose the opener
     /// is.
@@ -697,7 +713,7 @@ impl Stands {
         let Value::Other(record) = value else {
             return None;
         };
-        let stands = |what, (asks, date): (bool, u64), word: Word, by| Self {
+        let stands = |what, (asks, date): (u8, u64), word: Word, by| Self {
             place: (asks, date, word.date, value.hash()),
             what,
             by,
@@ -711,23 +727,26 @@ impl Stands {
                 true => rest.is_empty().then_some(What::Gone)?,
                 false => Opener::of(phrase_key, word, rest).map(|_| What::Opener)?,
             };
-            return Some(stands(what, (false, word.date), word, word.whose));
+            return Some(stands(what, (word.asks, word.date), word, word.whose));
         }
         let native = Native::read(phrase_key, name, record)?;
         let what = match native.is_removed() {
             true => What::Removed,
             false => What::Value,
         };
-        let place = (native.is_of_a_later_version(), native.date);
+        let place = (native.asks, native.date);
         Some(Self {
             hash: native.sealed.map(|sealed| *sealed.hash),
             ..stands(what, place, native.signer, native.set_by)
         })
     }
 
-    /// Whether it asks for something before it opens, which this version does not know.
-    pub fn asks(&self) -> bool {
-        self.place.0
+    /// Whether it is a value, or the removal of one, that asks for something before it
+    /// opens which this version does not know ([`Native::is_of_a_later_version`]). An
+    /// opener's record is none, whatever that opener asks.
+    pub fn is_of_a_later_version(&self) -> bool {
+        let is_a_value = matches!(self.what, What::Value | What::Removed);
+        is_a_value && self.place.0 != SECRET_ASKS_NOTHING
     }
 
     /// Whether this is the value that `held` is, sealed again since by the phrase: of the
@@ -759,9 +778,9 @@ pub enum Judged {
 /// (rule 4). `came` is what it says there, `held` what counts on this device under
 /// that name, and `agreed` the time that another node agreed to, in seconds.
 ///
-/// - **What asks for something before it opens counts over what asks nothing,** whatever
-///   their dates. Else any program that took an ordinary opener would take the touch off
-///   a secret, by a record that asks nothing. A name that asked once always does.
+/// - **What asks for more before it opens counts,** whatever the dates. Else any program
+///   that took an ordinary opener would take the touch off a secret, by a record that asks
+///   nothing. So a name never comes down to what asks for less.
 /// - **Then the one with the later date counts.** Of two with one date, the one
 ///   whose signer's word is later, and then the one whose bytes have the higher
 ///   hash. So any two devices that saw the same entries end with the same one, in

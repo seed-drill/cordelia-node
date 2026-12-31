@@ -2,7 +2,8 @@ use super::*;
 use crate::phrase::Phrase;
 use crate::vectors::WORDS;
 use cordelia_core::protocol::{
-    SECRET_GONE_RECORD_BYTES, SECRET_NATIVE_RECORD_MAX_BYTES, SECRET_OPENER_RECORD_BYTES,
+    SECRET_GONE_RECORD_BYTES, SECRET_KEEPER_ENCLAVE, SECRET_KEEPER_TPM,
+    SECRET_NATIVE_RECORD_MAX_BYTES, SECRET_OPENER_RECORD_BYTES,
 };
 
 const TOKEN: &str = "value/github-token";
@@ -78,11 +79,17 @@ impl Person {
 
 /// The word that `phrase` gives for the opener of device `n`, in a TPM.
 fn of_device(phrase: &NodeIdentity, n: u8, opener: &NodeIdentity) -> Word {
-    let whose = Whose::Device {
-        key: identity(n).public_key(),
-        keeper: SECRET_KEEPER_TPM,
-    };
+    let whose = unasked(n, SECRET_KEEPER_TPM);
     Word::by(phrase, START + u64::from(n), whose, &opener.public_key())
+}
+
+/// Of device `n`, by what keeps the seed: an opener that opens unasked.
+fn unasked(n: u8, keeper: u8) -> Whose {
+    Whose::Device {
+        key: identity(n).public_key(),
+        keeper,
+        asks: SECRET_ASKS_NOTHING,
+    }
 }
 
 /// `said` as the record of a value under `name`, truly signed by `signer`.
@@ -130,14 +137,15 @@ fn holds_byte_for_byte(record: &[u8], stands: impl Fn(&[u8]) -> bool) {
 // ── An opener's record ───────────────────────────────────────────────
 
 /// Rule 3: the phrase's signature makes an opener, in the one slot that its
-/// word names, and nothing else does.
+/// word names, and nothing else does. The name says what the opener asks: so a device can
+/// have one of each kind, and none stands in the place of another.
 #[test]
 fn only_the_phrase_makes_an_opener_and_each_in_its_own_slot() {
     let person = Person::with(2);
     let records = person.records();
     assert_eq!(records[0].0, "opener/phrase");
     let laptop = encode_public_key(&identity(1).public_key()).unwrap();
-    assert_eq!(records[1].0, format!("opener/{laptop}"));
+    assert_eq!(records[1].0, format!("opener/{laptop}/1"));
 
     let read = |name: &str, record: &[u8]| Opener::read(&person.key, name, record);
     for (n, (name, record)) in records.iter().enumerate() {
@@ -180,6 +188,30 @@ fn only_the_phrase_makes_an_opener_and_each_in_its_own_slot() {
     let mut later = records[1].1.clone();
     later[0] = 2;
     assert!(read(&records[1].0, &later).is_none());
+
+    // The same device's, that asks for something: under a name of its own alone.
+    for asks in [0, 100, 200] {
+        let (opener, key) = (identity(110), identity(1).public_key());
+        let whose = Whose::Device {
+            key,
+            keeper: 4,
+            asks,
+        };
+        let word = Word::by(&person.phrase, START, whose, &opener.public_key());
+        let record = Opener::record(&word, &opener).unwrap();
+        let name = format!("opener/{laptop}/{asks}");
+        assert_eq!(word.entry_name(&person.key).unwrap(), name);
+        // One that asks 0 is none.
+        assert_eq!(read(&name, &record).is_some(), asks != 0);
+        for other in [
+            &records[1].0,
+            &format!("opener/{laptop}"),
+            &format!("opener/{laptop}/0{asks}"),
+            &format!("opener/{laptop}/+{asks}"),
+        ] {
+            assert!(read(other, &record).is_none(), "{asks} under {other}");
+        }
+    }
 }
 
 #[test]
@@ -192,19 +224,20 @@ fn an_openers_record_that_is_changed_anywhere_makes_none() {
     }
 }
 
-/// Rule 3: a kind (but 0), and a keeper, that this version does not know are an
-/// opener's all the same. The phrase has signed for them, and an older device
-/// that refused one would refuse its values too.
+/// Rule 3: a kind (but 0), a keeper, and what it asks, that this version does not know
+/// are an opener's all the same. The phrase has signed for them, and an older device that
+/// refused one would refuse its values too.
 #[test]
 fn an_opener_of_a_kind_that_is_not_known_is_an_opener() {
     let person = Person::with(1);
-    for (of, keeper) in [(2, 9), (9, 1), (7, 0), (1, 200)] {
+    for (of, keeper, asks) in [(2, 9, 200), (9, 1, 1), (7, 0, 33), (1, 200, 255)] {
         let (key, seed) = (identity(7), identity(8));
         let mut word = Word {
             date: START,
             whose: key.public_key(),
             of,
             keeper,
+            asks,
             opener: seed.public_key(),
             signature: [0; 64],
         };
@@ -215,7 +248,10 @@ fn an_opener_of_a_kind_that_is_not_known_is_an_opener() {
         // Only one that is a device's goes with a device.
         let device = (of == SECRET_OPENER_OF_A_DEVICE).then_some(key.public_key());
         assert_eq!(opener.word().device().copied(), device);
-        assert_eq!(opener.word().keeper(), keeper);
+        assert_eq!(
+            (opener.word().keeper(), opener.word().asks()),
+            (keeper, asks)
+        );
 
         // And a value that it wrote stands.
         let value = Native::removed(&seed, &word, TOKEN, START).unwrap();
@@ -225,11 +261,11 @@ fn an_opener_of_a_kind_that_is_not_known_is_an_opener() {
 }
 
 /// **The phrase says that an opener is gone** (rule 3), as a key that was lost: by a later
-/// word under the same name, alone in its record. It is no opener then, and signs nothing.
-/// Each kind of record has its own length. A later word still, by a `setup`, makes one
-/// again.
+/// word under the same name, alone in its record. It is no opener then, and that word signs
+/// no value. The word from before does: no record says when it was made. Each kind of
+/// record has its own length. A later word still, by a `setup`, makes one again.
 #[test]
-fn an_opener_that_is_gone_signs_nothing_and_is_none() {
+fn an_opener_that_is_gone_is_none_and_its_last_word_signs_nothing() {
     let person = Person::with(1);
     // The person's own, as a key that is plugged in is to be.
     let seed = identity(8);
@@ -240,6 +276,7 @@ fn an_opener_that_is_gone_signs_nothing_and_is_none() {
             whose: seed.public_key(),
             of,
             keeper: 9,
+            asks: 200,
             opener: seed.public_key(),
             signature: [0; 64],
         };
@@ -270,9 +307,11 @@ fn an_opener_that_is_gone_signs_nothing_and_is_none() {
     assert!(Opener::read(&person.key, &name, &with_its_key).is_none());
     assert!(stands(&word.gone_record()).is_none());
 
-    // What it signed before stands. By its last word it signs nothing.
-    let value = Native::removed(&seed, &word, TOKEN, START).unwrap();
-    assert!(person.reads(TOKEN, &value).is_some());
+    // By its last word it signs nothing. By the one from before it does, also later.
+    for date in [START, START + 5] {
+        let value = Native::removed(&seed, &word, TOKEN, date).unwrap();
+        assert!(person.reads(TOKEN, &value).is_some());
+    }
     let value = Native::removed(&seed, &gone, TOKEN, START + 5).unwrap();
     assert!(person.reads(TOKEN, &value).is_none());
     let again = Opener::record(&by_hand(2, START + 2), &seed).unwrap();
@@ -292,11 +331,7 @@ fn a_key_that_anybody_can_sign_for_is_no_opener() {
     by_anybody[0] = 1;
     assert!(verify_signature(&small, b"anything", &by_anybody));
 
-    let whose = Whose::Device {
-        key: identity(1).public_key(),
-        keeper: SECRET_KEEPER_TPM,
-    };
-    let word = Word::by(&person.phrase, START, whose, &small);
+    let word = Word::by(&person.phrase, START, unasked(1, SECRET_KEEPER_TPM), &small);
     let record = [&of_itself(&word, START, 0)[..], &by_anybody].concat();
     assert!(person.reads(TOKEN, &record).is_none());
 }
@@ -309,9 +344,9 @@ fn a_key_that_anybody_can_sign_for_is_no_opener() {
 fn a_value_opens_for_each_of_its_openers_and_for_nobody_else() {
     let person = Person::with(3);
     let record = person.value(3);
-    // The phrase, the laptop and the desktop: 305 bytes and the value, and 1,212
+    // The phrase, the laptop and the desktop: 306 bytes and the value, and 1,212
     // for each.
-    assert_eq!(record.len(), 305 + VALUE.len() + 3 * 1212);
+    assert_eq!(record.len(), 306 + VALUE.len() + 3 * 1212);
     let value = person.reads(TOKEN, &record).unwrap();
     assert_eq!((value.date(), value.is_removed()), (START, false));
     assert_eq!(value.signer(), &person.of_a_device[0].1);
@@ -329,11 +364,11 @@ fn a_value_opens_for_each_of_its_openers_and_for_nobody_else() {
     }
 }
 
-/// Where a record's parts are: its value begins behind 213 bytes, and its copies are
+/// Where a record's parts are: its value begins behind 214 bytes, and its copies are
 /// at its end, before the signature.
 fn parts(record: &[u8]) -> (&[u8], &[u8], Vec<&[u8]>) {
-    let copies = usize::from(record[180]) * SECRET_COPY_BYTES;
-    let (above, rest) = record[..record.len() - 64].split_at(213);
+    let copies = usize::from(record[181]) * SECRET_COPY_BYTES;
+    let (above, rest) = record[..record.len() - 64].split_at(214);
     let (value, copies) = rest.split_at(rest.len() - copies);
     (above, value, copies.chunks(SECRET_COPY_BYTES).collect())
 }
@@ -388,7 +423,7 @@ fn a_record_says_one_value_and_nothing_of_an_old_one() {
         (hash_of_both(&key, b"another"), false),
         (hash_of_both(&key, b"said"), true),
     ] {
-        let above = [&above[..181], &of].concat();
+        let above = [&above[..182], &of].concat();
         let bound = bound_to(LABEL_SECRET_VALUE, &hash, &above);
         let sealed = crate::item_encrypt(&key, b"said", &bound).unwrap();
         let record = spliced(&[&above, &sealed, copies[0], &copy, copies[2]]);
@@ -400,7 +435,7 @@ fn a_record_says_one_value_and_nothing_of_an_old_one() {
     let (writer, own) = &person.of_a_device[0];
     let honest = Native::set(writer, own, TOKEN, START, b"mine", &person.openers(2)).unwrap();
     let (above, value, copies) = parts(&honest);
-    let its_hash = &above[181..];
+    let its_hash = &above[182..];
     let again = |signer: &NodeIdentity, said: Vec<u8>| {
         let said = [said, its_hash.to_vec(), value.to_vec(), copies.concat()].concat();
         truly_signed(signer, TOKEN, said)
@@ -493,7 +528,7 @@ fn who_set_a_value_is_said_truly_or_by_the_phrase() {
     // The key stays, and the hash with it: whoever has the first sees that it is the same
     // value. The seal is a new one.
     let (first, second) = (parts(&record), parts(&again));
-    assert_eq!(first.0[181..], second.0[181..]);
+    assert_eq!(first.0[182..], second.0[182..]);
     assert_ne!(first.1, second.1);
     // Not one of the same date and device that says another thing, nor one that the
     // device itself made again.
@@ -503,7 +538,7 @@ fn who_set_a_value_is_said_truly_or_by_the_phrase() {
     let another = another.sealed_again(phrase, &new, TOKEN, &to).unwrap();
     assert_eq!(stands(&another).place.1, old.place.1);
     assert!(!stands(&another).is_sealed_again(&old));
-    let by_itself = [&of_itself(own, START, 2)[..], &first.0[181..], first.1].concat();
+    let by_itself = [&of_itself(own, START, 2)[..], &first.0[182..], first.1].concat();
     let by_itself = [by_itself, first.2.concat()].concat();
     assert!(!stands(&truly_signed(writer, TOKEN, by_itself)).is_sealed_again(&old));
 
@@ -520,37 +555,38 @@ fn who_set_a_value_is_said_truly_or_by_the_phrase() {
 
 /// Rules 1 and 5: a value that asks for something which this version does not know stands,
 /// and is judged. This version does not open it, and does not seal it again. One that asks
-/// for 0 does not stand. **Nor does one of a TPM's or an Enclave's opener that asks for
-/// anything:** that opens with no question, and a thief who took it would lock each name
-/// for good.
+/// for 0 does not stand, **nor one that asks for more than the opener that signed it:** a
+/// thief who took an opener that opens unasked would shut each name with it for good. It
+/// goes by the phrase's word alone, whatever keeps the seed. The phrase may say anything.
 #[test]
-fn a_value_that_asks_for_more_is_of_an_opener_that_may_and_is_not_opened() {
+fn a_value_asks_for_no_more_than_the_opener_that_signed_it() {
     let person = Person::with(1);
     let (phrase, of_the_phrase) = &person.of_the_phrase;
-    let seed = identity(101);
-    let whose = |keeper| Whose::Device {
-        key: identity(1).public_key(),
-        keeper,
+    assert_eq!(of_the_phrase.asks(), SECRET_ASKS_THE_PHRASE);
+    let (key, seed) = (identity(1).public_key(), identity(101));
+    let asking = |keeper, asks| {
+        let whose = Whose::Device { key, keeper, asks };
+        Word::by(&person.phrase, START, whose, &seed.public_key())
     };
-    let word = |keeper| Word::by(&person.phrase, START, whose(keeper), &seed.public_key());
-    for (signer, word, may) in [
-        (&seed, word(SECRET_KEEPER_TPM), false),
-        (&seed, word(SECRET_KEEPER_ENCLAVE), false),
-        (&seed, word(4), true),
-        (&seed, word(200), true),
-        (phrase, *of_the_phrase, true),
+    for (signer, word) in [
+        (&seed, asking(SECRET_KEEPER_TPM, 1)),
+        (&seed, asking(SECRET_KEEPER_ENCLAVE, 1)),
+        (&seed, asking(9, 1)),
+        (&seed, asking(SECRET_KEEPER_ENCLAVE, 100)),
+        (&seed, asking(200, 200)),
+        (phrase, *of_the_phrase),
     ] {
         let record = Native::set(signer, &word, TOKEN, START, VALUE, &person.openers(2));
         let record = record.unwrap();
         let (above, value, copies) = parts(&record);
-        for asks in [0, 1, 2, 3, 255] {
+        for asks in [0, 1, 2, 99, 100, 101, 200, 201, 254, 255] {
             let mut above = above.to_vec();
-            above[171] = asks;
+            above[172] = asks;
             let said = [&above, value, &copies.concat()].concat();
             let record = truly_signed(signer, TOKEN, said);
             let read = person.reads(TOKEN, &record);
-            let stands = asks == 1 || (asks != 0 && may);
-            assert_eq!(read.is_some(), stands, "{asks} by {}", word.keeper);
+            let stands = asks != 0 && asks <= word.asks();
+            assert_eq!(read.is_some(), stands, "{asks} by {}", word.asks());
             let Some(read) = read.filter(|_| asks != 1) else {
                 continue;
             };
@@ -564,10 +600,10 @@ fn a_value_that_asks_for_more_is_of_an_opener_that_may_and_is_not_opened() {
     }
 }
 
-/// **What asks for something counts over what asks nothing, whatever the dates** (rule 4):
-/// a removal that asks too. Of two that ask, of whichever kind, it is as ever.
+/// **What asks for more counts, whatever the dates** (rule 4), a removal that asks too: over
+/// what asks nothing, and over what asks for less. Of two that ask the same it is as ever.
 #[test]
-fn what_asks_for_something_counts_over_what_asks_nothing() {
+fn what_asks_for_more_counts_whatever_the_dates() {
     let person = Person::with(1);
     let (phrase, word) = &person.of_the_phrase;
     let laptop = identity(1).public_key();
@@ -582,18 +618,68 @@ fn what_asks_for_something_counts_over_what_asks_nothing() {
     let judged = |came: &Value, held: &Value| judged_as(&person.key, TOKEN, came, Some(held), now);
     let ordinary = Value::Other(person.value(2));
     let later = removed(1, START + 50);
-    for (asks, other) in [(2, 3), (3, 2), (99, 2)] {
+    for (asks, less) in [(2, 1), (100, 1), (200, 100), (201, 200), (255, 254)] {
         let touch = removed(asks, START - 50);
-        for asks_nothing in [&ordinary, &later] {
-            assert_eq!(judged(&touch, asks_nothing), Judged::Later, "{asks}");
-            assert_eq!(judged(asks_nothing, &touch), Judged::NotLater, "{asks}");
+        for of_less in [&ordinary, &later, &removed(less, START + 50)] {
+            assert_eq!(judged(&touch, of_less), Judged::Later, "{asks}");
+            assert_eq!(judged(of_less, &touch), Judged::NotLater, "{asks}");
         }
-        let newer = removed(other, START - 49);
+        let newer = removed(asks, START - 49);
         assert_eq!(judged(&newer, &touch), Judged::Later, "{asks}");
         assert_eq!(judged(&touch, &newer), Judged::NotLater, "{asks}");
         // Its date is held to the agreed time as any.
         let ahead = removed(asks, START + 100 + DAY + 1);
         assert!(matches!(judged(&ahead, &ordinary), Judged::NotYet { .. }));
+    }
+}
+
+/// An opener's record asks what its word does, and is no value of a later version for
+/// that: the phrase's, which asks for the most, and one that asks for a touch. So the phrase
+/// can give each a later word.
+#[test]
+fn an_openers_record_is_no_value_of_a_later_version() {
+    let person = Person::with(1);
+    let opener = identity(101);
+    let of_a_device = |date: u64, asks: u8| {
+        let whose = Whose::Device {
+            key: identity(1).public_key(),
+            keeper: 4,
+            asks,
+        };
+        (
+            Word::by(&person.phrase, date, whose, &opener.public_key()),
+            &opener,
+        )
+    };
+    let of_the_phrase = |date: u64, _: u8| {
+        let opener = &person.of_the_phrase.0;
+        let word = Word::by(&person.phrase, date, Whose::ThePhrase, &opener.public_key());
+        (word, opener)
+    };
+    for asks in [1, 100, 200, 255] {
+        let read = |(word, opener): (Word, &NodeIdentity)| {
+            let name = word.entry_name(&person.key).unwrap();
+            let record = Value::Other(Opener::record(&word, opener).unwrap());
+            Stands::read(&person.key, &name, &record).unwrap()
+        };
+        for (old, new) in [
+            (
+                read(of_a_device(START, asks)),
+                read(of_a_device(START + 1, asks)),
+            ),
+            (
+                read(of_the_phrase(START, asks)),
+                read(of_the_phrase(START + 1, asks)),
+            ),
+        ] {
+            assert!(!old.is_of_a_later_version() && !new.is_of_a_later_version());
+            let judged = judge(Some(&new), Some(&old), Some(START as i64 + 1));
+            assert_eq!(judged, Judged::Later);
+        }
+        let asked = head(&person.of_the_phrase.1, &[7; 32], asks, START, 0);
+        let asked = truly_signed(&person.of_the_phrase.0, TOKEN, asked);
+        let asked = Stands::read(&person.key, TOKEN, &Value::Other(asked)).unwrap();
+        assert_eq!(asked.is_of_a_later_version(), asks != 1);
     }
 }
 
@@ -627,7 +713,7 @@ fn a_value_that_is_changed_anywhere_does_not_stand() {
     let person = Person::with(1);
     let (writer, word) = &person.of_a_device[0];
     let removed = Native::removed(writer, word, TOKEN, START).unwrap();
-    assert_eq!(removed.len(), 245);
+    assert_eq!(removed.len(), 246);
     assert!(person.reads(TOKEN, &removed).unwrap().is_removed());
     for record in [removed, person.value(1)] {
         holds_byte_for_byte(&record, |bytes| person.reads(TOKEN, bytes).is_some());
@@ -696,8 +782,12 @@ fn a_count_or_a_length_past_its_bound_does_not_stand() {
         assert_eq!(stands(1, value, &eight[..1]), is_one, "{value}");
         assert_eq!(stands(8, value, &eight), is_one, "{value}");
     }
-    // As many openers as there can be, and one more. One opener twice.
-    assert!(!stands(9, 29, &[0, 1, 2, 3, 4, 5, 6, 7, 8]));
+    // As many copies as this version writes, more, as many as it reads, and one more. One
+    // opener twice.
+    let many: Vec<u8> = (0..=32).collect();
+    for (count, is_one) in [(8, true), (9, true), (32, true), (33, false)] {
+        assert_eq!(stands(count, 4124, &many[..usize::from(count)]), is_one);
+    }
     assert!(!stands(255, 29, &eight));
     assert!(!stands(2, 29, &[1, 1]));
     // A count that is not the copies': what is over is read as the value.
@@ -705,6 +795,42 @@ fn a_count_or_a_length_past_its_bound_does_not_stand() {
     assert!(!stands(1, 29, &eight[..5]));
     // A removed name has nothing behind its count.
     assert!(!stands(0, 0, &[]) && !stands(0, 29, &eight[..1]));
+}
+
+/// **This version reads more copies than it writes** (rule 1): a later version can seal to
+/// a ninth opener. The value stands here, counts, and opens for each of them. Else this
+/// version would keep the old value, and say nothing.
+#[test]
+fn a_value_for_more_openers_than_this_version_seals_to_opens_for_each() {
+    let person = Person::with(8);
+    let (writer, word) = &person.of_a_device[0];
+    let (hash, key) = (crate::sha256(TOKEN.as_bytes()), [9; 32]);
+    let above = [
+        of_itself(word, START + 1, 9),
+        hash_of_both(&key, VALUE).to_vec(),
+    ]
+    .concat();
+    let bound = bound_to(LABEL_SECRET_VALUE, &hash, &above);
+    let mut said = [above, crate::item_encrypt(&key, VALUE, &bound).unwrap()].concat();
+    for to in person.openers(9) {
+        let purpose = Purpose::secret_key(&to.word.opener, &hash);
+        said.extend(to.word.opener);
+        said.extend(hybrid::seal(&to.x25519, &to.kem, &purpose, &key).unwrap());
+    }
+    let record = truly_signed(writer, TOKEN, said);
+    let value = person.reads(TOKEN, &record).unwrap();
+    for (opener, _) in person.of_a_device.iter().chain([&person.of_the_phrase]) {
+        assert_eq!(value.open(opener).unwrap()[..], *VALUE);
+    }
+    let old = Value::Other(person.value(9 - 1));
+    let judged = judged_as(
+        &person.key,
+        TOKEN,
+        &Value::Other(record.clone()),
+        Some(&old),
+        Some(START as i64),
+    );
+    assert_eq!(judged, Judged::Later);
 }
 
 /// Rules 1 and 3: what is not sealed. The value, the openers, and the phrase
@@ -723,12 +849,16 @@ fn what_a_writer_may_not_seal_is_refused() {
     let twice = [all[0].clone(), all[1].clone(), all[1].clone()];
     assert!(set(b"x", &twice).is_err(), "one opener twice");
 
-    // The most of everything stands, and is as long as the constant says.
+    // The most of everything stands. The longest that is read has 24 copies more.
     let largest = set(&[7; 4096], &all[..8]).unwrap();
-    assert_eq!(largest.len(), SECRET_NATIVE_RECORD_MAX_BYTES);
+    assert_eq!(largest.len(), 14_098);
+    assert_eq!(
+        SECRET_NATIVE_RECORD_MAX_BYTES,
+        14_098 + 24 * SECRET_COPY_BYTES
+    );
     let value = person.reads(TOKEN, &largest).unwrap();
     assert_eq!(value.open(&person.of_the_phrase.0).unwrap()[..], [7; 4096]);
-    assert_eq!(set(b"x", &all[..1]).unwrap().len(), 305 + 1 + 1212);
+    assert_eq!(set(b"x", &all[..1]).unwrap().len(), 306 + 1 + 1212);
 }
 
 // ── The judge ────────────────────────────────────────────────────────
@@ -736,11 +866,7 @@ fn what_a_writer_may_not_seal_is_refused() {
 /// A removed name's record, dated `date`, by device `by` with a word dated
 /// `word`: the smallest record that has every date.
 fn dated(person: &Person, by: u8, word: u64, date: u64) -> Value {
-    let opener = identity(100 + by);
-    let whose = Whose::Device {
-        key: identity(by).public_key(),
-        keeper: SECRET_KEEPER_ENCLAVE,
-    };
+    let (opener, whose) = (identity(100 + by), unasked(by, SECRET_KEEPER_ENCLAVE));
     let word = Word::by(&person.phrase, word, whose, &opener.public_key());
     Value::Other(Native::removed(&opener, &word, TOKEN, date).unwrap())
 }
@@ -895,11 +1021,7 @@ fn what_is_dated_more_than_a_day_ahead_does_not_count_yet() {
 fn an_openers_record_goes_by_the_date_in_its_word() {
     let person = Person::with(1);
     let made = |date: u64, seed: u8| {
-        let opener = identity(seed);
-        let whose = Whose::Device {
-            key: identity(1).public_key(),
-            keeper: SECRET_KEEPER_TPM,
-        };
+        let (opener, whose) = (identity(seed), unasked(1, SECRET_KEEPER_TPM));
         let word = Word::by(&person.phrase, date, whose, &opener.public_key());
         let name = word.entry_name(&person.key).unwrap();
         (name, Value::Other(Opener::record(&word, &opener).unwrap()))

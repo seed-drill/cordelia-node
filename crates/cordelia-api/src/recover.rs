@@ -5523,7 +5523,7 @@ mod tests {
     /// device set does, also where the other one alone signed it.
     #[actix_web::test]
     async fn the_look_brings_back_the_values_that_count() {
-        use cordelia_core::protocol::SECRET_KEEPER_TPM;
+        use cordelia_core::protocol::{SECRET_ASKS_NOTHING, SECRET_KEEPER_TPM};
         use cordelia_crypto::native_lock::{Native, Opener, Whose, Word as OpenersWord};
         let gone = two_gone();
         let from = candidate(&gone.s[0].latest());
@@ -5540,6 +5540,7 @@ mod tests {
         let whose = Whose::Device {
             key: gone.s.key(0),
             keeper: SECRET_KEEPER_TPM,
+            asks: SECRET_ASKS_NOTHING,
         };
         let word = OpenersWord::by(&signing, at, whose, &opener.public_key());
         let of_a_device = (
@@ -5554,6 +5555,7 @@ mod tests {
         let whose = Whose::Device {
             key: gone.s.key(1),
             keeper: SECRET_KEEPER_TPM,
+            asks: SECRET_ASKS_NOTHING,
         };
         let its_word = OpenersWord::by(&signing, at, whose, &its_opener.public_key());
         let theirs = |name: &str, date: u64| {

@@ -3236,6 +3236,7 @@ const NATIVE: &str = "value/github-token";
 #[test]
 fn a_native_value_stays_on_every_device_whatever_a_thief_sends() {
     use cordelia_api::native_lock::{Kept, When, keep};
+    use cordelia_core::protocol::{SECRET_ASKS_NOTHING, SECRET_KEEPER_TPM};
     use cordelia_crypto::entry::{Entry, Inside, Value};
     use cordelia_crypto::identity::NodeIdentity;
     use cordelia_crypto::native_lock::{Native, Opener, Whose, Word};
@@ -3276,14 +3277,13 @@ fn a_native_value_stays_on_every_device_whatever_a_thief_sends() {
     let its_word = Word::by(&signing, date, Whose::ThePhrase, &by_phrase.public_key());
     let of_the_phrase = Opener::record(&its_word, &by_phrase).unwrap();
     let to = [Opener::read(&signing.public_key(), "opener/phrase", &of_the_phrase).unwrap()];
-    let (opener, keeper) = (NodeIdentity::generate().unwrap(), 1);
-    let key = own.public_key();
-    let word = Word::by(
-        &signing,
-        date,
-        Whose::Device { key, keeper },
-        &opener.public_key(),
-    );
+    let (opener, key) = (NodeIdentity::generate().unwrap(), own.public_key());
+    let whose = Whose::Device {
+        key,
+        keeper: SECRET_KEEPER_TPM,
+        asks: SECRET_ASKS_NOTHING,
+    };
+    let word = Word::by(&signing, date, whose, &opener.public_key());
     let value = Native::set(&opener, &word, NATIVE, date, VALUE.as_bytes(), &to).unwrap();
     for (name, record) in [("opener/phrase", of_the_phrase), (NATIVE, value)] {
         let kept = keep(&db, &own, name, record, when).unwrap();

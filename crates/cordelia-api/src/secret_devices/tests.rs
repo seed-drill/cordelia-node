@@ -4,7 +4,8 @@
 use super::*;
 
 use cordelia_core::protocol::{
-    REV_BAND_SIZE, SECRET_LOGINS_SEEN_MAX, SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX,
+    REV_BAND_SIZE, SECRET_LOGINS_SEEN_MAX, SECRET_PLACES_SEEN_MAX, SECRETS_CHANNEL_NAME,
+    SECRETS_HELD_MAX,
 };
 
 use cordelia_crypto::derive;
@@ -459,7 +460,9 @@ fn a_thief_takes_nothing_out_of_the_list() {
 /// than are kept, or deletes the real ones and sets them again behind its own.
 #[test]
 fn a_flood_pushes_out_no_name_that_the_laptop_itself_set() {
-    for flood in [130, 1320] {
+    // The larger one, in three rounds, is more than are kept.
+    let past_the_bound = SECRET_PLACES_SEEN_MAX + 36;
+    for flood in [130, past_the_bound] {
         let mut s = Several::of_one_person(3);
         logs_in(&mut s, 2, "work", "Laptop1");
         for one in ["db", "github", "prod"] {
@@ -489,7 +492,7 @@ fn a_flood_pushes_out_no_name_that_the_laptop_itself_set() {
         let first: Vec<&str> = others[..3].iter().map(|one| one.name.as_str()).collect();
         assert_eq!(first, ["db", "github", "prod"], "{flood}");
         assert_eq!(others.len(), SECRETS_MAX, "{flood}");
-        assert_eq!(kept::is_full(&s[0].conn).unwrap(), flood == 1320, "{flood}");
+        assert_eq!(kept::is_full(&s[0].conn).unwrap(), flood != 130, "{flood}");
         assert!(list.vaults[0].more > 0, "{flood}");
     }
 }

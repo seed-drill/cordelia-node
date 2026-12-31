@@ -34,7 +34,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    SECRET_OPENERS_MAX, SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_LOCKED_MAX, SECRETS_MAX,
+    SECRET_ASKS_NOTHING, SECRET_OPENERS_CARRIED_MAX, SECRET_OPENERS_MAX, SECRETS_CHANNEL_NAME,
+    SECRETS_HELD_MAX, SECRETS_LOCKED_MAX, SECRETS_MAX,
 };
 use cordelia_core::revision::{may_be_under, next_under};
 use cordelia_crypto::derive;
@@ -364,16 +365,30 @@ impl<'a> Lock<'a> {
         Ok(all)
     }
 
-    /// Whom a value is sealed to now, of `all`: each opener that is the person's own,
-    /// or whose device counts, and that the phrase does not say is gone.
-    fn openers(&self, all: &[Held]) -> Vec<Opener> {
+    /// Whom a value that asks `asks` is sealed to now, of `all`: the phrase, and each
+    /// opener that asks the same, is the person's own or of a device that counts, and is
+    /// not gone. Those that ask for more would fill the places of a value that asks nothing.
+    ///
+    /// **At most `SECRET_OPENERS_MAX`,** the phrase and those with the earliest words. Two
+    /// devices that were set up apart can make one too many, and nobody could seal a
+    /// value to all of them. So every device leaves out the same one, until there is a place.
+    fn openers(&self, all: &[Held], asks: u8) -> Vec<Opener> {
         let counts = |stands: &Stands| stands.is_the_persons || self.counting.counts(&stands.by);
         let read = |one: &Held| {
             let bytes = one.version.value.bytes();
             Opener::read(&self.phrase_key, &one.version.name, bytes)
         };
         let of_one = all.iter().filter(|one| counts(&one.stands));
-        of_one.filter_map(read).collect()
+        let mut openers: Vec<Opener> = of_one
+            .filter_map(read)
+            .filter(|one| one.is_the_phrase() || one.word().asks() == asks)
+            .collect();
+        openers.sort_by_key(|one| {
+            let word = one.word();
+            (!one.is_the_phrase(), word.date(), *word.opener())
+        });
+        openers.truncate(SECRET_OPENERS_MAX);
+        openers
     }
 }
 
@@ -407,14 +422,15 @@ impl Lock<'_> {
     /// is then what the cut leaves of each ([`Self::cut_of`]).
     ///
     /// - **A value goes along whoever set it,** also a device that is removed now: it
-    ///   stands by the phrase's key alone (rule 1). At most `SECRETS_MAX`. What the devices
-    ///   that stay have set goes first, and then the rest, each held longest first. So a
-    ///   stolen device that filled the places pushes out nothing of theirs.
+    ///   stands by the phrase's key alone (rule 1). At most `SECRETS_MAX`. What a removed
+    ///   device set goes last, and else what was held longest goes first. So a stolen device
+    ///   that filled the places pushes out nothing of the person's.
     /// - **Of the removed names, as many, the last ones go first,** and so of the openers
     ///   that are gone. A device that was off can have what was taken away last, and would
     ///   bring it back.
     /// - **An opener goes along where its device stays,** and the person's own always
-    ///   does (rule 3). This is where a removal takes one out.
+    ///   does (rule 3). This is where a removal takes one out. The phrase goes first, and
+    ///   then those with the earliest words, as in [`Self::openers`].
     pub(crate) fn goes_along(
         &self,
         conn: &Connection,
@@ -430,21 +446,23 @@ impl Lock<'_> {
             cut.remove(&slot);
             let (its_cut, left) = self.cut_of(conn, cuts, &slot, held.stands)?;
             cut.extend(its_cut.map(|its| (slot, its)));
-            all.extend(left.map(|stands| {
-                let stays = statement.lists(&stands.by) || stands.by == self.phrase_key;
-                (held.version.name, stands, stays)
-            }));
+            all.extend(left.map(|stands| (held.version.name, stands)));
         }
-        let last_first = |stands: &Stands| match stands.what {
-            What::Removed | What::Gone => Some(std::cmp::Reverse(stands.place.1)),
-            What::Value | What::Opener => None,
+        // The lower first, and of two that are equal the one that was held longest.
+        let in_its_kind = |stands: &Stands| match stands.what {
+            What::Removed | What::Gone => u64::MAX - stands.place.1,
+            What::Opener if stands.by != self.phrase_key => stands.place.1,
+            What::Opener | What::Value => 0,
         };
-        all.sort_by_key(|(_, stands, stays)| (!stays, last_first(stands)));
+        all.sort_by_key(|(_, stands)| (statement.removes(&stands.by), in_its_kind(stands)));
         let mut goes: BTreeMap<What, BTreeSet<String>> = BTreeMap::new();
-        for (name, stands, stays) in all {
+        for (name, stands) in all {
             let goes = goes.entry(stands.what).or_default();
             let has_room = match stands.what {
-                What::Opener => (stays || stands.is_the_persons) && goes.len() < SECRET_OPENERS_MAX,
+                What::Opener => {
+                    (stands.is_the_persons || statement.lists(&stands.by))
+                        && goes.len() < SECRET_OPENERS_CARRIED_MAX
+                }
                 What::Gone => goes.len() < SECRET_OPENERS_MAX,
                 What::Value | What::Removed => goes.len() < SECRETS_MAX,
             };
@@ -633,7 +651,7 @@ pub enum Kept {
     Yes,
     /// It does not count here, and nothing was written.
     Not(Judged),
-    /// There are as many values, or as many openers, as there can be.
+    /// There are as many values, or as many openers that ask the same, as there can be.
     NoRoom,
     /// It has a copy for an opener that [`openers`] does not name now: a device was
     /// removed since they were asked for.
@@ -650,7 +668,8 @@ pub enum Kept {
 /// Whoever made it held the opener's seed or the phrase. This device judges it as
 /// one that comes from anywhere.
 ///
-/// Values are counted alone: a name that was removed makes room for another.
+/// Values are counted alone: a name that was removed makes room for another. So are the
+/// openers that ask the same, and the phrase has its place among those always.
 pub fn keep(
     conn: &Connection,
     identity: &NodeIdentity,
@@ -664,7 +683,10 @@ pub fn keep(
         let lock = Lock::of(&standing, &secret);
         let slot = lock.slot_of(name)?;
         let held = lock.held(conn, &slot)?;
-        if held.as_ref().is_some_and(|held| held.stands.asks()) {
+        if held
+            .as_ref()
+            .is_some_and(|held| held.stands.is_of_a_later_version())
+        {
             return Ok(Kept::OfALaterVersion);
         }
         let value = Value::Other(record);
@@ -675,7 +697,7 @@ pub fn keep(
             return Ok(Kept::Not(judged));
         };
         let all = lock.all(conn)?;
-        let openers = lock.openers(&all);
+        let openers = lock.openers(&all, stands.place.0);
         let is_named = |to: &[u8; 32]| openers.iter().any(|one| one.word().opener() == to);
         let native = Native::read(&lock.phrase_key, name, value.bytes());
         if native.is_some_and(|it| !it.sealed_to().all(is_named)) {
@@ -684,11 +706,12 @@ pub fn keep(
         let others = all.iter().filter(|one| one.version.name != name);
         let most = match stands.what {
             What::Value => SECRETS_MAX,
-            What::Opener => SECRET_OPENERS_MAX,
+            // One place is the phrase's, also where its record comes later.
+            What::Opener => SECRET_OPENERS_MAX - 1,
             What::Removed | What::Gone => usize::MAX,
         };
         let of_its_kind = match stands.what {
-            What::Opener => openers.len(),
+            What::Opener => openers.iter().filter(|one| !one.is_the_phrase()).count(),
             what => others.filter(|one| one.stands.what == what).count(),
         };
         if held
@@ -724,13 +747,13 @@ pub fn record(conn: &Connection, name: &str) -> Result<Option<Vec<u8>>, PersonEr
     Ok(held.map(|held| held.version.value.bytes().to_vec()))
 }
 
-/// Whom a value is sealed to now (rule 3): the phrase, and each opener whose
-/// device counts under the change that this device applied.
+/// Whom a value that asks nothing is sealed to now (rule 3): the phrase, and each opener
+/// that opens unasked, whose device counts under the change that this device applied.
 pub fn openers(conn: &Connection) -> Result<Vec<Opener>, PersonError> {
     let standing = Standing::of(conn)?;
     let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
     let lock = Lock::of(&standing, &secret);
-    Ok(lock.openers(&lock.all(conn)?))
+    Ok(lock.openers(&lock.all(conn)?, SECRET_ASKS_NOTHING))
 }
 
 /// The secret of the channel `:secrets`, in the generation applied: for a test
