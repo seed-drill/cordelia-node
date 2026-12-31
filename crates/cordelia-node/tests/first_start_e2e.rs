@@ -684,7 +684,11 @@ fn a_node_that_is_killed_as_it_copies_or_steps_ends_with_a_whole_copy() {
     let journal = copy.with_file_name(format!("cordelia.db.before-{VERSION}.part-journal"));
     let mut left_a_journal = false;
     let mut killed_at = std::collections::BTreeSet::new();
+    // The first is killed once the journal is seen, which stands beside the
+    // part for as long as it is written. On a fast machine the part can be
+    // whole before the next delay is over.
     for (seen, ms) in [
+        (&journal, 0),
         (&part, 0),
         (&part, 15),
         (&part, 60),
