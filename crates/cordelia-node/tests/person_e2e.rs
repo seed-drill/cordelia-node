@@ -4268,27 +4268,6 @@ fn command_line(pid: u32) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// Whether the system says that process `pid` cannot be dumped or traced
-/// by its user, and the most that it may leave as a core file. What the
-/// system keeps of a process that can be dumped belongs to its user, as
-/// what it keeps of this test does; of one that cannot, it does not.
-#[cfg(target_os = "linux")]
-fn guarded(pid: u32) -> (bool, String) {
-    use std::os::unix::fs::MetadataExt;
-    let owner = |pid: &str| {
-        std::fs::metadata(format!("/proc/{pid}/stat"))
-            .unwrap()
-            .uid()
-    };
-    let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
-    let core = limits
-        .lines()
-        .find(|line| line.starts_with("Max core file size"))
-        .unwrap_or_default();
-    let core: Vec<&str> = core.split_whitespace().skip(4).take(2).collect();
-    (owner(&pid.to_string()) != owner("self"), core.join(" "))
-}
-
 /// On Linux, a process that makes or reads a recovery phrase cannot be
 /// dumped or traced, from before it reads anything (what the guard holds
 /// on macOS is not read back here). On each system, the wait that follows a

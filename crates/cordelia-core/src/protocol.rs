@@ -3819,6 +3819,38 @@ pub const SECRET_KEEPER_ENCLAVE: u8 = 2;
 /// What keeps an opener's seed (rule 3): nothing but the recovery phrase.
 pub const SECRET_KEEPER_PHRASE: u8 = 3;
 
+/// The socket of the service that keeps an opener's seed with the TPM on Linux (rule 2):
+/// systemd's, from version 256 on.
+pub const SECRET_CHIP_SOCKET: &str = "/run/systemd/io.systemd.Credentials";
+
+/// The name that an opener's seed has at that service (rule 2). The service opens what it
+/// kept under this name alone.
+pub const SECRET_CHIP_NAME: &str = "cordelia-secrets";
+
+/// The kinds of key that the service says it used, each by the first 16 bytes of what it
+/// gives back, that need the TPM and are bound to one user (rule 2): with and without a
+/// signed policy, and each with the TPM's own storage key pinned. **Every other is
+/// refused.**
+pub const SECRET_CHIP_KINDS: [[u8; 16]; 4] = [
+    0xef4a_c136_79a9_480e_a7db_6889_7f9f_165d_u128.to_be_bytes(),
+    0xadbc_4ca3_efb6_4201_ba88_1b6f_2e40_95ea_u128.to_be_bytes(),
+    0x2a1f_877a_4275_431a_b3f9_ed1f_5d8f_6601_u128.to_be_bytes(),
+    0x16e4_9294_9f94_4002_8675_8f94_b7c5_2bc7_u128.to_be_bytes(),
+];
+
+/// The kind of key that the service uses where it finds no TPM, and says nothing: one on the
+/// disk (rule 2). Where it is this one, the refusal can say why.
+pub const SECRET_CHIP_KIND_ON_THE_DISK: [u8; 16] =
+    0x55b9_ed1d_3859_4d43_a831_9d2e_bb33_2ac6_u128.to_be_bytes();
+
+/// How long the short process that has an opener's seed may take in all (rule 2). Its
+/// alarm ends it then, and the chip is said to be busy.
+pub const SECRET_CHIP_TIMEOUT_SECS: u64 = 10;
+
+/// The most bytes of what the chip gives back for a seed (rule 2): the block that the node
+/// keeps.
+pub const SECRET_CHIP_BLOCK_MAX_BYTES: usize = 8_192;
+
 /// The phrase's word for an opener (rule 3): its date, whose it is (a key, and
 /// which of the two kinds), what keeps its seed, what it asks, the opener's key, and
 /// the phrase's signature.
@@ -5865,6 +5897,22 @@ mod tests {
             ],
             [1, 2, 3]
         );
+        assert_eq!(SECRET_CHIP_SOCKET, "/run/systemd/io.systemd.Credentials");
+        assert_eq!(SECRET_CHIP_NAME, "cordelia-secrets");
+        let kinds = SECRET_CHIP_KINDS.map(|kind| format!("{:032x}", u128::from_be_bytes(kind)));
+        assert_eq!(
+            kinds,
+            [
+                "ef4ac13679a9480ea7db68897f9f165d",
+                "adbc4ca3efb64201ba881b6f2e4095ea",
+                "2a1f877a4275431ab3f9ed1f5d8f6601",
+                "16e492949f94400286758f94b7c52bc7",
+            ]
+        );
+        let on_the_disk = u128::from_be_bytes(SECRET_CHIP_KIND_ON_THE_DISK);
+        assert_eq!(on_the_disk, 0x55b9ed1d38594d43a8319d2ebb332ac6);
+        assert_eq!(SECRET_CHIP_TIMEOUT_SECS, 10);
+        assert_eq!(SECRET_CHIP_BLOCK_MAX_BYTES, 8192);
         // A removed name's record is 246 bytes. A value adds 60 and itself, and
         // each copy 1,212.
         assert_eq!(SECRET_COPY_BYTES, 1212);

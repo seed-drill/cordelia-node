@@ -16,6 +16,8 @@ use cordelia_crypto::identity::NodeIdentity;
 use cordelia_network::messages::{Protocol, WireMessage};
 use cordelia_node::api_socket::{self, Answered};
 
+pub mod chip;
+
 /// The usual hold written into each node's configuration: how many messages
 /// between two agents, unread by a person, stop sending. The tests take
 /// it from here, so a change here keeps them green.
@@ -2252,6 +2254,27 @@ impl PassesOn {
         let crossed = self.crossed.lock().unwrap();
         crossed.iter().flat_map(|(sent, _)| sent.clone()).collect()
     }
+}
+
+/// Whether the system says that process `pid` cannot be dumped or traced
+/// by its user, and the most that it may leave as a core file. What the
+/// system keeps of a process that can be dumped belongs to its user, as
+/// what it keeps of this test does; of one that cannot, it does not.
+#[cfg(target_os = "linux")]
+pub fn guarded(pid: u32) -> (bool, String) {
+    use std::os::unix::fs::MetadataExt;
+    let owner = |pid: &str| {
+        std::fs::metadata(format!("/proc/{pid}/stat"))
+            .unwrap()
+            .uid()
+    };
+    let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+    let core = limits
+        .lines()
+        .find(|line| line.starts_with("Max core file size"))
+        .unwrap_or_default();
+    let core: Vec<&str> = core.split_whitespace().skip(4).take(2).collect();
+    (owner(&pid.to_string()) != owner("self"), core.join(" "))
 }
 
 /// Every file under `dir`, with its bytes.

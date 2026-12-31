@@ -83,6 +83,21 @@ pub fn catch() -> io::Result<Signals> {
     Ok(Signals(reads.into()))
 }
 
+/// Have the system's alarm end this process after `seconds`, whatever it waits for then:
+/// also where the alarm was ignored or held back in the program that started this one.
+pub fn ends_this_process_after(seconds: u64) {
+    // SAFETY: each call is given a signal's number, or a set of signals that is whole and
+    // lives to the end of it. They set what this process does with its alarm, and no more.
+    unsafe {
+        libc::signal(libc::SIGALRM, libc::SIG_DFL);
+        let mut alarm: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut alarm);
+        libc::sigaddset(&mut alarm, libc::SIGALRM);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &alarm, std::ptr::null_mut());
+        libc::alarm(seconds as libc::c_uint);
+    }
+}
+
 /// The handler: one byte down the pipe.
 extern "C" fn caught(number: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
     // SAFETY: the system gives a handler that asks for it (SA_SIGINFO) a

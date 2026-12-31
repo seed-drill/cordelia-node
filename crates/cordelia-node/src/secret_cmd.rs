@@ -32,12 +32,14 @@ use crate::terminal::{Guarded, Terminal, cannot_be_dumped};
 
 mod answer;
 mod bao;
+mod chip;
 mod clean;
 mod login;
 mod places;
 mod refusal;
 mod rows;
 mod run;
+mod seed;
 mod signals;
 mod to_do;
 
@@ -48,6 +50,7 @@ use login::{Has, Login};
 use places::Places;
 use refusal::{HOW_A_LOGIN_IS_MADE, Puts, Refusal};
 pub use rows::key_at_start;
+pub use seed::answers as answers_with_a_seed;
 use signals::{NotStarted, Program, Signal, Signals};
 pub use to_do::removed;
 

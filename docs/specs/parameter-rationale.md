@@ -5051,6 +5051,68 @@ them there is room for each kind in its order: the plan is 100 for a touch that 
 a day and 200 for a touch each time, and only the order binds. A reader judges, keeps and
 carries a value with any number, and one of today opens 1 alone.
 
+#### SECRET_CHIP_SOCKET = `/run/systemd/io.systemd.Credentials`, SECRET_CHIP_NAME = `cordelia-secrets`
+
+**Rationale:** where systemd's own service listens, which keeps a seed with the TPM for
+an ordinary user (rule 2), and the name that it keeps ours under. It opens a block under
+the name that it was made with, and no other.
+
+**Derivation:** the path is systemd's, from version 256 on. The name is ours.
+
+**If you change the name:** no block that was kept before opens, and each device needs
+`setup` again.
+
+#### SECRET_CHIP_KINDS = four of systemd's
+
+**Rationale:** the first 16 bytes of what the service gives back say which key it used.
+Where it finds no TPM it uses a key on the disk, and says nothing. So the kind is held
+against this list, and every other is refused (rule 2).
+
+**Derivation:** those of `creds-util.h` (systemd 262) that need the TPM and are bound to
+one user: `CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED`, the same `WITH_PK`, and each of
+the two with `PINNED_SRK`. Two of them were seen: the first of systemd 257, and the third
+of 262.
+
+**If you take one out:** a machine whose systemd uses it has no opener. **If you put one
+in:** see first that it needs the chip. A later systemd can have a new kind, and until it is
+here `setup` refuses on that machine.
+
+#### SECRET_CHIP_KIND_ON_THE_DISK = one of systemd's
+
+**Rationale:** the key that the service uses where it finds no TPM. It is refused as every
+kind that is not in `SECRET_CHIP_KINDS` is. This one alone says that the machine has no
+chip, or that systemd cannot use it, so the refusal can say what to do.
+
+**Derivation:** `CRED_AES256_GCM_BY_HOST_SCOPED` of the same file. Seen of systemd 257 and
+262.
+
+**If you change it:** a person with no chip reads only that the chip did not keep the seed.
+
+#### SECRET_CHIP_TIMEOUT_SECS = 10
+
+**Rationale:** a timeout of its own, and not the one of a peer's stream (CLAUDE.md, rule
+2): it bounds the short process that has the seed, and what a chip takes. A service that
+takes no more connections, or a chip that another program holds, else keeps a person
+waiting. It is one alarm for the whole process, and whoever started it has none.
+
+**Derivation:** as `SECRET_BAO_TIMEOUT_SECS`. A software TPM in a virtual machine with no
+KVM took 0.6 to 1.1 seconds to open a seed, and `setup` asks it twice. No real chip was
+timed.
+
+**If you lower it:** a slow chip is said to be busy. **If you raise it:** a person waits
+longer to learn that it is.
+
+#### SECRET_CHIP_BLOCK_MAX_BYTES = 8192
+
+**Rationale:** the most bytes of what the service gives back for a seed. The node keeps
+the block, so it has a bound where it comes in.
+
+**Derivation:** chosen. The blocks that were seen have 588 and 780 bytes. One with a
+signed policy holds that policy's public key too: for RSA with 4,096 bits, 800 bytes.
+
+**If you lower it:** near 2,000 bytes, a machine with a signed policy has no opener. **If
+you raise it:** nothing else changes.
+
 #### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 52882
 
 **Derivation:** the sums of their fields. A word is a date (8), whose it is (32),

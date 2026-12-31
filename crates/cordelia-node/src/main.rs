@@ -259,6 +259,7 @@ fn main() -> Result<(), Said> {
             SecretCommand::Rm { name } => secret_cmd::rm(&cli.config, &name),
             SecretCommand::Clear { file } => secret_cmd::clear(&cli.config, &file),
             SecretCommand::Removed => secret_cmd::removed(&cli.config),
+            SecretCommand::Seed => secret_cmd::answers_with_a_seed(),
         },
         Some(Commands::Msg { what }) => match what {
             // Read before the command line was parsed: here only where
@@ -5210,6 +5211,11 @@ mod tests {
                 "const CRASHES_ARE_WRITTEN_DOWN",
                 "const CRASHES_IN_THE_LIST",
             ],
+        ),
+        (
+            "cordelia-node/src/secret_cmd/seed.rs",
+            include_str!("secret_cmd/seed.rs"),
+            &["pub fn answers("],
         ),
         // What a removal asks at a vault (the same, rule 9).
         (
