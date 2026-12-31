@@ -116,6 +116,8 @@ pub mod undealt;
 
 use actix_web::web;
 
+use native_lock::setup;
+
 /// Configure the routes of a node that is not a personal node: a relay or
 /// a bootnode. Of the Channels API it serves its identity alone (decision
 /// 2026-11-10 (older kind), rule 2).
@@ -196,7 +198,20 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/known", web::post().to(secrets::know))
             .route("/stopped", web::post().to(secrets::stopped))
             .route("/clear", web::post().to(secrets::clear))
-            .route("/names", web::post().to(secrets::names)),
+            .route("/names", web::post().to(secrets::names))
+            // To set this device up for the secrets that Cordelia keeps itself
+            // (decision 2026-12-22 (native lock), rule 3). What it keeps comes in
+            // one call, which has a bound of its own.
+            .route("/setup/read", web::post().to(setup::read))
+            .route("/setup/held", web::post().to(setup::held))
+            .service(
+                web::resource("/setup/keep")
+                    .app_data(
+                        web::JsonConfig::default()
+                            .limit(cordelia_core::protocol::SECRET_SETUP_BODY_MAX_BYTES),
+                    )
+                    .route(web::post().to(setup::keep_all)),
+            ),
     );
     // Making, sharing and taking a shared channel (decision 2026-10-10
     // §5.6): a personal node's.

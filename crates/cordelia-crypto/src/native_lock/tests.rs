@@ -1,4 +1,4 @@
-use super::setup::{Left, Named, NewOpener, SetUp, set_up};
+use super::setup::{Left, Named, NewOpener, SetUp, Values, set_up};
 use super::*;
 use crate::phrase::Phrase;
 use crate::vectors::WORDS;
@@ -884,6 +884,7 @@ fn new_seed() -> NodeIdentity {
 /// [`set_up`] with the phrase of `person`, on device `n`, a day after the first word.
 fn sets_up(person: &Person, n: u8, openers: &[Named], values: &[Named]) -> SetUp {
     let new = new_on(n);
+    let values = Values::of(&person.key, values.to_vec()).unwrap();
     set_up(&phrase(), &new, START + DAY, openers, values).unwrap_or_else(|e| {
         panic!("{e}, of {} openers", person.of_a_device.len());
     })
@@ -1054,7 +1055,21 @@ fn setup_holds_at_its_bounds() {
     let expected: Vec<String> = (0..SECRETS_MAX).map(|n| format!("value/v{n}")).collect();
     assert!(of_the_values.into_iter().eq(&expected));
     let left = (SECRETS_MAX..200).map(|n| (format!("value/v{n}"), Left::PastTheMost));
-    assert!(made.left.into_iter().eq(left));
+    let left: Vec<(String, Left)> = left.collect();
+    assert_eq!(made.left, left);
+    // The node gives no more than that. And `setup` counts what it is given, by the same
+    // function: more of it than the node may give makes no difference.
+    let given = Values::of(&person.key, values.clone()).unwrap();
+    assert_eq!((given.first.len(), given.others.len()), (SECRETS_MAX, 72));
+    values.remove(3);
+    let more = Values {
+        first: values,
+        others: Vec::new(),
+    };
+    let again = set_up(&phrase(), &new_on(1), START + DAY, &openers, more).unwrap();
+    let names =
+        |of: &SetUp| -> Vec<String> { of.records.iter().map(|(name, _)| name.clone()).collect() };
+    assert_eq!((names(&again), &again.left), (names(&made), &left));
 
     let has_a_copy: Vec<NodeIdentity> = (102..=107).map(identity).chain([new_seed()]).collect();
     for (name, record) in &made.records[2..] {
@@ -1083,6 +1098,10 @@ fn setup_holds_at_its_bounds() {
 fn setup_is_refused_whole_where_its_opener_has_no_place() {
     let person = Person::with(8);
     let refused = |new: &NewOpener, date, openers: &[Named], values: &[Named]| {
+        let values = Values {
+            first: values.to_vec(),
+            others: Vec::new(),
+        };
         set_up(&phrase(), new, date, openers, values).is_err()
     };
     let (all, later) = (person.records(), START + DAY);
@@ -1103,12 +1122,12 @@ fn setup_is_refused_whole_where_its_opener_has_no_place() {
     };
     assert!(refused(&of_another, later, of_7, &[]));
     let another = Phrase::generate().unwrap();
-    let theirs = set_up(&another, &new_on(1), START, &[], &[])
-        .unwrap()
-        .records;
+    let theirs = set_up(&another, &new_on(1), START, &[], Values::default());
+    let theirs = theirs.unwrap().records;
     assert!(refused(&new_on(7), later, &theirs[1..], &[]));
     let junk = [named(TOKEN, b"junk".to_vec())];
     assert!(refused(&new_on(7), later, of_7, &junk));
+    assert!(Values::of(&person.key, junk).is_err());
 }
 
 // ── The judge ────────────────────────────────────────────────────────

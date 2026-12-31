@@ -3882,12 +3882,36 @@ pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
     + SECRET_COPIES_READ_MAX * SECRET_COPY_BYTES
     + 64;
 
+/// The most bytes of a value's record that this version writes: with
+/// [`SECRET_OPENERS_MAX`] copies.
+pub const SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES: usize = SECRET_NATIVE_RECORD_MAX_BYTES
+    - (SECRET_COPIES_READ_MAX - SECRET_OPENERS_MAX) * SECRET_COPY_BYTES;
+
+/// The most bytes of the one request with which `cordelia secret setup` hands its node all
+/// that it made (rule 3): the records of two openers and of [`SECRETS_MAX`] values, and what
+/// the chip gave back, each in base64, with its name in JSON. It is over
+/// [`LOCAL_API_BODY_MAX_BYTES`], since all of it is kept at once or none.
+pub const SECRET_SETUP_BODY_MAX_BYTES: usize = in_base64(SECRET_CHIP_BLOCK_MAX_BYTES)
+    + 2 * in_base64(SECRET_OPENER_RECORD_BYTES)
+    + SECRETS_MAX * in_base64(SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES)
+    + (SECRETS_MAX + 3) * 128;
+
+/// How many characters `bytes` bytes are in base64.
+const fn in_base64(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// How long `cordelia secret setup` waits for its node to give what it holds, and to keep
+/// what the command made (rule 3), each of them.
+pub const SECRET_SETUP_WAIT_SECS: u64 = 30;
+
 // Checked at compile time: the largest record of each kind fits in an entry with
 // its name.
 const _: () = assert!(SECRET_WORD_BYTES == 139);
 const _: () = assert!(SECRET_OPENER_RECORD_BYTES == 1389);
 const _: () = assert!(SECRET_COPY_BYTES == 1212);
 const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 52_882);
+const _: () = assert!(SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES == 14_098);
 const _: () = assert!(
     SECRET_VALUE_PREFIX.len() + SECRET_NAME_MAX_BYTES + SECRET_NATIVE_RECORD_MAX_BYTES
         <= MAX_ENTRY_NAME_AND_VALUE_BYTES
@@ -5920,6 +5944,8 @@ mod tests {
             SECRET_NATIVE_RECORD_MAX_BYTES,
             246 + 60 + SECRET_NATIVE_VALUE_MAX_BYTES + 40 * SECRET_COPY_BYTES
         );
+        assert_eq!(SECRET_SETUP_BODY_MAX_BYTES, 2_437_796);
+        assert_eq!(SECRET_SETUP_WAIT_SECS, 30);
         // Two honest clocks are far closer than a day (rule 4).
         const { assert!(SECRET_DATE_AHEAD_MAX_SECS > 100 * MAX_CLOCK_SKEW_SECS) };
     }

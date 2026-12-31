@@ -17,6 +17,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 hex = { workspace = true }
+# The records that a command hands the node to set a device up for secrets
+# (decision 2026-12-22 (native lock)). The node's crate already brings it.
+base64 = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 # Overwrites a secret when its value is dropped. The crypto crate already

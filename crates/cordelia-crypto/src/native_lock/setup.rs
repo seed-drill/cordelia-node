@@ -48,6 +48,45 @@ pub enum Left {
     PastTheMost,
 }
 
+/// What stands under `value/`, as a `setup` takes it: the records of the values that are
+/// sealed again, and of the others the names alone. **The node makes it of what it holds, and
+/// [`set_up`] of what the node gives, by one function** ([`Values::of`]). So the two never
+/// count in two ways, and what the node gives has a bound, however many names a thief planted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Values {
+    /// The first `SECRETS_MAX` values, in the order in which they are held.
+    pub first: Vec<Named>,
+    /// The names of the entries of all others, in the same order.
+    pub others: Vec<String>,
+}
+
+impl Values {
+    /// Of `held`, in the order in which it is held, for the phrase whose public key is
+    /// `follows`. A removed name is passed over, and counts for nothing. Refused where a
+    /// record does not stand under this phrase.
+    pub fn of(
+        follows: &[u8; 32],
+        held: impl IntoIterator<Item = Named>,
+    ) -> Result<Self, CryptoError> {
+        let mut values = Self::default();
+        for (name, record) in held {
+            let value = Native::read(follows, &name, &record).ok_or_else(does_not_stand)?;
+            if value.is_removed() {
+                continue;
+            }
+            match values.first.len() < SECRETS_MAX {
+                true => values.first.push((name, record)),
+                false => values.others.push(name),
+            }
+        }
+        Ok(values)
+    }
+}
+
+fn does_not_stand() -> CryptoError {
+    refused("a record that does not stand under this phrase")
+}
+
 /// Make `new` an opener by `phrase`, and seal each of `values` again to every opener,
 /// with the new one in the place of the one that its device had.
 ///
@@ -56,10 +95,9 @@ pub enum Left {
 ///   count over them.
 /// - `openers` are the records of those that count now, whatever they ask: the phrase's,
 ///   where there is one, and those of the devices that count.
-/// - `values` is what stands under `value/`, in the order in which it is held. A removed name
-///   is passed over. Of the values the first `SECRETS_MAX` are sealed again, but for those that
-///   the phrase cannot open. So names that a thief planted after the person's own push out
-///   none of them.
+/// - `values` are sealed again, but for those that the phrase cannot open, and for the others
+///   of which there is only the name. So names that a thief planted after the person's own push
+///   out none of them.
 ///
 /// Refused as a whole: a record that does not stand under this phrase, and a new opener that
 /// has no place, since as many others open unasked as there can be.
@@ -68,7 +106,7 @@ pub fn set_up(
     new: &NewOpener,
     date: u64,
     openers: &[Named],
-    values: &[Named],
+    values: Values,
 ) -> Result<SetUp, CryptoError> {
     let (signing, opener) = (phrase.signing_key()?, phrase.opener()?);
     let follows = signing.public_key();
@@ -89,7 +127,6 @@ pub fn set_up(
             Opener::record(&of_new, &new.kem)?,
         ),
     ];
-    let does_not_stand = || refused("a record that does not stand under this phrase");
     let stays = |(name, _): &&Named| !records.iter().any(|(made, _)| made == name);
     let all = openers.iter().filter(stays).chain(&records);
     let read = |(name, record): &Named| Opener::read(&follows, name, record);
@@ -101,24 +138,19 @@ pub fn set_up(
         return Err(refused("there are as many other openers as there can be"));
     }
 
-    let (mut left, mut count) = (Vec::new(), 0);
-    for (name, record) in values {
-        let value = Native::read(&follows, name, record).ok_or_else(does_not_stand)?;
-        if value.is_removed() {
-            continue;
-        }
-        count += 1;
-        if count > SECRETS_MAX {
-            left.push((name.clone(), Left::PastTheMost));
-            continue;
-        }
+    let Values { first, others } = Values::of(&follows, values.first)?;
+    let mut left = Vec::new();
+    for (name, record) in first {
+        let value = Native::read(&follows, &name, &record).ok_or_else(does_not_stand)?;
         match value.opens(&opener) {
             Ok(opened) => {
-                let again = value.seals_again(&opened, (&opener, &its_own), name, &to)?;
-                records.push((name.clone(), again));
+                let again = value.seals_again(&opened, (&opener, &its_own), &name, &to)?;
+                records.push((name, again));
             }
-            Err(why) => left.push((name.clone(), Left::NotOpened(why))),
+            Err(why) => left.push((name, Left::NotOpened(why))),
         }
     }
+    let others = others.into_iter().chain(values.others);
+    left.extend(others.map(|name| (name, Left::PastTheMost)));
     Ok(SetUp { records, left })
 }

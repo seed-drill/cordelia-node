@@ -581,6 +581,15 @@ pub fn has_any(conn: &Connection, channel: &[u8; 32]) -> Result<bool, PersonErro
 /// relay was sent: none of the person's other devices has them. What a relay had
 /// no room for is among them. This device's word is not counted.
 pub fn sent_nowhere(conn: &Connection, identity: &NodeIdentity) -> Result<usize, PersonError> {
+    sent_nowhere_of(conn, identity, |name| SecretName::of(name).is_ok())
+}
+
+/// [`sent_nowhere`], of the names that `counts` says.
+pub(crate) fn sent_nowhere_of(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    counts: impl Fn(&str) -> bool,
+) -> Result<usize, PersonError> {
     let Some(channel) = Channel::of(conn)? else {
         return Ok(0);
     };
@@ -592,7 +601,7 @@ pub fn sent_nowhere(conn: &Connection, identity: &NodeIdentity) -> Result<usize,
             let entry = stored.entry.clone().check().ok()?;
             entry.open(&channel.secret).ok()
         });
-        names += usize::from(inside.is_some_and(|inside| SecretName::of(&inside.name).is_ok()));
+        names += usize::from(inside.is_some_and(|inside| counts(&inside.name)));
     }
     Ok(names)
 }

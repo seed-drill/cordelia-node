@@ -279,7 +279,7 @@ fn has_logins(state: &AppState, conn: &Connection, logins: &[LoginTo]) -> Result
 
 const NOT_A_LOGIN: &str = "That is not a login that this node can keep.";
 
-fn is_on(state: &AppState) -> Result<(), ApiError> {
+pub(crate) fn is_on(state: &AppState) -> Result<(), ApiError> {
     match state.secrets.on() {
         true => Ok(()),
         false => Err(ApiError::Conflict(off_says(std::env::consts::OS))),

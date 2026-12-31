@@ -5107,13 +5107,47 @@ longer to learn that it is.
 **Rationale:** the most bytes of what the service gives back for a seed. The node keeps
 the block, so it has a bound where it comes in.
 
-**Derivation:** chosen. The blocks that were seen have 588 and 780 bytes. One with a
+**Derivation:** chosen. The blocks that were seen have 440 and 584 bytes. One with a
 signed policy holds that policy's public key too: for RSA with 4,096 bits, 800 bytes.
 
 **If you lower it:** near 2,000 bytes, a machine with a signed policy has no opener. **If
 you raise it:** nothing else changes.
 
-#### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 52882
+#### SECRET_SETUP_BODY_MAX_BYTES = 2437796
+
+**Rationale:** the most bytes of the one request with which `cordelia secret setup` hands its
+node all that it made (rule 3). It is over `LOCAL_API_BODY_MAX_BYTES` (2,097,152), and a bound
+of this route alone: all of it is kept at once or nothing is, so it cannot come in parts.
+
+**Derivation:** what the chip gave (`SECRET_CHIP_BLOCK_MAX_BYTES`), two openers' records
+(`SECRET_OPENER_RECORD_BYTES`) and `SECRETS_MAX` records of values, each of the most that this
+version writes (`SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES`, 14,098). Each is in base64, which
+makes 4 characters of 3 bytes. For each, and for what is around them, 128 bytes: a name has
+79 at the most, and the JSON of one record 24. The largest that there can be was measured at
+2,433,224 bytes (`the_most_that_a_setup_can_be_fits_and_is_kept_in_time`). In hex it would be
+3.6 MB.
+
+**If you lower it:** a person with many long secrets cannot be set up. **If you raise
+`SECRETS_MAX`, `SECRET_OPENERS_MAX` or the longest value:** it follows by itself.
+
+#### SECRET_SETUP_WAIT_SECS = 30
+
+**Rationale:** how long `cordelia secret setup` waits for its node to give what it holds, and
+again for it to keep what the command made (rule 3). The 10 seconds of the other commands of
+secrets are for one name. Where no answer comes, the command says that it does not know what
+the node did, and to run it again.
+
+**Derivation:** the most of everything was measured: 1,792 names held, of which 128 values of
+the most bytes are sealed again with 8 copies. On a machine with 16 cores the program as it ships
+took 0.27 seconds to give 2.6 MB, and 0.35 to keep 2.4 MB. A build for tests took 1.0 and 1.4. A
+machine ten times as slow takes 4 seconds, and a disk that is slow to write 2 MB some more. The
+node's lock can be held by other work first. 30 is also what a command waits for its node where
+nothing else is said (`api_post`).
+
+**If you lower it:** on a small and busy machine, a person is told to type the phrase again for
+what was done. **If you raise it:** they wait longer to learn that the node hangs.
+
+#### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 52882, SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES = 14098
 
 **Derivation:** the sums of their fields. A word is a date (8), whose it is (32),
 three bytes, a key (32) and a signature (64). An opener's record is a form (1), the
