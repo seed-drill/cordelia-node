@@ -2645,7 +2645,9 @@ first cycle in a channel waits, once one relay has handed the whole of the
 name's channel, for each other relay to hand it too. A folder with no
 record in a channel yet waits for a relay, and never for a device: so a
 file that another device has already sent meets the folder's as on any
-first sync, and is not published a second time (decision §6). A carry by
+first sync, and is not published a second time (decision §6). A folder that
+has a record there publishes nothing before that either, after each start of
+the node (decision §2.3). A carry by
 command gives each other relay as long, once one has handed the new channel
 it is judged against (decision 2026-10-17 (recovery), rule 14.4).
 

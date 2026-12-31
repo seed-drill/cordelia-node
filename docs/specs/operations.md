@@ -1012,8 +1012,15 @@ No dashboard ships with Cordelia. A Grafana that reads from your Prometheus can 
 >   phrase when it starts. It is handed the last change again by the two
 >   commands, from a device that has it, and its folders meet the channels as
 >   on a first sync: a copy is kept beside each file that differs.
+> - **You put `~/.cordelia` back from a copy of your own:** the device reads
+>   the relays that it reaches before it sends any memory. What they have from
+>   after the copy comes back. An edit that you made before that is kept
+>   beside the file, as a conflict file.
 > - **One machine's mistake** (an edit or a delete that every device took):
 >   `cordelia history` and `cordelia restore`, on any device, for 30 days.
+>   A node that has reached no relay since it started publishes nothing yet.
+>   If a file is edited more than once meanwhile, history has none of the
+>   texts between.
 >
 > Keep your own backup of anything you cannot afford to lose.
 

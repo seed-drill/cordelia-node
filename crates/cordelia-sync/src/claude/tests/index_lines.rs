@@ -145,6 +145,25 @@ fn the_line_of_a_memory_that_comes_back_is_put_back() {
     assert_eq!(p.read(INDEX).as_deref(), Some(OTHER_LINE));
 }
 
+/// A line that has been due for a minute is put back only once the channel was fetched since the
+/// node started (decision 2026-10-04 §2.3), and that a minute of looks later.
+#[test]
+fn no_line_is_put_back_before_the_channel_was_fetched_since_the_start() {
+    let p = listed();
+    deletes_with_its_line(&p, 10);
+    comes_back(&p, 20);
+    p.st.own_channels.set_up_with(1);
+    for look in 1..20 {
+        let report = cycle_at(&p, 20 + 5 * look);
+        assert_eq!((report.published, report.waiting), (0, false), "{look}");
+    }
+    p.st.own_channels
+        .fetched_from(&p.channel_id(), "relay", Instant::now());
+    let published = |look: i64| cycle_at(&p, 120 + 5 * look).published;
+    assert_eq!((0..14).map(published).sum::<usize>(), 1);
+    assert_eq!(p.read(INDEX), Some(format!("{OTHER_LINE}{NOTES}")));
+}
+
 /// What a cycle writes down, and what it does not. A line is written
 /// down when this device publishes an edit of the index that drops it,
 /// whether or not its file is there; a delete, when this device publishes

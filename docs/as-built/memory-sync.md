@@ -108,7 +108,10 @@ file made again on that device starts above it (decision 2026-10-04
 
 A folder with no record in its channel yet has its first cycle only after
 the channel was fetched from a relay, so what other devices already sent
-meets its files and is not published a second time.
+meets its files and is not published a second time. A folder that has a
+record has its cycles at once, and publishes nothing before that same
+fetch: its data may have been put back from a copy while the node was
+stopped (decision 2026-10-04 §2.3).
 
 ## The personal channel
 

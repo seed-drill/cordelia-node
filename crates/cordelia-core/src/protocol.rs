@@ -2093,7 +2093,9 @@ pub const LEAVING_SEND_WAIT_SECS: u64 = WAKE_WAIT_SECS;
 /// device is set up with to hand it too (decision 2026-10-04 §6). A
 /// folder with no record in a channel yet waits for a relay, and never
 /// for a device: so a file that another device has already sent meets the
-/// folder's as on any first sync, and is not published a second time.
+/// folder's as on any first sync, and is not published a second time. A
+/// folder that has a record there publishes nothing before that either,
+/// after each start of the node (§2.3).
 /// Derived: the wait of a device that wakes, WAKE_WAIT_SECS, which is how
 /// long a relay that answers at all has had to answer.
 pub const FIRST_FETCH_WAIT_SECS: u64 = WAKE_WAIT_SECS;

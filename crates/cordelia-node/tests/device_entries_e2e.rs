@@ -5412,6 +5412,30 @@ async fn a_delete_behind_an_entry_that_found_no_room_reaches_the_relay_and_the_e
     assert_eq!(held_at(&relay, &notes).len(), 3);
 }
 
+/// The first whole read of a name's channel since the start wakes the sync cycle: what a folder
+/// has to publish waits for that (decision 2026-10-04 §2.3). A later pass wakes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_read_of_a_name_since_the_start_wakes_the_sync_cycle() {
+    let relay = relay_started("relay", None);
+    let mut device = Device::new("laptop");
+    device.makes_the_phrase(&phrase());
+    device.holds("notes");
+    device.connects("relay", &relay).await;
+    device.state.own_channels.set_up_with(1);
+    let state = device.state.clone();
+    let is_woken = || async {
+        let woken = state.sync_control.woken();
+        tokio::time::timeout(Duration::from_millis(100), woken)
+            .await
+            .is_ok()
+    };
+    is_woken().await;
+    for first in [true, false] {
+        device.passes().await;
+        assert_eq!(is_woken().await, first);
+    }
+}
+
 /// A relay that will not begin a channel, because the device's address
 /// is over its allowance of new channels there, is sent nothing of that
 /// channel until a wait has gone by: nothing that follows makes room for
@@ -15278,6 +15302,10 @@ async fn a_relay_that_brings_something_new_shows_as_well() {
     laptop.clock.run_ahead(MINUTE);
     laptop.passes().await;
     assert!(said_short(&laptop).is_some());
+    // It is the one relay, so a folder publishes nothing in the channel (decision 2026-10-04
+    // §2.3).
+    let now = laptop.clock.now();
+    assert!(!laptop.state.own_channels.was_fetched(&notes, now));
 }
 
 /// **News in one channel hides no fault in another** (decision 2026-10-19

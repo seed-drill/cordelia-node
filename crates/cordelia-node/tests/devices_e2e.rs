@@ -4393,3 +4393,202 @@ fn a_relay_unreachable_from_here_is_dialled_as_today_until_a_change() {
     let sync: serde_json::Value = serde_json::from_str(&laptop.cli(&["status", "--json"])).unwrap();
     assert_eq!(sync["level"], "amber", "{sync}");
 }
+
+/// A laptop and a desktop with home memory in step, and the relay between them.
+struct PutBack {
+    relay: Node,
+    laptop: Node,
+    desktop: Node,
+    at_laptop: PathBuf,
+    at_desktop: PathBuf,
+}
+
+impl PutBack {
+    /// Both have `files`.
+    fn in_step(files: &[(&str, &str)]) -> Self {
+        let relay = relay_started();
+        let laptop = device_started("laptop", &relay);
+        let desktop = device_started("desktop", &relay);
+        let at_laptop = claude_folder(&laptop.home(), &laptop.home());
+        let at_desktop = claude_folder(&desktop.home(), &desktop.home());
+        pair(&laptop, &desktop, "desktop", &[&relay, &laptop, &desktop]);
+        for n in [&laptop, &desktop] {
+            sync_on(n);
+            n.cli(&["sync", "map", &path(&n.home()), "--home"]);
+        }
+        let all = Self {
+            relay,
+            laptop,
+            desktop,
+            at_laptop,
+            at_desktop,
+        };
+        all.laptop_writes(files);
+        all.comes_to("the desktop has the files", |all| {
+            files_of(&all.at_desktop) == texts(files)
+        });
+        all
+    }
+
+    /// The laptop writes `files`, and the relay has all that the laptop signed.
+    fn laptop_writes(&self, files: &[(&str, &str)]) {
+        for (file, text) in files {
+            std::fs::write(self.at_laptop.join(file), text).unwrap();
+        }
+        let read = |of: &Node, sql: &str| -> Vec<(Vec<u8>, i64)> {
+            let store = store_of(of);
+            let mut rows = store.prepare(sql).unwrap();
+            let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+            rows.unwrap().map(Result::unwrap).collect()
+        };
+        self.comes_to("the relay has what the laptop wrote", |all| {
+            let agreed = read(&all.laptop, "SELECT hash, rev FROM sync_files");
+            let has = |text: &str| {
+                let hash = cordelia_crypto::sha256(text.as_bytes());
+                agreed.iter().any(|(agreed, _)| *agreed == hash)
+            };
+            let signatures = "SELECT author_sig, rev FROM entries";
+            let there = read(&all.relay, signatures);
+            let held = read(&all.laptop, signatures);
+            files.iter().all(|(_, text)| has(text)) && held.iter().all(|it| there.contains(it))
+        });
+    }
+
+    /// With the laptop's node stopped, its folders `parts` are copied, or put back from that
+    /// copy: `data` is `~/.cordelia`, and `home` the home directory with the memory files.
+    fn copies(&mut self, parts: &[&str], back: bool) {
+        self.laptop.stop();
+        let root = self.laptop.data_dir().parent().unwrap().to_path_buf();
+        for part in parts {
+            let (part, copy) = (root.join(part), root.join(format!("{part}.copy")));
+            let (from, to) = if back { (copy, part) } else { (part, copy) };
+            let _ = std::fs::remove_dir_all(&to);
+            let mut cp = Command::new("cp");
+            assert!(cp.arg("-a").args([from, to]).status().unwrap().success());
+        }
+    }
+
+    fn comes_to(&self, what: &str, is_so: impl Fn(&Self) -> bool) {
+        let all = [&self.relay, &self.laptop, &self.desktop];
+        wait_for(what, &all, 180, || is_so(self).then_some(()));
+    }
+
+    /// Both come to `files`, and no status says that a relay has an entry of the device in
+    /// another form.
+    fn comes_to_files(&self, files: &[(&str, &str)]) {
+        self.comes_to("both have the files", |all| {
+            [&all.at_laptop, &all.at_desktop].map(|mem| files_of(mem) == texts(files)) == [true; 2]
+        });
+        for n in [&self.laptop, &self.desktop] {
+            let said = n.cli(&["status"]) + &n.cli(&["devices"]);
+            assert!(!said.contains("in another form"), "{said}");
+        }
+    }
+}
+
+/// The files in `mem` with their texts, in order, with `*` for the tag of a conflict file.
+fn files_of(mem: &Path) -> Vec<(String, String)> {
+    let files = std::fs::read_dir(mem).unwrap().map(|e| e.unwrap().path());
+    let mut files: Vec<(String, String)> = files
+        .filter_map(|at| {
+            let name = at.file_name()?.to_str()?.to_string();
+            let name = match name.split_once(".conflict-") {
+                Some((of, _)) => format!("{of}.conflict-*.md"),
+                None => name,
+            };
+            Some((name, read(&at)?))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn texts(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(name, text): &(&str, &str)| (name.to_string(), text.to_string());
+    files.iter().map(owned).collect()
+}
+
+const INDEX_ONE: &str = "- [Notes](notes.md) - one\n";
+const INDEX_DAY: &str = "- [Notes](notes.md) - one\n- [Day](day.md) - a day's work\n";
+const INDEX_NEW: &str = "- [Notes](notes.md) - one\n- [New](new.md) - three\n";
+const INDEX_BOTH: &str =
+    "- [Notes](notes.md) - one\n- [Day](day.md) - a day's work\n- [New](new.md) - three\n";
+
+/// **Nothing is lost that a relay alone had** (decision 2026-10-04 §2.3, "Nothing is published
+/// before the channel was read"). The desktop is off, and the laptop's last hours of work go to
+/// the relay. The laptop is put back from a copy of before that, home and all, and a memory and
+/// the index are edited there: before its node runs, and again while it reaches no relay. What
+/// the relay has stands, the edit is beside it in a conflict file, and the index is merged: on
+/// the laptop, and on the desktop once it is on.
+#[test]
+fn what_a_relay_alone_had_is_kept_when_a_laptop_is_put_back() {
+    let mut all = PutBack::in_step(&[("MEMORY.md", INDEX_ONE), ("notes.md", "one\n")]);
+    all.copies(&["data", "home"], false);
+    all.desktop.stop();
+    all.laptop.start();
+    all.laptop_writes(&[("MEMORY.md", INDEX_DAY), ("notes.md", "a day's work\n")]);
+    all.copies(&["data", "home"], true);
+    all.relay.stop();
+    std::fs::write(all.at_laptop.join("notes.md"), "three\n").unwrap();
+    all.laptop.start();
+    wait_for("healthy", &[&all.laptop], 30, || healthy(&all.laptop));
+    // More than two cycles of the folder.
+    std::thread::sleep(Duration::from_secs(12));
+    std::fs::write(all.at_laptop.join("notes.md"), "three, and more\n").unwrap();
+    std::fs::write(all.at_laptop.join("MEMORY.md"), INDEX_NEW).unwrap();
+    std::thread::sleep(Duration::from_secs(12));
+    let said = all.laptop.cli(&["sync", "status"]);
+    assert!(
+        said.contains("waits for its channel from a relay"),
+        "{said}"
+    );
+    all.relay.start();
+    let files = [
+        ("MEMORY.md", INDEX_BOTH),
+        ("notes.conflict-*.md", "three, and more\n"),
+        ("notes.md", "a day's work\n"),
+    ];
+    all.comes_to("the laptop has both texts", |all| {
+        files_of(&all.at_laptop) == texts(&files)
+    });
+    all.desktop.start();
+    all.comes_to_files(&files);
+}
+
+/// The same with the desktop on, where `~/.cordelia` alone is put back, as before an upgrade
+/// that a person takes back. One memory was edited once since the copy, one twice, and one is
+/// left as it is.
+#[test]
+fn what_the_desktop_has_stands_when_a_laptop_is_put_back() {
+    let mut all = PutBack::in_step(&[
+        ("MEMORY.md", INDEX_ONE),
+        ("notes.md", "one\n"),
+        ("same.md", "one\n"),
+        ("twice.md", "one\n"),
+    ]);
+    all.copies(&["data"], false);
+    all.laptop.start();
+    all.laptop_writes(&[("twice.md", "two\n")]);
+    all.laptop_writes(&[
+        ("MEMORY.md", INDEX_DAY),
+        ("notes.md", "two\n"),
+        ("same.md", "two\n"),
+        ("twice.md", "two, and more\n"),
+    ]);
+    all.comes_to("the desktop has them", |all| {
+        files_of(&all.at_desktop) == files_of(&all.at_laptop)
+    });
+    all.copies(&["data"], true);
+    std::fs::write(all.at_laptop.join("MEMORY.md"), INDEX_NEW).unwrap();
+    std::fs::write(all.at_laptop.join("notes.md"), "three\n").unwrap();
+    std::fs::write(all.at_laptop.join("twice.md"), "three\n").unwrap();
+    all.laptop.start();
+    all.comes_to_files(&[
+        ("MEMORY.md", INDEX_BOTH),
+        ("notes.conflict-*.md", "three\n"),
+        ("notes.md", "two\n"),
+        ("same.md", "two\n"),
+        ("twice.conflict-*.md", "three\n"),
+        ("twice.md", "two, and more\n"),
+    ]);
+}
