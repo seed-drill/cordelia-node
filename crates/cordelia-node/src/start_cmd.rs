@@ -348,16 +348,8 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         tracing::info!(api = %api.display(), p2p_port, "starting node");
 
         // ── P2P transport ──────────────────────────────────────────
-        let p2p_bind = p2p_bind_addr(&config.network.listen_addr, p2p_port)?;
         let accepts_inbound = config.network.accepts_inbound();
-        let endpoint = if accepts_inbound {
-            cordelia_network::transport::create_endpoint(&identity_arc, p2p_bind)
-        } else {
-            // A personal node only dials out (decision 2026-09-30 §4.6):
-            // no listener, and whichever port the system gives it.
-            cordelia_network::transport::create_client_endpoint(&identity_arc, p2p_bind.ip())
-        }
-        .map_err(|e| anyhow::anyhow!("P2P transport: {e}"))?;
+        let endpoint = p2p_endpoint(&identity_arc, &config.network, p2p_port)?;
         let p2p_local = endpoint.local_addr()?;
         if accepts_inbound {
             tracing::info!(%p2p_local, "P2P endpoint listening");
@@ -436,10 +428,15 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
                     cordelia_node::device_entries::Clock::system(),
                 )
             });
+        // A device whose socket takes IPv4 and IPv6 dials a relay at both
+        // (decision 2026-12-31, rules 1 and 6). A relay's own dials have one
+        // address for each name.
+        let both = config.network.role == "personal" && p2p_local.is_ipv6();
         if !relays.is_empty() {
             tokio::spawn(p2p::keep_relays_resolved(
                 relays,
                 relay_addrs.clone(),
+                both,
                 reach.clone(),
             ));
         }
@@ -651,6 +648,31 @@ pub(crate) async fn run_until_stopped<S, P>(
         server: server_out,
         p2p: p2p_out,
     }
+}
+
+/// The endpoint of a node's P2P (QUIC) socket, as `[network]` has it.
+///
+/// A personal node only dials out (decision 2026-09-30 §4.6): it has no
+/// listener, and whichever port the system gives it. **Where `listen_addr`
+/// names no address, `0.0.0.0` as `init` writes it or `[::]`, it dials IPv4
+/// and IPv6** (decision 2026-12-31, rule 5): a network can have either one
+/// alone. An address that it names is kept. A node that listens has the socket
+/// that its configuration says: on `[::]` a personal node would be open to
+/// IPv6, where no home router hides it.
+pub(crate) fn p2p_endpoint(
+    identity: &NodeIdentity,
+    network: &config::NetworkConfig,
+    p2p_port: u16,
+) -> anyhow::Result<quinn::Endpoint> {
+    use cordelia_network::transport;
+    let bind = p2p_bind_addr(&network.listen_addr, p2p_port)?;
+    let dials_as_a_device = network.role == "personal" && bind.ip().is_unspecified();
+    match (network.accepts_inbound(), dials_as_a_device) {
+        (true, _) => transport::create_endpoint(identity, bind),
+        (false, true) => transport::create_client_endpoint_for_both(identity),
+        (false, false) => transport::create_client_endpoint(identity, bind.ip()),
+    }
+    .map_err(|e| anyhow::anyhow!("P2P transport: {e}"))
 }
 
 /// The address to bind the P2P (QUIC) socket to: the host of

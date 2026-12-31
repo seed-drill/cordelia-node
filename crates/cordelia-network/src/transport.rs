@@ -426,6 +426,45 @@ pub fn create_client_endpoint(
     Ok(endpoint)
 }
 
+/// [`create_client_endpoint`], bound to no address: it dials IPv4 and IPv6
+/// peers on one socket ([`socket_for_both`]). Where the system refuses that,
+/// it dials IPv4 alone (decision 2026-12-31, rule 5). Its own address says
+/// which: `[::]` where it is for both.
+pub fn create_client_endpoint_for_both(
+    identity: &NodeIdentity,
+) -> Result<Endpoint, TransportError> {
+    let mut endpoint = for_both_or_ipv4(socket_for_both)?;
+    endpoint.set_default_client_config(client_config(identity)?);
+    Ok(endpoint)
+}
+
+/// An endpoint on the socket that `both` opens, or where the system refuses
+/// that, on one for IPv4 alone.
+fn for_both_or_ipv4(
+    both: impl FnOnce() -> std::io::Result<std::net::UdpSocket>,
+) -> Result<Endpoint, TransportError> {
+    let made = both().map_err(TransportError::from);
+    made.and_then(|socket| endpoint_on(socket, None))
+        .or_else(|e| {
+            tracing::info!(error = %e, "no socket for IPv4 and IPv6 here: this node dials IPv4 alone");
+            endpoint_on(
+                dialling_socket((std::net::Ipv4Addr::UNSPECIFIED, 0).into())?,
+                None,
+            )
+        })
+}
+
+/// One socket for IPv4 and IPv6, at a port that the system gives. It is an
+/// error where the system has no IPv6, and where it gives an IPv6 socket
+/// that takes no IPv4: IPv4 is what most networks have.
+fn socket_for_both() -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_only_v6(false)?;
+    socket.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into())?;
+    Ok(socket.into())
+}
+
 /// The socket of an endpoint that only dials, bound to `addr` as quinn's
 /// `Endpoint::client` binds it: on an IPv6 address it is made dual-stack
 /// where the system allows, so that it can dial IPv4 peers too, whatever
@@ -1882,6 +1921,43 @@ mod tests {
         // Verify server saw client's identity
         let a_node_id = server.await.unwrap();
         assert_eq!(a_node_id, pk_a);
+    }
+
+    /// **A device dials IPv4 and IPv6 on one socket** (decision 2026-12-31,
+    /// rule 5): each of two endpoints, one at 127.0.0.1 and one at `[::1]`,
+    /// is reached from it. This machine must have an IPv6 loopback.
+    #[tokio::test]
+    async fn one_socket_dials_ipv4_and_ipv6() {
+        let device = NodeIdentity::generate().unwrap();
+        let client = create_client_endpoint_for_both(&device).unwrap();
+        assert!(client.local_addr().unwrap().is_ipv6());
+        for here in ["127.0.0.1:0", "[::1]:0"] {
+            let relay = NodeIdentity::generate().unwrap();
+            let relay = create_endpoint(&relay, here.parse().unwrap()).unwrap();
+            let at = relay.local_addr().unwrap();
+            let accepted = tokio::spawn(async move {
+                let conn = relay.accept().await.unwrap().await.unwrap();
+                conn.closed().await;
+            });
+            let dial = client.connect(at, "cordelia").unwrap();
+            let conn = tokio::time::timeout(Duration::from_secs(5), dial).await;
+            conn.expect("it was not reached")
+                .unwrap()
+                .close(0u32.into(), b"done");
+            accepted.await.unwrap();
+        }
+    }
+
+    /// Where the system refuses a socket for both, a device's socket is the
+    /// IPv4 one (decision 2026-12-31, rule 5).
+    #[tokio::test]
+    async fn with_no_socket_for_both_a_device_has_the_ipv4_one() {
+        let refused = || Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+        let endpoint = for_both_or_ipv4(refused).unwrap();
+        let at = endpoint.local_addr().unwrap();
+        assert!(at.is_ipv4() && at.ip().is_unspecified(), "{at}");
+        let both = socket_for_both().unwrap();
+        assert!(!socket2::SockRef::from(&both).only_v6().unwrap());
     }
 
     /// An endpoint that only dials out reaches a listening one, which sees

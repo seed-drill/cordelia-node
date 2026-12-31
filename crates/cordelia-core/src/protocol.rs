@@ -854,7 +854,9 @@ pub const SIGHTING_RETENTION_DAYS: i64 = 8;
 /// How often it tries instead while none of the names resolves: a node
 /// started before its network was up finds its relays soon after. It is
 /// also how often names are looked up while a relay that lacks the change
-/// has a name that does not resolve (decision 2026-10-19, rule 3).
+/// has a name that does not resolve (decision 2026-10-19, rule 3), and how
+/// often at most where a dial failed and no relay is connected (decision
+/// 2026-12-31, rule 4).
 pub const BOOTNODE_RESOLVE_RETRY_SECS: u64 = 30;
 
 // ── A channel from its secret (decision 2026-10-04) ──────────────────

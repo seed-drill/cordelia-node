@@ -11,6 +11,8 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use cordelia_core::protocol;
 use tracing::{debug, warn};
 
+use crate::connection::plain;
+
 /// The default relays' names (compiled into the binary).
 pub const FALLBACK_PEERS: &[&str] = protocol::FALLBACK_PEERS;
 
@@ -23,12 +25,30 @@ pub struct Relay {
     pub key: Option<[u8; 32]>,
 }
 
-/// A configured relay with its name resolved.
+/// A configured relay with its name resolved: **two addresses at most, the
+/// first IPv4 and the first IPv6 that the system gives for the name** (decision
+/// 2026-12-31, rule 1), each in its plain form ([`plain`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayAddr {
     pub host: String,
+    /// The address that is tried first: where the relay is connected, while
+    /// it is.
     pub addr: SocketAddr,
+    /// The address that is tried where the first does not connect.
+    pub other: Option<SocketAddr>,
     pub key: Option<[u8; 32]>,
+}
+
+impl RelayAddr {
+    /// Its addresses, in the order they are tried.
+    pub fn addresses(&self) -> impl Iterator<Item = SocketAddr> + use<> {
+        std::iter::once(self.addr).chain(self.other)
+    }
+
+    /// Whether `addr` is one of its addresses.
+    pub fn is_at(&self, addr: SocketAddr) -> bool {
+        self.addresses().any(|at| at == addr)
+    }
 }
 
 /// The key of a default relay, by the name it is dialled at.
@@ -99,27 +119,22 @@ fn relays_from(
         .collect()
 }
 
-/// Resolve the relays' names now, with the system resolver, one address
-/// per name. Names that do not resolve are skipped with a warning. Blocks;
-/// for startup.
+/// Resolve the relays' names now, with the system resolver, as
+/// [`resolve_relays`] does. Names that do not resolve are skipped with a
+/// warning. Blocks; for startup.
 ///
 /// **Every relay whose name resolves is kept** (decision 2026-10-17 §1),
 /// also one whose address is another's: only one key can answer at an
 /// address, so a relay there that was given another key fails its own
 /// handshake, and its status says so.
-pub fn resolve_relays_now(relays: &[Relay]) -> Vec<RelayAddr> {
+pub fn resolve_relays_now(relays: &[Relay], both: bool) -> Vec<RelayAddr> {
     let mut resolved: Vec<RelayAddr> = Vec::new();
     for relay in relays {
         match relay.host.to_socket_addrs() {
             Ok(addrs) => {
-                let addrs: Vec<SocketAddr> = addrs.collect();
-                if let Some(addr) = pick(&addrs) {
-                    debug!(host = %relay.host, %addr, "resolved relay");
-                    resolved.push(RelayAddr {
-                        host: relay.host.clone(),
-                        addr,
-                        key: relay.key,
-                    });
+                if let Some(relay) = at_addresses(relay, addrs, both) {
+                    debug!(host = %relay.host, addr = %relay.addr, other = ?relay.other, "resolved relay");
+                    resolved.push(relay);
                 }
             }
             Err(e) => warn!(host = %relay.host, error = %e, "relay name did not resolve"),
@@ -129,23 +144,20 @@ pub fn resolve_relays_now(relays: &[Relay]) -> Vec<RelayAddr> {
 }
 
 /// Resolve the relays' names with the system resolver (so `/etc/hosts`
-/// applies), one address per name. Names that do not resolve are skipped;
-/// that is expected while offline. Every relay whose name resolves is
-/// kept, as [`resolve_relays_now`] keeps it.
-pub async fn resolve_relays(relays: &[Relay]) -> Vec<RelayAddr> {
+/// applies). Names that do not resolve are skipped; that is expected while
+/// offline. Every relay whose name resolves is kept, as
+/// [`resolve_relays_now`] keeps it.
+///
+/// `both`: with an IPv4 and an IPv6 address each, where the name gives them
+/// ([`at_addresses`]). That is for a device whose socket takes both. Any
+/// other node has one address for each name.
+pub async fn resolve_relays(relays: &[Relay], both: bool) -> Vec<RelayAddr> {
     let timeout = std::time::Duration::from_secs(protocol::STREAM_TIMEOUT_SECS);
     let mut resolved: Vec<RelayAddr> = Vec::new();
     for relay in relays {
         match tokio::time::timeout(timeout, tokio::net::lookup_host(relay.host.as_str())).await {
             Ok(Ok(addrs)) => {
-                let addrs: Vec<SocketAddr> = addrs.collect();
-                if let Some(addr) = pick(&addrs) {
-                    resolved.push(RelayAddr {
-                        host: relay.host.clone(),
-                        addr,
-                        key: relay.key,
-                    });
-                }
+                resolved.extend(at_addresses(relay, addrs, both));
             }
             Ok(Err(e)) => debug!(host = %relay.host, error = %e, "relay name did not resolve"),
             Err(_) => debug!(host = %relay.host, "relay lookup timed out"),
@@ -154,30 +166,51 @@ pub async fn resolve_relays(relays: &[Relay]) -> Vec<RelayAddr> {
     resolved
 }
 
-/// One address for a name, IPv4 first: the P2P endpoint binds IPv4.
-fn pick(addrs: &[SocketAddr]) -> Option<SocketAddr> {
-    addrs
-        .iter()
-        .find(|a| a.is_ipv4())
-        .or_else(|| addrs.first())
-        .copied()
+/// `relay` with the addresses that are kept of `found`, those that the system
+/// gave for its name; `None` where it gave none. Each is in its plain form: a
+/// hosts file can give an IPv4 address written into IPv6.
+///
+/// - With `both`, the first IPv4 address, and the first IPv6 one (decision
+///   2026-12-31, rule 1).
+/// - Without, the first IPv4 address alone, and the first IPv6 one only where
+///   the name gives no IPv4 one (rule 6): with none left, the status would
+///   say that the name does not resolve.
+fn at_addresses(
+    relay: &Relay,
+    found: impl Iterator<Item = SocketAddr>,
+    both: bool,
+) -> Option<RelayAddr> {
+    let found: Vec<SocketAddr> = found.map(plain).collect();
+    let four = found.iter().find(|at| at.is_ipv4()).copied();
+    let six = found.iter().find(|at| at.is_ipv6()).copied();
+    Some(RelayAddr {
+        host: relay.host.clone(),
+        addr: four.or(six)?,
+        other: four.and(six).filter(|_| both),
+        key: relay.key,
+    })
 }
 
-/// The relays among `resolved` whose address is another's before them,
-/// each with the name of the first relay at that address: what the node
-/// says in its log when the addresses change (decision 2026-10-17 §1).
+/// The relays among `resolved` with an address that is another's before
+/// them, each with the name of the first relay at such an address: what the
+/// node says in its log when the addresses change (decision 2026-10-17 §1).
 pub fn sharing_an_address(resolved: &[RelayAddr]) -> Vec<(&str, &str)> {
     resolved
         .iter()
         .enumerate()
         .filter_map(|(at, relay)| {
-            let first = resolved[..at].iter().find(|r| r.addr == relay.addr)?;
+            let first = resolved[..at].iter().find(|r| share_an_address(r, relay))?;
             Some((relay.host.as_str(), first.host.as_str()))
         })
         .collect()
 }
 
-/// The relays among `resolved` given no key whose address is that of a
+/// Whether any address of one is an address of the other.
+fn share_an_address(one: &RelayAddr, other: &RelayAddr) -> bool {
+    one.addresses().any(|at| other.is_at(at))
+}
+
+/// The relays among `resolved` given no key with an address that is that of a
 /// relay given a key, each with the name of the first such relay: what the
 /// node warns of in its log when the addresses change. Such a relay is
 /// never taken for that one, and is not reached (decision 2026-10-17 §1).
@@ -188,7 +221,7 @@ pub fn keyless_at_keyed(resolved: &[RelayAddr]) -> Vec<(&str, &str)> {
         .filter_map(|relay| {
             let keyed = resolved
                 .iter()
-                .find(|r| r.key.is_some() && r.addr == relay.addr)?;
+                .find(|r| r.key.is_some() && share_an_address(r, relay))?;
             Some((relay.host.as_str(), keyed.host.as_str()))
         })
         .collect()
@@ -206,6 +239,7 @@ mod tests {
         let at = |host: &str, addr: &str, key: Option<[u8; 32]>| RelayAddr {
             host: host.into(),
             addr: addr.parse().unwrap(),
+            other: None,
             key,
         };
         let resolved = [
@@ -219,6 +253,55 @@ mod tests {
             keyless_at_keyed(&resolved),
             [("keyless.example:9474", "keyed.example:9474")]
         );
+    }
+
+    /// **A relay has two addresses at most** (decision 2026-12-31, rule 1): the
+    /// first IPv4 and the first IPv6 that the system gives, whatever their
+    /// order, IPv4 first, each in its plain form. A node that is to have one
+    /// has the IPv4 one, and the IPv6 one only where there is no other (rule
+    /// 6). So a name never comes to have none.
+    #[test]
+    fn a_relay_has_the_first_ipv4_and_the_first_ipv6_address_of_its_name() {
+        let relay = Relay {
+            host: "relay.example:9474".into(),
+            key: None,
+        };
+        let of = |found: &[&str], both: bool| -> Vec<String> {
+            let found = found.iter().map(|at| at.parse().unwrap());
+            let relay = at_addresses(&relay, found, both);
+            let at = relay.iter().flat_map(|relay| relay.addresses());
+            at.map(|at| at.to_string()).collect()
+        };
+        let (four, six) = ("203.0.113.7:9474", "[2001:db8::7]:9474");
+        let found = [six, "[2001:db8::8]:9474", four, "203.0.113.8:9474"];
+        assert_eq!(of(&found, true), [four, six]);
+        assert_eq!(of(&found, false), [four]);
+        assert_eq!(of(&["[::ffff:203.0.113.7]:9474", six], true), [four, six]);
+        assert_eq!(of(&[four], true), [four]);
+        for both in [true, false] {
+            assert_eq!(of(&[six], both), [six], "{both}");
+            assert!(of(&[], both).is_empty());
+        }
+    }
+
+    /// Two relays that have one of two addresses in common share it, for the
+    /// warnings (decision 2026-10-17 §1), whichever of theirs it is.
+    #[test]
+    fn relays_with_one_address_in_common_are_warned_of() {
+        let at = |host: &str, of: [&str; 2], key: Option<[u8; 32]>| RelayAddr {
+            host: host.into(),
+            addr: of[0].parse().unwrap(),
+            other: Some(of[1].parse().unwrap()),
+            key,
+        };
+        let resolved = [
+            at("keyed.example", ["127.0.0.1:1", "[::1]:1"], Some([7; 32])),
+            at("keyless.example", ["127.0.0.2:1", "[::1]:1"], None),
+            at("alone.example", ["127.0.0.3:1", "[::1]:3"], None),
+        ];
+        let pair = [("keyless.example", "keyed.example")];
+        assert_eq!(sharing_an_address(&resolved), pair);
+        assert_eq!(keyless_at_keyed(&resolved), pair);
     }
 
     fn key(n: u8) -> ([u8; 32], String) {
@@ -344,7 +427,7 @@ mod tests {
                 key: None,
             },
         ];
-        let resolved = resolve_relays_now(&relays);
+        let resolved = resolve_relays_now(&relays, true);
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved[0].addr, "127.0.0.1:9474".parse().unwrap());
         assert_eq!(resolved[0].key, Some(pk));
@@ -371,7 +454,10 @@ mod tests {
             at("127.0.0.1:9474", Some(two)),
             at("127.0.0.1:9474", None),
         ];
-        for resolved in [resolve_relays_now(&relays), resolve_relays(&relays).await] {
+        for resolved in [
+            resolve_relays_now(&relays, true),
+            resolve_relays(&relays, true).await,
+        ] {
             assert_eq!(resolved.len(), 4, "{resolved:?}");
             let keys: Vec<Option<[u8; 32]>> = resolved.iter().map(|r| r.key).collect();
             assert_eq!(keys, [Some(one), None, Some(two), None]);
@@ -384,7 +470,7 @@ mod tests {
                 [("127.0.0.1:9474", "127.0.0.1:9474"); 2]
             );
         }
-        assert!(sharing_an_address(&resolve_relays_now(&relays[..2])).is_empty());
+        assert!(sharing_an_address(&resolve_relays_now(&relays[..2], true)).is_empty());
     }
 
     #[tokio::test]
@@ -399,7 +485,7 @@ mod tests {
                 key: None,
             },
         ];
-        let resolved = resolve_relays(&relays).await;
+        let resolved = resolve_relays(&relays, true).await;
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].host, "127.0.0.1:9474");
         assert_eq!(resolved[0].addr, "127.0.0.1:9474".parse().unwrap());

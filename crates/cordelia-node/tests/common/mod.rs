@@ -613,6 +613,16 @@ impl Node {
         (answer.status, answer.json().unwrap_or_default())
     }
 
+    /// Have this node listen at the address `host` alone, before it is
+    /// started: a relay at `[::1]` answers at no IPv4 address.
+    pub fn listens_at(&self, host: &str) {
+        let config = std::fs::read_to_string(self.config()).unwrap();
+        let everywhere = format!("listen_addr = \"0.0.0.0:{}\"", self.p2p);
+        assert!(config.contains(&everywhere), "{config}");
+        let there = format!("listen_addr = \"{host}:{}\"", self.p2p);
+        std::fs::write(self.config(), config.replace(&everywhere, &there)).unwrap();
+    }
+
     /// Set `max_storage_bytes` for this node, before it is started: the
     /// most a relay's database may hold.
     pub fn max_storage_bytes(&self, bytes: u64) {
@@ -779,14 +789,51 @@ pub const NOWHERE: &str = "127.0.0.1:9";
 /// with it, and dials nothing for it.
 pub const NO_SUCH_NAME: &str = "a-relay-whose-name-does-not-resolve.invalid";
 
+/// The names that are this machine's, one of which gives an IPv4 and an
+/// IPv6 address on most machines ([`name_of_both`]). Whoever looks up a name
+/// under `localhost` is to find loopback addresses there (RFC 6761).
+const NAMES_OF_THIS_MACHINE: [&str; 2] = ["localhost", "relay.localhost"];
+
+/// A name that this machine's resolver gives 127.0.0.1 and ::1: a relay that
+/// a device is given by it has an IPv4 and an IPv6 address (issue #485).
+///
+/// It is `localhost` where the hosts file gives that name both, as on a Mac.
+/// Ubuntu's file, and so CI's, gives it 127.0.0.1 alone; there
+/// systemd-resolved gives both to any name under `localhost`. **A machine
+/// where neither name has both fails the test, which says what to do:** it is
+/// never passed in silence.
+pub fn name_of_both() -> &'static str {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+    let gives = |name: &str| -> Vec<IpAddr> {
+        let found = (name, 9u16).to_socket_addrs();
+        found.map_or(Vec::new(), |found| found.map(|at| at.ip()).collect())
+    };
+    let both = |name: &&str| {
+        let found = gives(name);
+        let has = |ip: IpAddr| found.contains(&ip);
+        has(Ipv4Addr::LOCALHOST.into()) && has(Ipv6Addr::LOCALHOST.into())
+    };
+    NAMES_OF_THIS_MACHINE
+        .into_iter()
+        .find(both)
+        .unwrap_or_else(|| {
+            panic!(
+                "no name of this machine gives 127.0.0.1 and ::1, so this test cannot run here: {:?}. \
+                 Add the line \"::1 localhost\" to /etc/hosts",
+                NAMES_OF_THIS_MACHINE.map(|name| (name, gives(name)))
+            )
+        })
+}
+
 /// A test node dials nothing that is not on this machine, whatever a test
 /// gives it: a loopback address with its port, read as the node first
-/// reads what it is given (so `[::1]:9474` is one, and `[127.0.0.1]:9`,
-/// which the node would take for a name, is not); or `localhost` where
-/// the machine's own resolver gives that name loopback addresses and no
-/// other. No other name is looked up to find out, so none passes,
-/// wherever it leads: but for [`NO_SUCH_NAME`], under which nothing can
-/// be looked up, and which so leads nowhere.
+/// reads what it is given (so `[::1]:9474` is one, and
+/// `[::ffff:127.0.0.1]:9474`, and `[127.0.0.1]:9`,
+/// which the node would take for a name, is not); or a name of
+/// [`NAMES_OF_THIS_MACHINE`] where the machine's own resolver gives that
+/// name loopback addresses and no other. No other name is looked up to find
+/// out, so none passes, wherever it leads: but for [`NO_SUCH_NAME`], under
+/// which nothing can be looked up, and which so leads nowhere.
 pub fn assert_on_this_machine(name: &str, addr: &str) {
     use std::net::{SocketAddr, ToSocketAddrs};
     if addr == NO_SUCH_NAME {
@@ -801,8 +848,8 @@ pub fn assert_on_this_machine(name: &str, addr: &str) {
     }
     let host = addr.rsplit_once(':').map_or(addr, |(host, _)| host);
     let here = match addr.parse::<SocketAddr>() {
-        Ok(literal) => literal.ip().is_loopback(),
-        Err(_) if host == "localhost" => addr
+        Ok(literal) => literal.ip().to_canonical().is_loopback(),
+        Err(_) if NAMES_OF_THIS_MACHINE.contains(&host) => addr
             .to_socket_addrs()
             .is_ok_and(|mut found| found.all(|a| a.ip().is_loopback())),
         Err(_) => false,

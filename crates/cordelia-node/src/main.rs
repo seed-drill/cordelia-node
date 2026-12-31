@@ -868,6 +868,46 @@ mod tests {
         assert!(p2p_bind_addr("no-such-host.invalid:9474", 9474).is_err());
     }
 
+    /// **A device dials IPv4 and IPv6 on one socket, whatever address `init`
+    /// wrote** (decision 2026-12-31, rule 5): `0.0.0.0` and `[::]` name none.
+    /// An address that `listen_addr` names is kept, and so is the socket of a
+    /// personal node that listens, and of a relay.
+    #[tokio::test]
+    async fn a_device_dials_ipv4_and_ipv6_unless_it_names_an_address() {
+        let identity = NodeIdentity::generate().unwrap();
+        // Where an endpoint of `[network]` so is bound, given a free port.
+        let at = |role: &str, listen: Option<bool>, addr: &str| {
+            let free = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+            let port = free.local_addr().unwrap().port();
+            drop(free);
+            let network = config::NetworkConfig {
+                role: role.into(),
+                listen,
+                listen_addr: addr.into(),
+                ..Config::default().network
+            };
+            let endpoint = p2p_endpoint(&identity, &network, port).unwrap();
+            (endpoint.local_addr().unwrap(), port)
+        };
+        for none_named in ["0.0.0.0:9474", "[::]:9474", ":9474"] {
+            let (at, _) = at("personal", None, none_named);
+            assert!(
+                at.is_ipv6() && at.ip().is_unspecified(),
+                "{none_named}: {at}"
+            );
+        }
+        for (role, listen) in [("personal", None), ("relay", Some(false))] {
+            assert_eq!(
+                at(role, listen, "127.0.0.1:9474").0.ip().to_string(),
+                "127.0.0.1"
+            );
+        }
+        for (role, listen) in [("personal", Some(true)), ("relay", None)] {
+            let (at, port) = at(role, listen, "0.0.0.0:9474");
+            assert_eq!(at.to_string(), format!("0.0.0.0:{port}"), "{role}");
+        }
+    }
+
     #[test]
     fn test_what_a_run_of_sync_claude_changed() {
         let settings = |v: serde_json::Value| v;
@@ -4021,6 +4061,10 @@ mod tests {
         ("a relay's key", "a relay's key is its setting's name"),
         ("relays' keys", "a relay's key is its setting's name"),
         (
+            "another key answered",
+            "a relay's key is its setting's name",
+        ),
+        (
             "is sealed, so nobody can read it",
             "a vault's own word for it, which `bao operator unseal` ends",
         ),
@@ -4993,6 +5037,18 @@ mod tests {
                 "fn storage_line(",
                 "fn format_bytes(",
                 "fn cmd_pubkey(",
+            ],
+        ),
+        // How each address of a relay ended, in the relay's line (decision
+        // 2026-12-31, rule 9).
+        (
+            "cordelia-node/src/p2p/relay_addresses.rs",
+            include_str!("p2p/relay_addresses.rs"),
+            &[
+                "fn each_address_says(",
+                "const ANOTHER_KEY_THERE:",
+                "const CLOSED_THERE:",
+                "const TIMED_OUT_THERE:",
             ],
         ),
         (

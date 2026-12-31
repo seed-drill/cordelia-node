@@ -5898,7 +5898,9 @@ fn a_change_ends_not_done_where_the_relay_it_reaches_refuses_it() {
 /// with the test's one relay under two names, one with another key: that
 /// one is never dialled while the other is connected, and each tick that
 /// passes it over is a failed attempt. The command ends at end 3, with
-/// S9's words for a relay that cannot be dialled.
+/// S9's words for a relay that cannot be dialled. (The second name is the
+/// first one's address written into IPv6. On some machines `localhost` has an
+/// address of its own too, and it would be dialled there.)
 #[test]
 #[ignore = "it waits out a relay's five minutes out of reach: about six minutes"]
 fn a_change_ends_not_done_where_the_other_relay_has_the_wrong_key_at_the_same_address() {
@@ -5906,7 +5908,7 @@ fn a_change_ends_not_done_where_the_other_relay_has_the_wrong_key_at_the_same_ad
     let another = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
     let another = cordelia_crypto::bech32::encode_public_key(&another.public_key()).unwrap();
     let right = format!("127.0.0.1:{}", relay.p2p);
-    let wrong = format!("localhost:{}", relay.p2p);
+    let wrong = format!("[::ffff:127.0.0.1]:{}", relay.p2p);
     let (laptop, words) = phrase_made_at(
         &relay,
         &[
