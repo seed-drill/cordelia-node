@@ -189,14 +189,18 @@ pub fn has(places: &Places, vault: &VaultName) -> Result<Has, Refusal> {
     places.checked()?;
     let (token_at, login_at) = (places.token(vault), places.login(vault));
     let (token, login) = (read(&token_at), read(&login_at));
-    for (read, file) in [(&token, token_at), (&login, login_at)] {
+    // What is odd about one of the two files, if anything is.
+    let odd = |read: &Result<_, NotRead>, file| {
         let vault = vault.clone();
-        return Ok(Has::Odd(match read.as_ref().err() {
-            Some(NotRead::ALink) => Refusal::ALink { vault, file },
-            Some(NotRead::NotAFile) => Refusal::NotAFile { vault, file },
-            Some(NotRead::NotAllowed | NotRead::Failed) => Refusal::NotReadable { vault, file },
-            Some(NotRead::NotThere | NotRead::TooLong) | None => continue,
-        }));
+        match read.as_ref().err()? {
+            NotRead::ALink => Some(Refusal::ALink { vault, file }),
+            NotRead::NotAFile => Some(Refusal::NotAFile { vault, file }),
+            NotRead::NotAllowed | NotRead::Failed => Some(Refusal::NotReadable { vault, file }),
+            NotRead::NotThere | NotRead::TooLong => None,
+        }
+    };
+    if let Some(why) = odd(&token, token_at).or_else(|| odd(&login, login_at)) {
+        return Ok(Has::Odd(why));
     }
     let gone = |read: &Result<_, NotRead>| read.as_ref().err() == Some(&NotRead::NotThere);
     if gone(&token) && gone(&login) {

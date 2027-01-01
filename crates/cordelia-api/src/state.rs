@@ -356,6 +356,8 @@ pub struct ReadingAt {
     /// How much it has sent of them all, as a relay counts it against a
     /// channel's cap.
     pub bytes: u64,
+    /// Whether it was not reached when it was last asked.
+    pub away: bool,
 }
 
 /// A recovery that this node is making, for as long as this is not
@@ -493,6 +495,9 @@ pub struct LeftAt {
     /// a recovery reads on at such a relay only where it handed enough in
     /// that time (decision 2026-10-17 (recovery), rule 14.6).
     pub out_of_time: bool,
+    /// Whether the relay was not reached when it was last asked: a recovery
+    /// does not read on there (rule 14.6).
+    pub away: bool,
 }
 
 /// What a command's work asks of the node through the door for a carry
@@ -947,6 +952,14 @@ impl OwnChannels {
         let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(at) = reading.iter_mut().find(|at| at.relay == relay) {
             at.done += 1;
+        }
+    }
+
+    /// The relay called `relay` was asked, and was not reached where `away`.
+    pub fn is_away_now(&self, relay: &str, away: bool) {
+        let mut reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = reading.iter_mut().find(|at| at.relay == relay) {
+            at.away = away;
         }
     }
 

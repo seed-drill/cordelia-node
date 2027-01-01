@@ -6717,6 +6717,7 @@ async fn a_turn_of_short_entries_is_one_page() {
         done: 0,
         of: 1,
         bytes: 0,
+        away: false,
     }]);
     let mut place = LeftPlace::START;
     let mut turns = Vec::new();
@@ -7991,7 +7992,7 @@ async fn a_read_with_places_of_its_own_reads_on_under_its_id_from_the_place_it_r
     let notes = device.channel("notes");
     // The relay hands one entry a page, without end.
     let entry = device.writes("notes", "a.md", "a text").to_wire();
-    relay.pulls(move |pull| {
+    relay.pulls(taking_a_moment(move |pull| {
         let after = if pull.mark == [9; 8] { pull.after } else { 0 };
         let entries = match pull.channel == notes {
             true => vec![entry.clone().into()],
@@ -8002,7 +8003,7 @@ async fn a_read_with_places_of_its_own_reads_on_under_its_id_from_the_place_it_r
             entries,
             mark: [9; 8],
         }
-    });
+    }));
     device.connects_to("relay", relay.port, relay.key).await;
     device.passes().await;
     // A second relay, which the device has not reached. (It is set up
@@ -8235,6 +8236,19 @@ fn without_end(held: Vec<([u8; 32], Vec<u8>)>) -> impl FnMut(&EntryPull) -> Entr
             entries,
             mark: [9; 8],
         }
+    }
+}
+
+/// `pulled`, where the stand-in takes a moment over each page. With pages
+/// that take no time, a fast machine has a read of half a second take all
+/// that a device takes from a relay in a minute
+/// (PUSH_BYTES_PER_PEER_PER_MINUTE), and leaves the next read none.
+fn taking_a_moment(
+    mut pulled: impl FnMut(&EntryPull) -> EntryPulled,
+) -> impl FnMut(&EntryPull) -> EntryPulled {
+    move |pull| {
+        std::thread::sleep(Duration::from_millis(10));
+        pulled(pull)
     }
 }
 
@@ -9082,7 +9096,7 @@ async fn a_round_whose_asker_has_gone_stops() {
     device.holds("notes");
     let notes = device.channel("notes");
     let entry = device.writes("notes", "a.md", "a text").to_wire();
-    relay.pulls(without_end(vec![(notes, entry)]));
+    relay.pulls(taking_a_moment(without_end(vec![(notes, entry)])));
     device.connects_to("relay", relay.port, relay.key).await;
     device.passes().await;
     let pulls = Arc::new(AtomicU64::new(0));

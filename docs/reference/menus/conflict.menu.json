@@ -4,6 +4,7 @@
   "tip": "Cordelia: memory: 1 conflict",
   "rows": [
     {
+      "id": "conflicts",
       "title": "Memory: 1 conflict",
       "level": "red",
       "rows": [
@@ -20,6 +21,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory syncs for 2 folders",
       "level": "red",
       "icon": "memory",
@@ -79,6 +81,7 @@
           "line": true
         },
         {
+          "id": "folders",
           "title": "1 other folder does not sync",
           "rows": [
             {
@@ -102,7 +105,8 @@
               "line": true
             },
             {
-              "title": "On your other devices"
+              "title": "On your other devices",
+              "heading": true
             },
             {
               "title": "lab-notes",
@@ -119,6 +123,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -128,6 +133,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "desktop, and also laptop",
       "rows": [
@@ -139,7 +145,8 @@
           }
         },
         {
-          "title": "Added since the last change"
+          "title": "Added since the last change",
+          "heading": true
         },
         {
           "title": "laptop",

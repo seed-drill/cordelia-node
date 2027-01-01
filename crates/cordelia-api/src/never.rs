@@ -221,13 +221,18 @@ impl RuledOut {
 /// once the list lets it go.
 pub fn refuses_its_name(held: &HeldFolder, home: Option<&Path>) -> String {
     let folder = from_home(Path::new(&held.folder), home);
+    let still_has = still_has(&folder, &held.name, &held.says);
+    format!("{NOTHING_MAPPED} {still_has} {}", held.why.way_on(home))
+}
+
+/// The same in two sentences, for whoever offers no mapping under the name
+/// `name`: that this device has something of `folder` under it, why it is not
+/// sent, as `says` has it, and how to remove it.
+pub fn still_has(folder: &str, name: &str, says: &str) -> String {
     format!(
-        "{NOTHING_MAPPED} This device still has something of {folder} under the name {}, and does \
-         not send it: {}. To remove it from this device, run cordelia sync unmap {}. {}",
-        held.name,
-        held.says,
-        shell_word(&held.name),
-        held.why.way_on(home)
+        "This device still has something of {folder} under the name {name}, and does not send it: \
+         {says}. To remove it from this device, run cordelia sync unmap {}.",
+        shell_word(name)
     )
 }
 
@@ -259,7 +264,7 @@ fn within(entry: &str, value: &str) -> bool {
 /// Whether the entry `entry` covers the name `name`: a name of a project
 /// goes by its path, **whatever the host is,** as a clone through an ssh
 /// alias has another. An entry that is a host alone goes by the host.
-fn covers_name(entry: &str, name: &str) -> bool {
+pub fn covers_name(entry: &str, name: &str) -> bool {
     if within(entry, name) {
         return true;
     }

@@ -4237,6 +4237,7 @@ mod tests {
                 "pub fn entry(",
                 "impl RuledOut {",
                 "pub fn refuses_its_name(",
+                "pub fn still_has(",
                 "pub fn rules_out(",
                 "pub fn shown(",
                 "pub fn change(",
@@ -4266,6 +4267,7 @@ mod tests {
             &[
                 "fn at_most(",
                 "const ABOUT_HOME",
+                "const NO_CHANNEL",
                 "const NOT_SET_UP",
                 "fn config_not_read(",
                 "fn full_status(",
@@ -4687,6 +4689,7 @@ mod tests {
                 "fn in_part(",
                 "fn made_all_reads(",
                 "const TOO_LITTLE",
+                "const NOT_REACHED",
                 "fn read_on(",
                 "fn read_as(",
                 "fn at_with_why(",

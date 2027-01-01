@@ -12,6 +12,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "No folder syncs",
       "level": "red",
       "icon": "memory",
@@ -51,6 +52,7 @@
           "line": true
         },
         {
+          "id": "folders",
           "title": "2 other folders do not sync",
           "rows": [
             {
@@ -71,6 +73,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -84,6 +87,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "rows": [

@@ -544,12 +544,12 @@ never held, comes in only under **a word that the phrase signed:**
 | `POST /api/v1/carry/from/look` | `{ "name": "lab", "from": ["desktop"] }`: read what `sync carry --from` looks at, for two minutes at most (decision 2026-10-17 §14, rule 14.13). Nothing is taken. Each of `from` names a removed key by the label that this device knew it by, or by the first six words of its key's fingerprint: `400` where it matches two removed keys, or none. With no `name` the lists of names are read. Answers `read`, what the reading is named by; `readings`, how many were made; `relays`, for each how many `bytes` it handed, how many of them it `sent` in this reading that it had not before, and whether it has `more`; `goes_on`, whether a relay that has more sent as much as one that keeps up does; and `may_go_on`, whether it sent anything. `{ "on": 7 }` reads on, from the place reached at each relay that has more. The node keeps the last three readings, each for an hour after it was last asked for: any other is `400`. `{ "found": 7 }` reads nothing, and answers what was found. With no name that is `devices`: each removed key that was named, or each that listed a name, with the names that it listed, those that this device does not have (`not_here`) and those that it lists too (`here`). With a name it is `signed`: each removed key that signed there, with its `key` (hex), `words` (the six), `shown` (the four that a device is shown by), `label` and `entries`. With keys named it also answers `keys`; `empty` (how many versions would go into slots where the new channel holds nothing); `above` (the files of which a version stands above one that the new channel holds); `held`, `higher`, `ties` and `deletes`; `has_folder` (whether a folder of this device's is mapped to the name); and `under`, the ID of the change entry that the device keeps, which the word is given under |
 | `POST /api/v1/carry/from` | `{ "word": { ... }, "read": 7 }`: take what the word allows of what that reading holds, and nothing beyond it. What was left is not read again: only the new channel is. Where that could be read at no relay nothing is taken, `kept` is true, and the same word and reading can be sent again. With no `read` the node makes one reading of its own. For each file the newest version among the named keys is judged once: it comes in where the new channel holds nothing in that slot, and above a version that it holds only for a file that the word names. A delete that a removed key signed is never taken. Answers as `/carry` does. Refused, with nothing taken: a word that does not hold; a key that the statement applied does not list as removed; and a file named to come in above a version, for a name that no folder of this device's is mapped to |
 | `POST /api/v1/carry/phrase/look` | `{ "name": "lab" }`: what `sync carry --phrase` is handed before it asks for the phrase. The device comes to hold the name, and fetches its new channel. Answers `entry`, the change entry that the device keeps (hex), whose part for the phrase the command opens in its own process, and `under`, its ID; `held`, the ID of the name's channel in each generation whose secret the device holds, which the plain command reads; `counts`, the keys that count; and `sessions`, each relay by its name with the value of its connection's session (hex, or null where it is not reached), over which the command makes its proofs |
-| `POST /api/v1/carry/read` | `{ "channel": "<hex>", "proofs": [{ "relay": "relay1.example:9474", "proof": "<hex>" }] }`: read, at each relay, a channel whose secret the node does not hold, with proofs that the command made. The node proves and pulls, and is handed no secret. It is how a command reads the phrase's own channel, and a channel of a generation that this device never held. With `"from": [{ "relay": "relay1.example:9474", "mark": "<hex>", "place": 4 }]`, the read goes on at each relay named from that place, and at any other from the start (decision 2026-10-17 §3.2). Answers `relays` (what is said of each, as above), `entries` (how many were handed), `reached` (for each relay where it read, whole or in part, the `mark` of the relay's holding and the `place` the read reached, which a later read is asked `from`) and `read`, what the reading is named by. A relay that is not in `reached` read nothing (it was not reached, refused the proof, or did not answer), and whoever asked keeps the place it had there. A relay that holds none of the channel says so to the proof (`not held`, and is not in `reached`); one that took the proof and holds none of the channel by the time of the pull answers under no mark, and is in `reached` as read `whole`, with a `mark` of all zeros and a `place` of 0: whoever reads on takes that as holding none. A place means something only with its mark: a relay whose holding has another mark reads from the start. A relay given two places is `400` |
+| `POST /api/v1/carry/read` | `{ "channel": "<hex>", "proofs": [{ "relay": "relay1.example:9474", "proof": "<hex>" }] }`: read, at each relay, a channel whose secret the node does not hold, with proofs that the command made. The node proves and pulls, and is handed no secret. It is how a command reads the phrase's own channel, and a channel of a generation that this device never held. With `"from": [{ "relay": "relay1.example:9474", "mark": "<hex>", "place": 4 }]`, the read goes on at each relay named from that place, and at any other from the start (decision 2026-10-17 §3.2). Answers `relays` (what is said of each, as above; and of one read in `part`, `out_of_time`: true where the time was over, and `away`: true where the relay was not reached when it was last asked, on which a recovery does not read on: rule 14.6 of that record), `entries` (how many were handed), `reached` (for each relay where it read, whole or in part, the `mark` of the relay's holding and the `place` the read reached, which a later read is asked `from`) and `read`, what the reading is named by. A relay that is not in `reached` read nothing (it was not reached, refused the proof, or did not answer), and whoever asked keeps the place it had there. A relay that holds none of the channel says so to the proof (`not held`, and is not in `reached`); one that took the proof and holds none of the channel by the time of the pull answers under no mark, and is in `reached` as read `whole`, with a `mark` of all zeros and a `place` of 0: whoever reads on takes that as holding none. A place means something only with its mark: a relay whose holding has another mark reads from the start. A relay given two places is `400` |
 | `POST /api/v1/carry/read/part` | `{ "read": 7, "from": 0 }`: a part of that reading, from the entry numbered `from`: as many entries as fit 512 KB (`CARRY_PART_MAX_BYTES`), each as hex of its bytes, and `next`, where the next part begins, or null. Only the last reading is kept: an older one is `400` |
 | `POST /api/v1/carry/handed` | `{ "word": { ... }, "versions": [{ "name": "notes.md", "rev": 7, "text": "...", "signer": "<hex>", "chain": ["<hex>"] }] }`: the versions that the command read in generations whose secret this device never held, in the clear. `text` is null for a delete, and `chain` is each link as hex, or null where the entry lacked its chain. Each is judged as `/carry` judges a version that the node read itself. One whose signer does not count is counted, and not taken. Answers as `/carry` does |
 | `POST /api/v1/recover/look` | What `cordelia recover` asks before anything else: `this_device`; `follows_a_phrase` (a recovery is refused where the device does); `making`, whether a recovery is being made here now; `recovered`, the number of the change that a recovery made here, or null, and `cut_off`, whether the node stopped before its look had ended; and `sessions`, each relay that the device is set up with, with the value of its connection's session. A relay with no session is not reached |
 | `POST /api/v1/recover/make` | `{ "entry": "<hex>", "from": ["<hex>"], "statement_key": "<hex>", "left": [{ "number": 3, "secret": "<hex>" }], "gone": [{ "key": "<hex>", "label": "laptop" }], "removed_apart": [], "still_have": [], "word": { ... } }`: the node's half of a recovery, in one transaction. `entry` is the change entry of the recovery's statement, which the command made; `from`, which may be left out, the change entries that it is made from, in hex, of which the machine notes whom they removed; `left` the secrets of the generation recovered from and of those before it, which the machine keeps as a device keeps a secret it left; `gone` the keys that the person said are gone, `hands` those of them that someone else may have, `removed_apart` the devices of the generation recovered from that another change the recovery read removed, of which nothing was asked (the recovery seals without both, and takes the acts in the person's lists of `gone` alone, decision 2026-10-24 rules 6 and 22), and `still_have` the devices that the person still has, each with the label it was shown by; `only_before`, which may be left out, how many of the word's names, the last ones, only the generations before list; `left_out`, which may be left out, how many names the person was shown that the look leaves out; and `word` the phrase's word for the look, under this very entry. The statement is applied, the names of the look but those that only the generations before list are held and listed in the new personal channel, and the node is woken: it shows the change entry to every relay before anything is carried. Answers `{ "change": <number> }`. The look is begun, and goes on after the answer. Refused with `400`, with nothing made, where no relay answers for any name within two minutes |
-| `POST /api/v1/recover/progress` | `{ "look": ... }`: how far the look is. While it runs: `change`, `finished: false`, `names` (how many it reads) and `read` (how many it has read). Once it has ended, also `carried` and `carried_names`; `held` and `higher`; `ties`; `not_read`, each name that could not be read to its end, with the `change` (the generation), the `relay` and how it was `read`; `relays`, how many the machine is set up with, and `short`, those of them that did not answer or sent too little; `taken_from`, each removed key that the look takes from; `not_held`, the names that only the generations before list and that this machine does not hold, since nothing came into them; `left_out`, as the command handed it, and `still_have`, whether the person said that they still have a device; `failed`; and `lacking`, for each removed key how many `versions` that key signed in what was read that the new channels lack, with the `names` they are in, its `key` and its `label`. `null` where this node has made no look since it started: one that was interrupted is not taken up again by itself |
+| `POST /api/v1/recover/progress` | `{ "look": ... }`: how far the look is. While it runs: `change`, `finished: false`, `names` (how many it reads) and `read` (how many it has read). Once it has ended, also `carried` and `carried_names`; `held` and `higher`; `ties`; `not_read`, each name that could not be read to its end, with the `change` (the generation), the `relay` and how it was `read`; `relays`, how many the machine is set up with, and `short`, those of them that did not answer or sent too little; `taken_from`, each removed key that the look takes from; `not_held`, the names that only the generations before list and that this machine does not hold, since nothing came into them; `left_out`, as the command handed it, and `still_have`, whether the person said that they still have a device; `failed`; and `lacking`, for each removed key how many `versions` that key signed in what was read that the new channels lack, with the `names` they are in, its `key` and its `label`. `null` where this node has made no look since it started: one that was interrupted is not taken up again by itself. Beside `look`, `reading` is how far a read that goes on for a command is, a relay each: its `relay`, how many channels are `done`, `of` how many, the `bytes` it sent, and `away`, whether it was not reached when it was last asked |
 
 **What binds what a command hands the node** (decision 2026-10-04 §16):
 
@@ -1051,8 +1051,8 @@ none, and with 409 where the node has another key.
 `cordelia menu --json` gives the whole menu: its rows, how each stands, and
 what a click does. A bar draws it and works nothing out (cordelia-node#50). The
 command makes it (`cordelia-node/src/menu.rs`), from what `cordelia status
---json` says and what the node says of the never-sync list, and compares
-nothing itself. There is no route for it: only the command can answer while the
+--json` says and what the node says of the never-sync list. It compares nothing
+itself, but a name that it makes up for a folder with none, with that list. There is no route for it: only the command can answer while the
 node is stopped.
 
 It holds no message's text, sender, time or ID, and no secret.
@@ -1062,13 +1062,16 @@ It holds no message's text, sender, time or ID, and no secret.
 | `schema` | 1. It goes up only for a break that security forces. A bar that meets a higher number says that it is too old |
 | `icon` | `red`, `amber`, `message`, `syncing`, `offline`, `stopped` or `synced`. A bar that does not know one draws `amber`, with the `tip` |
 | `tip` | The icon's words |
+| `in_part` | `true` where the node did not say everything in time: the rows lack what it did not say. Absent otherwise |
 | `rows` | The menu. A row can open `rows` of its own, and one of those can too, but no deeper |
 
 **A row:**
 
 | Field | What it is |
 |-------|------------|
+| `id` | What a bar knows a row that opens others by: `conflicts`, `memory`, `folders`, `never`, `relays`, `devices`, `repository:<identity>` or `channel:<name>`. It stays while the title's count and the row's place change. Only a row with `rows` has one, and no two in a menu have the same, but for two shared channels of one name. It is not shown |
 | `title`, `detail` | Its words, and its second line |
+| `heading` | `true` where the row only names the rows under it, down to the next `line` |
 | `checked` | A tick or a switch: on or off |
 | `level` | `red` or `amber`. A row that opens others has the gravest in them |
 | `icon` | `messages`, `memory` or `channel` |
@@ -1080,7 +1083,7 @@ It holds no message's text, sender, time or ID, and no secret.
 
 | Field | What the bar does |
 |-------|-------------------|
-| `run` | Runs `cordelia` with this list, with no shell, no terminal and no input. With `ask` beside it (`question`, `detail`, `yes`), only after a yes, and Cancel is the default. It then shows what the command printed, up to its first empty line: standard output where the exit code is 0, and standard error where it is not, since a refusal is printed there. `sync map` can take 210 seconds: a bar does not end it sooner |
+| `run` | Runs `cordelia` with this list, with no shell, no terminal and no input. With `ask` beside it (`question`, `detail`, `yes`), only after a yes, and Cancel is the default. `yes` is the button's text, of 14 letters at most. It then shows what the command printed, up to its first empty line: standard output where the exit code is 0, and standard error where it is not, since a refusal is printed there. `sync map` can take 210 seconds: a bar does not end it sooner |
 | `terminal` | Opens a terminal that runs `cordelia` with this list |
 | `copy` | Copies this text, and says what it copied |
 | `open` | Opens this file in the text editor, and never by what the file's name says it is |
@@ -1103,6 +1106,21 @@ takes an entry off asks a yes at a terminal (§3.18).
   nothing, and draws the row grey. So an older bar never skips a new question.
 - No field is ever taken away, and none comes to mean something else.
 
+**When a bar asks, and what it draws until an answer comes:**
+
+- **It asks every 10 seconds,** as its menu opens, and after a click.
+- **A list that a person has open stays open** while a row with its `id` is
+  there. A bar finds it by the `id`, and never by its title or its place.
+- **An answer with `in_part` and the icon `syncing`:** the bar draws its icon and
+  `tip`, and keeps the rows of the last menu that was whole, where it has one. The
+  command keeps nothing from one run to the next, so only the bar has them. With
+  any other icon the bar draws the rows that came: one of them can say what holds.
+- **No answer in 2 seconds:** the bar keeps the last menu, and its first row says
+  so. After one minute with no answer the icon is `amber`, since what the last one
+  said may no longer hold.
+- **Before the first answer** the icon is `stopped`, and `amber` once one did not
+  come.
+
 **The rest of the rules:**
 
 - **The texts are plain text.** Other people choose some of the names in them.
@@ -1111,13 +1129,18 @@ takes an entry off asks a yes at a terminal (§3.18).
   anything that another person chose, and never in a `title`.
 - **The answer comes within 1.5 seconds** (`MENU_ASKS_MILLIS`). What the node did
   not say in time is left out, and a row says that the node is busy. So is what
-  it answered with an error, unless it is held up. A bar that
-  has no answer in 2 seconds keeps the last menu, and its first row says so.
+  it answered with an error, unless it is held up.
 - **A node that is stopped, held up, not set up or of another version** is a menu
   too, and no error. Where the node would refuse a change, no row offers one but
   sync off. A configuration that cannot be read is a red menu.
 - **A folder that the never-sync list holds** says that it does not sync, and
   why, in the node's words. Its row unmaps it, with sync off too.
+- **A folder that the node is sure not to map** is not offered: the list has the
+  name that the menu would give it, or this device still has something under its
+  name of another folder that is on the list. Its row says why and what to do, and
+  does nothing.
+- **A repository whose list names no channel** says "No channel" and counts no
+  devices. What its row opens says how to stop following it.
 - **Each list has at most 50 rows** (`MENU_LIST_ROWS`), and then one that opens
   the whole of it in a terminal: `devices` for the devices, `peers` for the
   relays, `shared list` for the channels and their members, and `sync status` for

@@ -1267,8 +1267,9 @@ pub(crate) fn saying_who_is_waited_for<T>(
 
 /// What a command says while the node reads (decision 2026-10-17
 /// (recovery), rule 14.8): each relay that has not sent everything yet,
-/// with how much it has sent, and of how many of the channels all of it,
-/// `so_far` seconds after the read began, and how long it waits at most.
+/// with how much it has sent, of how many of the channels all of it, and
+/// whether it is not reached now, `so_far` seconds after the read began, and
+/// how long it waits at most.
 /// `None` where nothing is read now.
 fn waits_says(reading: &Value, so_far: u64, at_most: u64) -> Option<String> {
     let all: Vec<&Value> = reading.as_array()?.iter().collect();
@@ -1289,6 +1290,10 @@ fn waits_says(reading: &Value, so_far: u64, at_most: u64) -> Option<String> {
         if number(at, "of") > 1 {
             let (done, of) = (number(at, "done"), number(at, "of"));
             so_far.push(format!("{done} of {of} read"));
+        }
+        // One that is slow and one that is gone read the same otherwise.
+        if at["away"] == true {
+            so_far.push("not reached now".into());
         }
         let relay = text(at, "relay");
         match so_far.is_empty() {
@@ -2062,6 +2067,14 @@ mod tests {
         assert_eq!(
             waits_says(&json!([at("one", 0, 1), at("two", 0, 1)]), 10, 30).unwrap(),
             "  Cordelia waits for one, two: 10 seconds so far, 30 at most."
+        );
+        // One that is gone is told from one that is slow.
+        let mut gone = at("one", 1, 2);
+        gone["away"] = json!(true);
+        assert_eq!(
+            waits_says(&json!([gone]), 20, 120).unwrap(),
+            "  Cordelia waits for one (512 KB sent, 1 of 2 read, not reached now): 20 seconds so \
+             far, 120 at most."
         );
         assert_eq!(waits_says(&json!([at("one", 1, 1)]), 10, 30), None);
         assert_eq!(waits_says(&json!([]), 10, 30), None);

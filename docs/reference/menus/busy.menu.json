@@ -2,6 +2,7 @@
   "schema": 1,
   "icon": "syncing",
   "tip": "Cordelia: memory: the node is busy",
+  "in_part": true,
   "rows": [
     {
       "title": "The node is busy",

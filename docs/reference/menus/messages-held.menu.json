@@ -22,6 +22,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory syncs for 3 folders",
       "icon": "memory",
       "rows": [
@@ -98,6 +99,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -107,6 +109,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "rows": [
@@ -115,7 +118,8 @@
           "detail": "later super when city"
         },
         {
-          "title": "Added since the last change"
+          "title": "Added since the last change",
+          "heading": true
         },
         {
           "title": "laptop",

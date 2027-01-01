@@ -11,6 +11,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Not connected",
       "rows": [
         {

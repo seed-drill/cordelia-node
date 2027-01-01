@@ -569,8 +569,8 @@ impl ReadingOn {
     /// How a relay stands after the first round, of what the node said
     /// of it last, where it was asked in `readings` readings of that
     /// round. It is read on where it was read in part, the read moved on
-    /// from the start and brought as much as a relay has to hand
-    /// ([`too_little`]), and where its connection changed.
+    /// from the start and nothing speaks against it ([`not_read_on`]), and
+    /// where its connection changed.
     fn first(said: &Value, readings: u64) -> Self {
         let mut at = Self {
             relay: text(said, "relay").to_string(),
@@ -603,10 +603,9 @@ impl ReadingOn {
             && place
                 .as_ref()
                 .is_some_and(|(mark, next)| (mark.as_str(), *next) != (no_mark().as_str(), 0));
-        at.on = at.changed || (moved && !too_little(said));
-        if moved && !at.on {
-            at.why = Some(TOO_LITTLE.into());
-        }
+        let against = not_read_on(said).filter(|_| moved);
+        at.on = at.changed || (moved && against.is_none());
+        at.why = against.map(str::to_string).or(at.why);
         at.place = place;
         at
     }
@@ -618,7 +617,7 @@ impl ReadingOn {
     ///
     /// - **Read to its end** at a place under a mark: it stops there.
     /// - **Read in part, and the place moved on:** it is asked again,
-    ///   where it handed as much as a relay has to ([`too_little`]).
+    ///   where nothing speaks against it ([`not_read_on`]).
     /// - **Read in part, and the place did not move** (the round ended
     ///   before a page, or at a page of which nothing is an entry of the
     ///   channel): that is no progress, and it is not asked again.
@@ -680,8 +679,8 @@ impl ReadingOn {
             return self.in_part("it sent nothing more");
         }
         self.place = place;
-        if said.is_some_and(too_little) {
-            return self.in_part(TOO_LITTLE);
+        if let Some(why) = said.and_then(not_read_on) {
+            return self.in_part(why);
         }
         self.on = true;
         format!("  {}: {} MiB read so far.", self.relay, mib(self.bytes))
@@ -731,13 +730,24 @@ fn made_all_reads() -> String {
 /// Why a relay that hands too little in a reading is not read on.
 const TOO_LITTLE: &str = "it sends too little";
 
-/// Whether what the node said of a relay's reading in part is that it
-/// took all of its time and handed less than RECOVERY_READ_ON_MIN_BYTES
-/// (decision 2026-10-17 (recovery), rule 14.6): it is not read on. An entry
-/// that a relay hands twice counts once. A read that ended before its time,
-/// as where a connection was lost, is no slow relay's.
-fn too_little(said: &Value) -> bool {
-    said["out_of_time"] == true && bytes_handed(said) < RECOVERY_READ_ON_MIN_BYTES
+/// Why a relay that was away as a reading ended is not read on.
+const NOT_REACHED: &str = "it was not reached";
+
+/// Why a relay that was read in part, as the node said it, is not read on
+/// (decision 2026-10-17 (recovery), rule 14.6). `None` where it is.
+///
+/// - **It was away as the reading ended,** whatever it handed before: it was
+///   waited for until then. A node of an earlier version does not say so, and
+///   its relay counts as one that was there.
+/// - It took all of its time and handed less than
+///   RECOVERY_READ_ON_MIN_BYTES. An entry that a relay hands twice counts
+///   once. A read that ended before its time is no slow relay's.
+fn not_read_on(said: &Value) -> Option<&'static str> {
+    if said["away"] == true {
+        return Some(NOT_REACHED);
+    }
+    let little = said["out_of_time"] == true && bytes_handed(said) < RECOVERY_READ_ON_MIN_BYTES;
+    little.then_some(TOO_LITTLE)
 }
 
 /// The place that the node said a read reached at a relay: the mark and
@@ -763,9 +773,9 @@ fn place_of(said: &Value) -> Option<(String, u64)> {
 ///    round one line of each relay that it asked: how far it has read,
 ///    as a relay counts it against its cap.
 /// 3. **It stops at a relay that has handed the channel to its end or
-///    holds none of it, at one that was not reached in a round, at one
-///    where a round did not move the place, at one that handed too little
-///    in a round ([`too_little`]), and at one that has been asked in
+///    holds none of it, at one that was not reached in a round or as it
+///    ended, at one where a round did not move the place, at one that handed
+///    too little in a round ([`not_read_on`]), and at one that has been asked in
 ///    RECOVERY_READ_ON_READS rounds:** each relay has its own
 ///    count, so what one relay does never costs another a reading. **In a
 ///    round after the first, a relay whose connection changed is asked
@@ -6464,6 +6474,44 @@ mod tests {
             asked_for_the_lists_before(&read),
             (vec!["b".to_string()], Vec::new())
         );
+    }
+
+    /// **A relay that was away as a reading ended is not read on, and that is
+    /// the reason given** (decision 2026-10-17 (recovery), rule 14.6),
+    /// however much it handed before: a little, or as much as a relay has
+    /// to; in the first round, or in one after it.
+    #[test]
+    fn test_a_relay_that_was_away_as_a_reading_ended_is_not_read_on() {
+        let held = channel_of(9);
+        for bytes in [1024, 2 * RECOVERY_READ_ON_MIN_BYTES] {
+            let (_, said, asked, lines) = reads_on(|round, from| {
+                let of = |relay: &str, away: bool| {
+                    let (_, mut said) = hands(relay, &held, from, 3);
+                    (said["out_of_time"], said["bytes"]) = (json!(true), json!(bytes));
+                    if away {
+                        said["away"] = json!(true);
+                    } else {
+                        said["bytes"] = json!(RECOVERY_READ_ON_MIN_BYTES);
+                    }
+                    said
+                };
+                (Vec::new(), vec![of("a", round == 0), of("b", round == 1)])
+            });
+            let of_b = (asked_of(&["b"]), vec![place("b", 3)]);
+            assert_eq!(asked, [(None, vec![]), of_b]);
+            for said in &said {
+                assert_eq!(
+                    (&said["read"], &said["why"]),
+                    (&json!("part"), &json!("it was not reached"))
+                );
+            }
+            let last = lines.last().unwrap();
+            assert!(last.starts_with("  b: read in part, "), "{last}");
+            assert!(
+                last.ends_with(" MiB, because it was not reached."),
+                "{last}"
+            );
+        }
     }
 
     /// **The end of a channel is what the node says it is** (decision

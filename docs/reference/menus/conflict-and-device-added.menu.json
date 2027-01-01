@@ -4,6 +4,7 @@
   "tip": "Cordelia: memory: 1 conflict",
   "rows": [
     {
+      "id": "conflicts",
       "title": "Memory: 1 conflict",
       "level": "red",
       "rows": [
@@ -25,6 +26,7 @@
       "line": true
     },
     {
+      "id": "memory",
       "title": "Memory syncs for 1 folder",
       "level": "red",
       "icon": "memory",
@@ -86,6 +88,7 @@
       "line": true
     },
     {
+      "id": "relays",
       "title": "Connected",
       "rows": [
         {
@@ -95,6 +98,7 @@
       ]
     },
     {
+      "id": "devices",
       "title": "Your devices",
       "detail": "laptop, and also desktop",
       "level": "amber",
@@ -104,7 +108,8 @@
           "detail": "motion chalk pill use"
         },
         {
-          "title": "Added since the last change"
+          "title": "Added since the last change",
+          "heading": true
         },
         {
           "title": "laptop",
