@@ -1731,6 +1731,7 @@ mod tests {
                 { "key": "j", "label": "laptop", "words": "e f g h" },
                 { "key": "k", "label": "", "words": "i j k l" },
             ],
+            "secrets_to_change": [{ "key": "m", "label": "tablet", "words": "m n o p" }],
             // Two that a device which still counts had listed, and one
             // that only a device which counts no longer had.
             "names_not_listed": [
@@ -1806,6 +1807,7 @@ mod tests {
                 paused: Vec::new(),
                 reset_not_read: Vec::new(),
                 used_vaults: vec!["(e f g h) \"laptop\"".into(), "the device (i j k l)".into()],
+                could_open: vec!["(m n o p) \"tablet\"".into()],
             }
         );
 
@@ -4299,6 +4301,7 @@ mod tests {
                 "pub fn removed_holds_shared_says(",
                 "pub fn removed_holds_shared_summary(",
                 "pub fn used_vaults_says(",
+                "pub fn could_open_says(",
                 "pub fn repository_says(",
                 "pub fn detail(&self)",
                 "fn stopped_says(",
@@ -5448,6 +5451,9 @@ mod tests {
                 "const A_PERSON_SAYS_SO:",
                 "const STAYS:",
                 "const MARKED:",
+                "const STILL_READS:",
+                "fn are_they_changed(",
+                "fn to_change_lines(",
                 "fn is_it_done(",
                 "fn to_do_lines(",
                 "const CHECK_THAT_IT_ENDED:",
@@ -5472,6 +5478,7 @@ mod tests {
                 "const NOT_A_ROW:",
                 "const NOT_A_LOGIN:",
                 "const NOT_A_DEVICE:",
+                "const REMOVED_SINCE:",
                 "fn other_key_says(",
             ],
         ),

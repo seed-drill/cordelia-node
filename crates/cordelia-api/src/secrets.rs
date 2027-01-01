@@ -34,6 +34,7 @@ use crate::error::ApiError;
 use crate::held;
 use crate::leaks::{self, Given, Row, Whose, Why};
 use crate::look;
+use crate::native_lock::to_change;
 use crate::native_lock::values::{self, Change, InItsPlace};
 use crate::person::PersonError;
 use crate::secret_devices::{self, AtAPlace};
@@ -154,9 +155,13 @@ pub struct Known {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct IsDone {
-    /// The device that the person was shown, by its key as `to-do` gave it.
-    pub device: String,
+pub enum IsDone {
+    /// At the vaults, for the device that the person was shown, by its key as `to-do` gave it.
+    #[serde(rename = "device")]
+    Device(String),
+    /// Every value that Cordelia keeps itself, by what `to-do` gave as `since`.
+    #[serde(rename = "kept_since")]
+    KeptSince(i64),
 }
 
 /// What the leak check is to know values by (rule 7): a row of each, and
@@ -649,6 +654,34 @@ pub fn used_by_the_removed(conn: &Connection) -> Result<Vec<Value>, PersonError>
     shown.map(|shown| Ok(json!(shown?))).collect()
 }
 
+/// Each device that the person removed here and that could open the secrets that Cordelia keeps
+/// itself, until they say that each of those is changed (decision 2026-12-22 (native lock), rule
+/// 6): what a status says, and what a change of devices ends with.
+pub fn could_be_opened_by(conn: &Connection) -> Result<Vec<Value>, PersonError> {
+    let devices = to_change::devices(conn)?.into_iter();
+    let shown = devices.map(|(device, _)| look::device_shown(conn, &device));
+    shown.map(|shown| Ok(json!(shown?))).collect()
+}
+
+/// What is to be changed of those, as `to-do` answers it: null where nothing is.
+fn kept_to_change(state: &AppState, conn: &Connection) -> Result<Value, PersonError> {
+    let Some(all) = to_change::list(conn, &state.identity.public_key())? else {
+        return Ok(Value::Null);
+    };
+    let devices = all.devices.iter().map(|(device, removed_at)| {
+        let device = look::device_shown(conn, device)?;
+        Ok(json!({ "device": device, "removed_at": removed_at }))
+    });
+    let names = all.names.iter();
+    let names = names.map(|(name, is_here)| json!({ "name": name.as_str(), "is_here": is_here }));
+    Ok(json!({
+        "since": all.since, "is_reading": all.is_reading,
+        "devices": devices.collect::<Result<Vec<_>, PersonError>>()?,
+        "names": names.collect::<Vec<_>>(),
+        "removed_there": all.removed_there.iter().map(SecretName::as_str).collect::<Vec<_>>(),
+    }))
+}
+
 /// `POST /api/v1/secrets/to-do`: what this device knows of for each removed device. It
 /// is answered with secrets off too (rule 10).
 pub async fn to_do(
@@ -696,7 +729,8 @@ pub async fn to_do(
     }
     let lacks = cordelia_storage::secret_devices::is_full(&db).map_err(PersonError::from);
     let lacks = lacks.map_err(refused)?;
-    Ok(HttpResponse::Ok().json(json!({ "devices": devices, "lacks": lacks })))
+    let kept = kept_to_change(&state, &db).map_err(refused)?;
+    Ok(HttpResponse::Ok().json(json!({ "devices": devices, "lacks": lacks, "kept": kept })))
 }
 
 /// `POST /api/v1/secrets/done`: a person says that all is done for a device that they
@@ -708,8 +742,18 @@ pub async fn is_done(
     asked: web::Json<IsDone>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
+    let device = match asked.into_inner() {
+        IsDone::Device(device) => device,
+        IsDone::KeptSince(since) => {
+            let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            return match to_change::done(&db, since).map_err(refused)? {
+                true => done(Done::Yes),
+                false => Err(ApiError::Conflict(REMOVED_SINCE.into())),
+            };
+        }
+    };
     let device =
-        decode_public_key(&asked.device).map_err(|_| ApiError::BadRequest(NOT_A_DEVICE.into()))?;
+        decode_public_key(&device).map_err(|_| ApiError::BadRequest(NOT_A_DEVICE.into()))?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let marked = cordelia_storage::secret_devices::done(&db, &device, now());
     marked.map_err(|e| refused(PersonError::from(e)))?;
@@ -717,6 +761,10 @@ pub async fn is_done(
 }
 
 const NOT_A_DEVICE: &str = "That is not a device ID.";
+
+/// Said where the list is another one than the person was shown.
+const REMOVED_SINCE: &str =
+    "This list changed since you saw it. Run cordelia secret removed again.";
 
 /// `POST /api/v1/secrets/stopped`: each memory file that a secret's value
 /// stops, and whose value it is. It is answered with secrets off too.
@@ -1533,7 +1581,7 @@ mod tests {
         let (status, answer) = asks(&node, "to-do", json!({})).await;
         let one = json!([{ "name": "github", "at": at("a"), "gone": false }]);
         let is = json!({
-            "lacks": false,
+            "lacks": false, "kept": null,
             "devices": [{
                 "device": laptop, "asks": true, "removed_at": removed_at,
                 "vaults": [{
@@ -1561,6 +1609,48 @@ mod tests {
         );
         assert!(used().is_empty());
         let (_, answer) = asks(&node, "to-do", json!({})).await;
-        assert_eq!(answer, json!({ "devices": [], "lacks": false }));
+        assert_eq!(
+            answer,
+            json!({ "devices": [], "lacks": false, "kept": null })
+        );
+
+        // The same where the laptop could open the secrets that Cordelia keeps: one yes for all of
+        // them, to the list that was shown.
+        let could_open = || could_be_opened_by(&node.db.lock().unwrap()).unwrap();
+        assert!(could_open().is_empty());
+        let key = decode_public_key(&laptop.key).unwrap();
+        let name = SecretName::of("github-token").unwrap();
+        let opener = crate::native_lock::GoneOpener {
+            device: key,
+            key: None,
+        };
+        to_change::removed(&node.db.lock().unwrap(), &[opener], 1_000).unwrap();
+        to_change::left_out(&node.db.lock().unwrap(), [name], []).unwrap();
+        assert_eq!(could_open(), [json!(laptop)]);
+        let (_, answer) = asks(&node, "to-do", json!({})).await;
+        let is = json!({
+            "since": 1_000, "is_reading": false,
+            "devices": [{ "device": laptop, "removed_at": 1_000 }],
+            "names": [{ "name": "github-token", "is_here": false }], "removed_there": [],
+        });
+        assert_eq!(answer["kept"], is);
+        // Not to another list, and not while a recovery still reads what there is.
+        let pending = cordelia_storage::meta::PERSON_LOOK_PENDING;
+        cordelia_storage::meta::set(&node.db.lock().unwrap(), pending, "1").unwrap();
+        for since in [1_000, 999] {
+            let (status, says) = asks(&node, "done", json!({ "kept_since": since })).await;
+            assert_eq!((status, could_open().len()), (409, 1), "{says}");
+            assert!(says.to_string().contains(REMOVED_SINCE), "{says}");
+            cordelia_storage::meta::remove(&node.db.lock().unwrap(), pending).unwrap();
+        }
+        for not_one in [
+            json!({}),
+            json!({ "device": laptop.key, "kept_since": 1_000 }),
+        ] {
+            assert_eq!(asks(&node, "done", not_one).await.0, 400);
+        }
+        let done = json!({ "kept_since": 1_000 });
+        assert_eq!(asks(&node, "done", done).await, (200, json!({})));
+        assert!(could_open().is_empty());
     }
 }

@@ -114,7 +114,7 @@ use cordelia_storage::meta;
 use cordelia_storage::person::{self as held_rows, Following, KeptAddition, Person, State};
 use cordelia_storage::sync_state;
 
-use crate::native_lock::{Lock, Takes};
+use crate::native_lock::{Lock, Takes, to_change};
 
 /// Why something was not done with what a device holds of its person.
 #[derive(Debug, thiserror::Error)]
@@ -3259,6 +3259,31 @@ fn come_to(
         let to_come = (&to, statement);
         applied.secrets =
             secrets_come_along(conn, &carry, (&from, to_come), &counting, &removes, &cuts)?;
+        // And of the values that Cordelia keeps itself, where a device that could open them is
+        // gone by the person's own change here (decision 2026-12-22 (native lock), rule 6): also
+        // where the secrets did not come along.
+        let is_own = statement.maker == own;
+        let noted = by_itself(conn, || match &applied.secrets {
+            Some(takes) => {
+                let openers = takes.openers.iter().filter(|_| is_own);
+                to_change::removed(conn, &openers.copied().collect::<Vec<_>>(), now)?;
+                to_change::taken(conn, takes, is_own)
+            }
+            None if is_own => {
+                let secret = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
+                let lock = Lock {
+                    phrase_key: statement.phrase_key,
+                    secret: &secret,
+                    number: from.number,
+                    counting: &counting,
+                };
+                to_change::removed(conn, &lock.openers_that_go(conn, statement)?, now)
+            }
+            None => Ok(()),
+        })?;
+        if let Err(e) = noted {
+            tracing::error!(error = %e, "secrets: could not note what is to be changed");
+        }
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
         // every old channel's does, and what was kept of each relay for it.

@@ -37,6 +37,7 @@ pub(crate) fn memory_and_shared(
     without.devices.reset_not_read.clear();
     without.devices.repository_ambers.clear();
     without.devices.used_vaults.clear();
+    without.devices.could_open.clear();
     without.held_pairs = 0;
     (indicator::shown(&without), shared, notes)
 }
@@ -83,7 +84,8 @@ pub(crate) fn messages_held(facts: &indicator::Facts) -> Option<indicator::Holds
 }
 
 /// The hold of the removed devices that may have used a vault (decision 2026-12-22
-/// (secrets), rule 9), where it holds: on a line of its own, `Secrets:`.
+/// (secrets), rule 9), or that could open the secrets that Cordelia keeps (the native lock's
+/// rule 6), where it holds: on a line of its own, `Secrets:`.
 pub(crate) fn vaults_held(facts: &indicator::Facts) -> Option<indicator::Holds> {
     let mut holds = indicator::shown(facts).holds.into_iter();
     holds.find(|holds| holds.what == indicator::USED_VAULTS_HOLD)
@@ -1149,15 +1151,17 @@ pub(crate) fn devices_facts(person: &serde_json::Value, now: i64) -> indicator::
         reset_by_its_maker: Vec::new(),
         paused: Vec::new(),
         reset_not_read: Vec::new(),
-        used_vaults: used_vaults(person),
+        used_vaults: removed_devices(person, "secrets_to_do"),
+        could_open: removed_devices(person, "secrets_to_change"),
     }
 }
 
-/// Each device that the person removed here and that may have used a vault, as the
-/// node's look gives it (decision 2026-12-22 (secrets), rule 9), until they say that
-/// all is done.
-pub(crate) fn used_vaults(person: &serde_json::Value) -> Vec<String> {
-    let devices = person["secrets_to_do"].as_array().into_iter().flatten();
+/// Each device under `field` of the node's look, as a person is shown it: one that they removed
+/// here and that may have used a vault (decision 2026-12-22 (secrets), rule 9), or that could
+/// open the secrets that Cordelia keeps (the native lock's rule 6), until they say that all is
+/// done.
+pub(crate) fn removed_devices(person: &serde_json::Value, field: &str) -> Vec<String> {
+    let devices = person[field].as_array().into_iter().flatten();
     let text = |device: &serde_json::Value, field: &str| {
         device[field].as_str().unwrap_or_default().to_string()
     };

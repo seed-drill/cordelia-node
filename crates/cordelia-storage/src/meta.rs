@@ -63,6 +63,12 @@ pub const SECRET_OPENER: &str = "secret.opener";
 /// until they are carried, or until the change is forgotten.
 pub const SECRETS_NOT_CARRIED: &str = "secrets.not_carried";
 
+/// What is to be changed since the person removed a device here that could open the secrets
+/// that Cordelia keeps itself, as JSON (decision 2026-12-22 (native lock), rule 6): when, which
+/// devices, and the names whose value did not come along. It goes once a person says that all
+/// of it is done, and where the device leaves its phrase.
+pub const SECRETS_TO_CHANGE: &str = "secrets.to_change";
+
 /// RFC 3339 time of the last sync cycle that sent or received a memory.
 pub const SYNC_CLAUDE_LAST_CHANGE: &str = "sync.claude.last_change";
 

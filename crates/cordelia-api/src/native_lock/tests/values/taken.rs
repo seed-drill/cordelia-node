@@ -102,10 +102,16 @@ fn what_a_person_is_told_of_a_change_is_what_it_takes() {
             back("taken-away", Then::TheValueAgain),
         ],
         past: Vec::new(),
+        openers: Vec::new(),
+        removed_there: vec![name("taken-away")],
     };
     let removes = prepared(&s, 0, &[0, 1], &[2]);
     assert_eq!(sorted(told(&s, 0, &removes, 0)), all);
-    assert_eq!(told(&s, 0, &removes, 660), Takes::default());
+    let nothing = Takes {
+        removed_there: all.removed_there.clone(),
+        ..Takes::default()
+    };
+    assert_eq!(told(&s, 0, &removes, 660), nothing);
     let renews = prepared(&s, 0, &[0, 1, 2], &[]);
     assert_eq!(told(&s, 0, &renews, 0), Takes::default());
 

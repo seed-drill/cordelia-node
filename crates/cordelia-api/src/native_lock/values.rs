@@ -79,7 +79,7 @@ pub struct AsOpener {
 /// a thief can have filled some 1,800 places, and each is opened and its signatures checked.
 pub struct Seen {
     /// Of the phrase that the device follows.
-    phrase_key: [u8; 32],
+    pub(super) phrase_key: [u8; 32],
     own: [u8; 32],
     /// What this device's chip keeps, where it was set up.
     its: Option<ItsBlock>,
@@ -183,10 +183,18 @@ impl Seen {
     }
 
     /// Every value, those that this device set first.
-    fn values(&self) -> impl Iterator<Item = (SecretName, Under, &Held)> {
+    pub(super) fn values(&self) -> impl Iterator<Item = (SecretName, Under, &Held)> {
         self.all.iter().filter_map(|held| {
             let under = Under::of(held).filter(|it| !it.is_removed)?;
             Some((secret_of(&held.version.name)?, under, held))
+        })
+    }
+
+    /// Every name that was removed, and is not forgotten yet.
+    pub(super) fn removed_names(&self) -> impl Iterator<Item = (SecretName, Under)> {
+        self.all.iter().filter_map(|held| {
+            let under = Under::of(held).filter(|it| it.is_removed)?;
+            Some((secret_of(&held.version.name)?, under))
         })
     }
 

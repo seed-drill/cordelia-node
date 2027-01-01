@@ -651,6 +651,10 @@ fn ten_minutes_later_a_removal_takes_no_secret() {
         node.start_given(&later);
         wait_for("healthy", &[node], 30, || healthy(node));
     }
+    // A value is set below, and that needs a clock that the relay checked.
+    wait_for("connected", &[&person.relay, &new], 60, || {
+        has_hot_peer(&new)
+    });
     let mut at = removes_the_old(&person, &new, &later);
     at.types("yes");
     at.says(ASKS_THE_PHRASE).types(&person.words);
@@ -661,6 +665,45 @@ fn ten_minutes_later_a_removal_takes_no_secret() {
     let ran = runs(&new, &chip, &["T=github-token"], &["true"]);
     let why = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{why}");
+
+    // Whoever has the old laptop can have read both. The removal ends with that, the status
+    // holds it, and the list is there until each is set again and the person says so.
+    let words = "\"laptop\" could open your secrets until you removed it. To see which to change, \
+                 run cordelia secret removed.";
+    at.says(words);
+    let holds = |new: &Node| -> Option<serde_json::Value> {
+        let status = new.cli(&["status", "--json"]);
+        let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+        let mut holds = status["holds"].as_array().unwrap().iter();
+        holds
+            .find(|one| one["what"] == "secrets_removed_device")
+            .cloned()
+    };
+    let held = holds(&new).unwrap();
+    assert!(held["says"].as_str().unwrap().ends_with(words), "{held}");
+    assert_eq!(held["command"], "cordelia secret removed");
+    let list = new.cli(&["secret", "removed"]);
+    println!("{list}");
+    for line in ["     github-token\n", "     npm-token\n"] {
+        assert!(list.contains(line), "{line}: {list}");
+    }
+    let mut sets = self::at(&new, &chip, &["secret", "set", NAME]);
+    sets.says("Type yes to go on").types("yes");
+    sets.says(ASKS).types("a new value");
+    sets.done();
+    let mut asks = new.at_terminal_given(&later, &["secret", "removed"]);
+    asks.says("npm-token")
+        .says("can nobody else have it?")
+        .types("yes");
+    let said = asks.done();
+    assert!(!said.contains("github-token"), "{said}");
+    assert!(
+        said.contains("This device reminds you of it no more."),
+        "{said}"
+    );
+    assert_eq!(holds(&new), None);
+    let said = new.cli(&["secret", "removed"]);
+    assert!(said.contains("knows of nothing to do"), "{said}");
     drop(at);
 }
 
