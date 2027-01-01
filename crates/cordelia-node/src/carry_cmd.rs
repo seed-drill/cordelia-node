@@ -71,7 +71,7 @@ use cordelia_api::change::read_with;
 use cordelia_api::person::PersonError;
 use cordelia_core::protocol::{
     CARRY_FIRST_MAX_SECS, CARRY_HANDED_MAX_BYTES, CARRY_PROOFS_MADE_AGAIN, CARRY_READ_MAX_SECS,
-    SECRETS_CHANNEL_NAME,
+    SECRET_VALUE_PREFIX, SECRETS_CHANNEL_NAME,
 };
 use cordelia_crypto::entry::{CheckedEntry, Entry};
 use cordelia_crypto::identity::NodeIdentity;
@@ -771,7 +771,12 @@ impl Found {
             counted(self.empty, "version")
         ));
         if !self.above.is_empty() {
-            let files: Vec<String> = self.above.iter().map(|file| file_shown(file)).collect();
+            let is_of_secrets = name == SECRETS_CHANNEL_NAME;
+            let files: Vec<String> = self
+                .above
+                .iter()
+                .map(|file| in_a_list(&name, file))
+                .collect();
             lines.push(format!(
                 "  {} newer than the version in the new channel: {}.",
                 match files.len() {
@@ -781,6 +786,8 @@ impl Found {
                 files.join(", ")
             ));
             lines.push(match self.has_folder {
+                // No folder can have these.
+                _ if is_of_secrets => format!("    {}", SET_IT_AGAIN[files.len().min(2) - 1]),
                 true => "    Those come in only after a second yes, which names them.".to_string(),
                 false => format!(
                     "    Those are not copied in. No folder of this device is mapped to {name}, \
@@ -842,6 +849,23 @@ impl Found {
         );
         lines
     }
+}
+
+/// What a person does to have a secret of which a newer value is not copied in, and several. It
+/// stands in no folder, so nothing can be mapped for it.
+const SET_IT_AGAIN: [&str; 2] = [
+    "To have it, set it again.",
+    "To have one of them, set it again.",
+];
+
+/// A file of `name` as a list shows it, and a secret that Cordelia keeps itself by its own name.
+fn in_a_list(name: &str, file: &str) -> String {
+    let of_a_secret = file.strip_prefix(SECRET_VALUE_PREFIX);
+    file_shown(
+        of_a_secret
+            .filter(|_| name == SECRETS_CHANNEL_NAME)
+            .unwrap_or(file),
+    )
 }
 
 /// Each removed key that signed in the generations that were read, with
@@ -1848,22 +1872,22 @@ pub(crate) fn carried_lines(done: &Value) -> Vec<String> {
     }
     let above: Vec<String> = list(done, "above")
         .filter_map(Value::as_str)
-        .map(file_shown)
+        .map(|file| in_a_list(&name, file))
         .collect();
     if !above.is_empty() {
+        let then = match (name == SECRETS_CHANNEL_NAME, above.len()) {
+            (true, n) => SET_IT_AGAIN[n.min(2) - 1],
+            (false, 1) => "It comes in only after a second yes, for a name with a folder here.",
+            (false, _) => "They come in only after a second yes, for a name with a folder here.",
+        };
         lines.push(format!(
-            "  {} left out: {}. {} newer than the version in the new channel. {} in only after a \
-             second yes, for a name with a folder here.",
+            "  {} left out: {}. {} newer than the version in the new channel. {then}",
             counted(above.len(), "version"),
             above.join(", "),
             match above.len() {
                 1 => "It is",
                 _ => "They are",
             },
-            match above.len() {
-                1 => "It comes",
-                _ => "They come",
-            }
         ));
     }
     if number("deletes") > 0 {
@@ -2338,6 +2362,25 @@ mod tests {
         assert!(all.contains("1 version is newer than the version"), "{all}");
         assert!(all.contains("Those are not copied in. No folder"), "{all}");
         assert!(!all.contains("second yes"), "{all}");
+        // A secret stands in no folder: it is set again.
+        let secrets = |above: Value| {
+            let found = Found::of(&found(above, false)).unwrap();
+            found.lines(SECRETS_CHANNEL_NAME).join("\n")
+        };
+        let all = secrets(json!(["value/github-token"]));
+        assert!(
+            all.contains(
+                "1 version is newer than the version in the new channel: github-token.\n    To \
+                 have it, set it again.\n"
+            ),
+            "{all}"
+        );
+        assert!(!all.contains("folder"), "{all}");
+        let all = secrets(json!(["value/a", "b"]));
+        assert!(
+            all.contains(": a, b.\n    To have one of them, set it again.\n"),
+            "{all}"
+        );
         // Two keys: the newest version of each file among them.
         let mut two = found(json!([]), true);
         two["keys"]
@@ -2962,6 +3005,18 @@ mod tests {
             "{all}"
         );
         assert!(all.contains("It comes in only after a second yes"), "{all}");
+        let mut of_secrets = one.clone();
+        of_secrets["name"] = SECRETS_CHANNEL_NAME.into();
+        of_secrets["above"] = json!(["value/github-token"]);
+        let all = carried_lines(&of_secrets).join("\n");
+        assert!(
+            all.contains(
+                "1 version left out: github-token. It is newer than the version in the new \
+                 channel. To have it, set it again."
+            ),
+            "{all}"
+        );
+        assert!(!all.contains("folder"), "{all}");
         assert!(all.contains("1 delete was not copied in"), "{all}");
     }
 }

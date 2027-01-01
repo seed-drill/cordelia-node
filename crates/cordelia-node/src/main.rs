@@ -5035,6 +5035,7 @@ mod tests {
                 "fn taken_out_says(",
                 "fn of(found",
                 "fn lines(&self, name",
+                "const SET_IT_AGAIN:",
                 "fn signed_lines(",
                 "fn not_read_lines(",
                 "fn generations_not_read<",
