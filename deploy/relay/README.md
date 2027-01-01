@@ -60,6 +60,11 @@ anyone can run a relay the same way (see the end).
   directly, so the host firewall applies: `sudo ufw allow 9474/udp`. Nothing
   else needs opening: the relay's API is a socket on its data volume, and
   has no port.
+- **Its answers let out by port.** A router or firewall that lets the relay
+  open no connection of its own often lets an answer pass because it remembers
+  the connection. Some forget one that is still in use. Then the answers are
+  refused, and the device loses its connection every now and then. So allow
+  what the relay sends from UDP port 9474.
 
 - **A clock kept right,** from a time source that you trust (most hosts run
   `systemd-timesyncd` or `chrony`). A relay whose clock is more than 5 minutes
