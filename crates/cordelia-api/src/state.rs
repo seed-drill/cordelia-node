@@ -1844,11 +1844,30 @@ impl SyncControl {
     /// the same clock. A machine that slept counts none of its sleep until
     /// its next connection, which errs toward keeping.
     pub fn by_age(&self) -> Option<i64> {
+        Some(self.agreed_and_since()?.min(self.now()))
+    }
+
+    /// The time that another node last agreed to, and as much more as has gone
+    /// by since on the clock that cannot be set.
+    fn agreed_and_since(&self) -> Option<i64> {
         let agreed = *self.agreed.lock().unwrap_or_else(|e| e.into_inner());
         agreed.map(|(at, then)| {
             let since = i64::try_from(then.elapsed().as_secs()).unwrap_or(i64::MAX);
-            at.saturating_add(since).min(self.now())
+            at.saturating_add(since)
         })
+    }
+
+    /// This node's own clock, where another node agreed to it: the date of a
+    /// secret's value that a person sets here (decision 2026-12-22 (native lock),
+    /// rule 5). `None` where none has since this node started, and where it is
+    /// more than MAX_CLOCK_SKEW_SECS from the time agreed and as much more as has
+    /// gone by since. So it is after a sleep, until the next connection, and
+    /// where the clock was set since the last one: also back, which
+    /// [`Self::by_age`] does not say. A value that is dated too early would give
+    /// way to an older one.
+    pub fn checked_now(&self) -> Option<i64> {
+        let (agreed, now) = (self.agreed_and_since()?, self.now());
+        (agreed.abs_diff(now) <= cordelia_core::protocol::MAX_CLOCK_SKEW_SECS).then_some(now)
     }
 
     /// Wait until another node first agrees to a time ([`Self::agreed`]).
@@ -3006,6 +3025,35 @@ mod tests {
             sweep.join().unwrap();
         });
         assert_eq!(kept_now(), 0);
+    }
+
+    /// **A value is dated by this machine's clock only where another node agreed to
+    /// it** (decision 2026-12-22 (native lock), rule 5): not before the first has,
+    /// not where the clock was set since, back or ahead, and not after a sleep,
+    /// through which the clock that cannot be set stands still. The next
+    /// handshake checks it again.
+    #[test]
+    fn the_clock_is_checked_only_while_it_agrees_with_what_another_node_said() {
+        let (start, skew) = (
+            1_800_000_000,
+            cordelia_core::protocol::MAX_CLOCK_SKEW_SECS as i64,
+        );
+        let control = SyncControl::default();
+        control.set_now(Some(start));
+        assert_eq!(control.checked_now(), None, "no node has agreed to it");
+        control.agreed();
+        assert_eq!(control.checked_now(), Some(start));
+        // By as much as a handshake lets through, less what this test takes.
+        for off in [60 - skew, skew] {
+            control.set_now(Some(start + off));
+            assert_eq!(control.checked_now(), Some(start + off), "{off}");
+        }
+        for off in [-skew - 1, skew + 60, -90 * 86_400, 90 * 86_400] {
+            control.set_now(Some(start + off));
+            assert_eq!(control.checked_now(), None, "{off}");
+        }
+        control.agreed();
+        assert_eq!(control.checked_now(), Some(start + 90 * 86_400));
     }
 
     /// What goes by age goes by the time that another node last agreed to

@@ -583,6 +583,10 @@ const TAKES_AWAY: &[(&str, &str)] = &[
     ("sync::unmap", "person::drop_name"),
     ("history::drop_handler", "history::drop_with"),
     ("secrets::remove", "secrets::remove itself"),
+    (
+        "native_lock::values::set",
+        "values::set itself, where a value takes the place of another",
+    ),
 ];
 
 /// Each other route: it reads, adds, sets something, or sends. What a person
@@ -632,6 +636,7 @@ const TAKES_NOTHING_AWAY: &[&str] = &[
     "messages::read",
     "messages::send",
     "messages::summary",
+    "native_lock::values::held",
     "recover::look",
     "recover::progress",
     "secrets::accept",

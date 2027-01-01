@@ -199,6 +199,10 @@ pub fn configure_device_routes(cfg: &mut web::ServiceConfig) {
             .route("/stopped", web::post().to(secrets::stopped))
             .route("/clear", web::post().to(secrets::clear))
             .route("/names", web::post().to(secrets::names))
+            // The values that Cordelia keeps itself (decision 2026-12-22 (native lock),
+            // rule 5).
+            .route("/value/held", web::post().to(native_lock::values::held))
+            .route("/value/set", web::post().to(native_lock::values::set))
             // To set this device up for the secrets that Cordelia keeps itself
             // (decision 2026-12-22 (native lock), rule 3). What it keeps comes in
             // one call, which has a bound of its own.

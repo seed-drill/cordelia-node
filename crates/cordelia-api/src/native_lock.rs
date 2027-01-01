@@ -813,6 +813,7 @@ pub fn channel_secret(conn: &Connection) -> Result<[u8; 32], PersonError> {
 }
 
 pub mod setup;
+pub mod values;
 
 #[cfg(test)]
 mod tests;

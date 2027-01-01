@@ -7,7 +7,9 @@
 //! name, where its value lives, and two things about the value: whether it
 //! is too short to be looked for in a program's output, and the row that the
 //! leak check knows it by ([`crate::leaks`]). The command reads the value
-//! itself, through the vault's own program, and makes the row.
+//! itself, through the vault's own program, and makes the row. Of a value that
+//! Cordelia keeps itself the node has the sealed record alone
+//! ([`crate::native_lock::values`]).
 //!
 //! With secrets off, the node lists and deletes, lets go of a file that the
 //! leak check stops, says what a removal asks and takes that it is done, and
@@ -28,6 +30,7 @@ use crate::error::ApiError;
 use crate::held;
 use crate::leaks::{self, Given, Row, Whose, Why};
 use crate::look;
+use crate::native_lock::values::{self, Change, InItsPlace};
 use crate::person::PersonError;
 use crate::secret_devices::{self, AtAPlace};
 use crate::secret_names::{self as names, Done, Named};
@@ -68,6 +71,16 @@ pub struct Nothing {}
 #[serde(deny_unknown_fields)]
 pub struct OneName {
     pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removes {
+    pub name: String,
+    /// That the value is removed which Cordelia keeps itself under the name, in the
+    /// place of the one that the person was shown. `null` where they were shown none.
+    #[serde(default)]
+    pub value: Option<InItsPlace>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -165,7 +178,7 @@ impl RowOf {
         }
     }
 
-    fn read(&self, ran_at: i64, in_memory_alone: bool) -> Option<leaks::Known> {
+    fn read(&self, ran_at: i64) -> Option<leaks::Known> {
         let row = Row {
             length: self.length,
             last: self.last,
@@ -175,7 +188,7 @@ impl RowOf {
             whose: Whose::read(&self.whose)?,
             row,
             ran_at,
-            in_memory_alone,
+            in_memory_alone: false,
         })
     }
 }
@@ -202,10 +215,10 @@ fn off_says(os: &str) -> String {
     )
 }
 
-const NO_ROOM: &str = "You have 128 secrets, and Cordelia keeps no more. Remove one with cordelia \
+pub const NO_ROOM: &str = "You have 128 secrets, and Cordelia keeps no more. Remove one with cordelia \
                        secret rm <name>. Then run the same command again.";
 
-const OUT_OF_REACH: &str = "Cordelia can write nothing more under that name until the next change \
+pub(crate) const OUT_OF_REACH: &str = "Cordelia can write nothing more under that name until the next change \
                             of your devices. To make one, run cordelia renew.";
 
 /// What is said where a change of the person's devices did not bring the names
@@ -214,10 +227,10 @@ pub const LEFT_BEHIND: &str = "The names of your secrets did not come along at a
                                devices. To copy them from your relays, run cordelia sync carry \
                                :secrets.";
 
-const NOT_AS_SHOWN: &str = "The secret changed while this command ran, so nothing was changed. \
+pub(crate) const NOT_AS_SHOWN: &str = "The secret changed while this command ran, so nothing was changed. \
                             Run the same command again, and look at what it shows.";
 
-const NEEDS_A_NEWER_VERSION: &str = "This secret needs a newer version of Cordelia, so nothing \
+pub(crate) const NEEDS_A_NEWER_VERSION: &str = "This secret needs a newer version of Cordelia, so nothing \
                                      was changed. Update Cordelia on this device. Then run the \
                                      same command again.";
 
@@ -237,7 +250,7 @@ fn other_key_says(os: &str) -> String {
 }
 
 /// Each value has a row but one that is too short to be looked for.
-fn has_a_row(rows: &Rows, name: &SecretName, short: bool) -> Result<(), ApiError> {
+pub(crate) fn has_a_row(rows: &Rows, name: &SecretName, short: bool) -> Result<(), ApiError> {
     match short || rows.rows.iter().any(|row| row.whose == name.as_str()) {
         true => Ok(()),
         false => Err(ApiError::BadRequest(NOT_A_ROW.into())),
@@ -246,13 +259,11 @@ fn has_a_row(rows: &Rows, name: &SecretName, short: bool) -> Result<(), ApiError
 
 /// Have the leak check know these values from now on (rule 7), or refuse: a
 /// value that it does not know can reach every device in a memory file.
-/// `in_memory_alone` is for values that Cordelia keeps itself.
-fn known(
-    state: &AppState,
-    conn: &Connection,
-    rows: &Rows,
-    in_memory_alone: bool,
-) -> Result<(), ApiError> {
+///
+/// **Of a name whose value Cordelia keeps itself, it knows it in memory alone**
+/// (decision 2026-12-22 (native lock), rule 5). The node looks for that itself, and
+/// goes by no word of whoever gives the row.
+pub(crate) fn known(state: &AppState, conn: &Connection, rows: &Rows) -> Result<(), ApiError> {
     let not = || ApiError::BadRequest(NOT_A_ROW.into());
     // A run gives a row of each value, and one of each vault's login.
     if rows.rows.len() > 2 * SECRETS_MAX {
@@ -260,8 +271,13 @@ fn known(
     }
     let key = in_hex(&rows.key).ok_or_else(not)?;
     let (rows, now) = (rows.rows.iter(), now());
-    let each = rows.map(|row| row.read(now, in_memory_alone));
-    let each: Vec<leaks::Known> = each.collect::<Option<_>>().ok_or_else(not)?;
+    let each = rows.map(|row| row.read(now));
+    let mut each: Vec<leaks::Known> = each.collect::<Option<_>>().ok_or_else(not)?;
+    for known in &mut each {
+        if let Whose::Secret(name) = &known.whose {
+            known.in_memory_alone = values::is_kept(conn, name).map_err(refused)?;
+        }
+    }
     match state.secrets.leaks.given(conn, &key, &each)? {
         Given::Taken => Ok(()),
         Given::OfAnotherKey => Err(ApiError::Conflict(other_key_says(std::env::consts::OS))),
@@ -298,7 +314,7 @@ pub(crate) fn is_on(state: &AppState) -> Result<(), ApiError> {
     }
 }
 
-fn not_of_its_set(why: NotOfItsSet) -> ApiError {
+pub(crate) fn not_of_its_set(why: NotOfItsSet) -> ApiError {
     ApiError::BadRequest(why.to_string())
 }
 
@@ -338,7 +354,11 @@ fn device(state: &AppState, conn: &Connection, key: &[u8; 32]) -> Result<Value, 
 /// says so** (rule 8), with what it stood for when it last ran or was added
 /// here, and the device that this one has the new from: that set it, or that
 /// `brought` it along ([`Named::from`]).
-fn shown(state: &AppState, conn: &Connection, secret: &Named) -> Result<Value, ApiError> {
+pub(crate) fn shown(
+    state: &AppState,
+    conn: &Connection,
+    secret: &Named,
+) -> Result<Value, ApiError> {
     let here = secret.here.as_ref();
     let mut shown = json!({
         "name": secret.name.as_str(), "set_at": secret.set_at,
@@ -389,6 +409,7 @@ pub async fn list(
     for whose in state.secrets.leaks.looks_for() {
         if let Whose::Secret(name) = whose
             && names::of(&db, &name).map_err(refused)?.is_none()
+            && !values::is_kept(&db, &name).map_err(refused)?
         {
             gone.push(name.to_string());
         }
@@ -454,7 +475,7 @@ pub async fn add(
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     has_a_row(&asked.rows, &name, asked.short)?;
     // Also where the name is then not set: the command has read the value.
-    known(&state, &db, &asked.rows, false)?;
+    known(&state, &db, &asked.rows)?;
     if has_logins(&state, &db, &asked.logins)? {
         state.own_channels.written();
     }
@@ -501,7 +522,7 @@ pub async fn know(
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    known(&state, &db, &asked.rows, false)?;
+    known(&state, &db, &asked.rows)?;
     if has_logins(&state, &db, std::slice::from_ref(&asked.login))? {
         state.own_channels.written();
     }
@@ -639,43 +660,57 @@ pub async fn clear(
 /// pointed. **The leak check forgets its values with it** (rule 7): so a
 /// message with a common word in it that was a value goes out again. It is
 /// answered with secrets off too.
+///
+/// **A value that Cordelia keeps itself under the name goes with it,** and is gone
+/// for good (decision 2026-12-22 (native lock), rule 5). So that goes only where the
+/// person was shown it, as the request says. All of it is done, or nothing.
 pub async fn remove(
     req: HttpRequest,
     state: web::Data<AppState>,
-    asked: web::Json<OneName>,
+    asked: web::Json<Removes>,
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
-    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let was = names::of(&db, &name).map_err(refused)?;
-    let was = was.map(|was| shown(&state, &db, &was)).transpose()?;
-    if was.is_some() {
+    let mut db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let storage = |e: rusqlite::Error| ApiError::Internal(e.to_string());
+    let all = db.transaction().map_err(storage)?;
+    match &asked.value {
+        Some(value) => value.changes(&state, &all, &name, Change::Removes)?,
+        None if values::is_kept(&all, &name).map_err(refused)? => return done(Done::NotAsShown),
+        None => {}
+    }
+    let was = names::of(&all, &name).map_err(refused)?;
+    let was = was.map(|was| shown(&state, &all, &was)).transpose()?;
+    let removed = names::remove(&all, &state.identity, &name, now()).map_err(refused)?;
+    let removed = match removed {
+        Done::NoSuchSecret if asked.value.is_some() => Done::Yes,
+        removed => removed,
+    };
+    if !matches!(removed, Done::Yes | Done::NoSuchSecret) {
+        return done(removed);
+    }
+    if removed == Done::Yes {
         // Going back to the version before would bring back the name, and what
         // the check knew of its values (decision 2026-12-24 (a copy before a
         // step), rule 3).
-        cordelia_storage::before_step::taken_away(&db);
+        cordelia_storage::before_step::taken_away(&all);
     }
-    let removed = names::remove(&db, &state.identity, &name, now()).map_err(refused)?;
     // Also where there is no such name: the check knows the value of an `add`
     // that then set none, and of a name that another device deleted.
     let whose = Whose::Secret(name);
     let knew = state.secrets.leaks.looks_for().contains(&whose);
-    if removed != Done::Newer {
-        state.secrets.leaks.forget(&db, &whose)?;
+    state.secrets.leaks.forget(&all, &whose)?;
+    let sync = removed == Done::Yes && names::sync(&all).map_err(refused)?;
+    all.commit().map_err(storage)?;
+    if sync {
+        state.own_channels.written();
     }
     match removed {
-        Done::NoSuchSecret if knew => {
-            Ok(HttpResponse::Ok().json(json!({ "at": null, "sync": false })))
-        }
-        Done::Yes => {
+        Done::NoSuchSecret if !knew => done(Done::NoSuchSecret),
+        _ => {
             let at = was.and_then(|was| was.get("at").cloned());
-            let sync = names::sync(&db).map_err(refused)?;
-            if sync {
-                state.own_channels.written();
-            }
             Ok(HttpResponse::Ok().json(json!({ "at": at, "sync": sync })))
         }
-        not => done(not),
     }
 }
 
@@ -705,7 +740,7 @@ pub async fn ran(
         }
         has_a_row(&asked.rows, name, one.short)?;
     }
-    known(&state, &all, &asked.rows, false)?;
+    known(&state, &all, &asked.rows)?;
     let says = has_logins(&state, &all, &asked.logins)?;
     all.commit().map_err(storage)?;
     if says {

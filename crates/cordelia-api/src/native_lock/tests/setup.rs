@@ -24,7 +24,7 @@ use crate::native_lock::setup::{
 const BLOCK: &[u8] = b"what a chip made of a seed";
 
 /// The opener that a chip has just made, numbered `n`.
-fn chip(n: u8) -> NodeIdentity {
+pub(super) fn chip(n: u8) -> NodeIdentity {
     NodeIdentity::from_seed([60 + n; 32]).unwrap()
 }
 
@@ -50,7 +50,7 @@ fn all_kept() -> AllKept {
 }
 
 /// `cordelia secret setup` on device `n`, whose clock is `behind` seconds behind.
-fn sets_up(s: &mut Several, n: usize, chip: &NodeIdentity, behind: i64) {
+pub(super) fn sets_up(s: &mut Several, n: usize, chip: &NodeIdentity, behind: i64) {
     let when = agreed(s.tick() - behind);
     let records = made(s, n, chip, when).records;
     assert_eq!(kept(s, n, records, BLOCK, when), all_kept());
@@ -72,7 +72,12 @@ fn keep_one(s: &Several, n: usize, name: &str, record: Vec<u8>) -> Kept {
 }
 
 /// What `opener` reads under `name` on device `n`.
-fn opens(s: &Several, n: usize, name: &str, opener: &NodeIdentity) -> Result<Vec<u8>, NotOpened> {
+pub(super) fn opens(
+    s: &Several,
+    n: usize,
+    name: &str,
+    opener: &NodeIdentity,
+) -> Result<Vec<u8>, NotOpened> {
     let held = record(&s[n].conn, name).unwrap().unwrap();
     let key = s.phrase.public_key().unwrap();
     let value = Native::read(&key, name, &held).unwrap();
@@ -541,7 +546,7 @@ struct Answered {
     came: usize,
 }
 
-fn in_base64(bytes: &[u8]) -> String {
+pub(super) fn in_base64(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }

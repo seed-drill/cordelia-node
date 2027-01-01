@@ -19,6 +19,7 @@ use crate::several::{EACH_UNREADABLE, Machine, Node, Several, entry_by, no_versi
 use crate::take::{Taken, take};
 
 mod setup;
+mod values;
 
 const DAY: i64 = 24 * 60 * 60;
 const TOKEN: &str = "value/github-token";

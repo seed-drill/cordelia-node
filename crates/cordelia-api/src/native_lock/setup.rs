@@ -311,7 +311,7 @@ pub async fn held(
     .await
 }
 
-fn as_json((name, record): &Named) -> Json {
+pub(super) fn as_json((name, record): &Named) -> Json {
     json!({ "name": name, "record": BASE64.encode(record) })
 }
 

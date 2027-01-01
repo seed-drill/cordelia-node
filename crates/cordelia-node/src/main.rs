@@ -5305,6 +5305,15 @@ mod tests {
             &["const FOR_CORDELIA_ITSELF"],
         ),
         (
+            "cordelia-api/src/native_lock/values.rs",
+            include_str!("../../cordelia-api/src/native_lock/values.rs"),
+            &[
+                "pub(crate) fn not_changed_says(",
+                "pub const NO_CHECKED_CLOCK",
+                "const NOT_ONE",
+            ],
+        ),
+        (
             "cordelia-node/src/secret_cmd/setup.rs",
             include_str!("secret_cmd/setup.rs"),
             &[
