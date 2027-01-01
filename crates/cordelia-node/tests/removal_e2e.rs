@@ -795,8 +795,9 @@ fn the_tablet_reads_its_removal(f: &Fault) {
 ///   and it never says that two changes were made apart (rule 11);
 /// - (d) a file that the laptop edits after (a) reaches the desktop;
 /// - (e) every entry that the laptop pushed to either relay after (a) is
-///   in a channel of the desktop's change 3, and none is in a channel of
-///   any secret that the tablet's database holds;
+///   in a channel of the desktop's change 3, but for its own public key in
+///   its key channel, and none is in a channel of any secret that the
+///   tablet's database holds;
 /// - (f) no entry that the laptop signed reaches either relay in a channel
 ///   of its own change 3 once it is started with relay B, before the move
 ///   as after it: at relay A from then, and at relay B, none ever.
@@ -853,9 +854,21 @@ fn a_removal_made_apart_from_a_renewal_takes_effect_without_settle() {
     let desktop_channels = channels_of(&moved_to);
     let tablet_channels: Vec<[u8; 32]> =
         secrets_of(&f.tablet).iter().flat_map(channels_of).collect();
+    //
+    // But for the laptop's own key channel, where a device gives each relay
+    // its public ML-KEM key (decision 2026-12-16 (post-quantum seals), rule
+    // 7): it comes from the laptop's key and from no secret, and anyone may
+    // read it. Relay B is new to the laptop, which gives it that key some 20
+    // milliseconds after the move: now and then after the mark.
     let own_channels = channels_of(&own_secret);
-    let pushed_a = channels_stored_by(&f.relay_a, &laptop_key, marks.0);
-    let pushed_b = channels_stored_by(&f.relay_b, &laptop_key, marks.1);
+    let key_channel = cordelia_crypto::key_channel::id(&laptop_key).unwrap();
+    let pushed = |relay: &Node, mark: i64| {
+        let mut channels = channels_stored_by(relay, &laptop_key, mark);
+        channels.retain(|channel| *channel != key_channel);
+        channels
+    };
+    let pushed_a = pushed(&f.relay_a, marks.0);
+    let pushed_b = pushed(&f.relay_b, marks.1);
     assert!(!pushed_b.is_empty(), "the laptop pushed nothing to relay B");
     for channel in pushed_a.iter().chain(&pushed_b) {
         assert!(
