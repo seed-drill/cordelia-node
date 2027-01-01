@@ -445,7 +445,7 @@ pub struct Takes {
     /// What the cut of a removal takes back.
     pub back: Vec<TakenBack>,
     /// The values for which there is no place among the `SECRETS_MAX` that go along, and who set
-    /// each.
+    /// each. No name is in both.
     pub past: Vec<(SecretName, [u8; 32])>,
 }
 
@@ -581,6 +581,9 @@ impl Lock<'_> {
                     .extend(secret_of(&name).map(|name| (name, stands.by)));
             }
         }
+        // A value from before that finds no place either is said once, as that.
+        let past: BTreeSet<&SecretName> = takes.past.iter().map(|(name, _)| name).collect();
+        takes.back.retain(|one| !past.contains(&one.name));
         Ok((goes.into_values().flatten().collect(), takes))
     }
 

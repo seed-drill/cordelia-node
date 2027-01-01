@@ -519,7 +519,7 @@ fn a_removal_names_the_secrets_that_go_and_the_line_that_brings_them_back() {
         "In the last week this device received 2 versions that it wrote, 2 of them in the last day.",
         GO_WITH_IT,
         "If you remove it now, this device loses them.",
-        "answer no, and run this again in ten minutes.",
+        "If nobody else has it: answer no, and run this again in ten minutes.",
         "Change each of these secrets where it is from, and set it again.",
         "Nothing was done.",
     ] {
@@ -634,7 +634,7 @@ fn a_renewal_that_removes_a_device_names_what_goes_back() {
 
     let mut at = renews(&person.laptop, &["removed"], &person.words);
     at.says("The change is made")
-        .says("These have an older value now, or none: github-token.");
+        .says("These secrets have an older value now: github-token.");
     let said = at.said.replace('\r', "");
     println!("{said}");
     for says in [

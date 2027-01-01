@@ -243,6 +243,37 @@ async fn what_a_device_set_itself_is_first_everywhere() {
     assert!(line.len() == 20 && of_it(&line[..10], 0), "{line:?}");
 }
 
+/// **A name is said once** (rule 6). The desktop put its value in the place of the tablet's, and is
+/// removed. The tablet's would come back, and finds no place beside 128 of this device's own. So
+/// it stays behind, and is not said to come back.
+#[test]
+fn what_comes_back_and_finds_no_place_is_said_once() {
+    let mut s = Several::of_one_person(3);
+    let openers = Openers::of(&s, 1);
+    let gives = |s: &mut Several, by: usize, of: &str| {
+        let (date, entry) = (s.tick() as u64, format!("value/{of}"));
+        let record = Value::Other(openers.value(by, &entry, date, "it"));
+        let signer = by.max(1);
+        let came = given(s, 0, &planted(s, 0, signer, date, &entry, record));
+        assert!(matches!(came, Taken::Own { .. }), "{of}: {came:?}");
+    };
+    gives(&mut s, 1, "over");
+    for n in 0..SECRETS_MAX {
+        gives(&mut s, 0, &format!("own{n:03}"));
+    }
+    s.now += DAY;
+    gives(&mut s, 2, "over");
+    let removes = prepared(&s, 0, &[0, 1], &[2]);
+    let takes = told(&s, 0, &removes, 0);
+    assert_eq!(
+        (takes.back, takes.past),
+        (vec![], vec![(name("over"), s.key(1))])
+    );
+    s.change(0, &[0, 1], &[2]);
+    let held = names(&s[0].conn, &s.key(0)).unwrap();
+    assert!(held.len() == SECRETS_MAX && !held.contains(&name("over")));
+}
+
 /// What came of a device's values is counted for the person who removes it, each time that one
 /// came, and a removal of one too. What this device set itself is none.
 #[test]

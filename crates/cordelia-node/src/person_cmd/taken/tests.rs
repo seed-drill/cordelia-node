@@ -34,9 +34,9 @@ fn a_person_reads_what_a_change_takes_before_the_yes() {
         [
             "These secrets came here from (a b c d) \"laptop\" in the last ten minutes: \
              github-token, npm-token (an older value comes back).\nIf you remove it now, this \
-             device loses them.\nIf it is your own device, and you have it: answer no, and run \
-             this again in ten minutes.\nIf somebody else has it: go on. Change each of these \
-             secrets where it is from, and set it again."
+             device loses them.\nIf nobody else has it: answer no, and run this again in ten \
+             minutes.\nIf somebody else has it: go on. Change each of these secrets where it is \
+             from, and set it again."
         ]
     );
     let apart = of("db-url", &LAPTOP, "removed", false);
@@ -47,9 +47,9 @@ fn a_person_reads_what_a_change_takes_before_the_yes() {
         says[1..],
         [
             "With this change, this device loses these secrets, which (a b c d) \"laptop\" set: \
-             db-url (an older value comes back).\nIf it is your own device, and you have it, this \
-             command then says how to get them back.\nIf somebody else has it: go on. Change each \
-             of these secrets where it is from, and set it again.",
+             db-url.\nIf nobody else has it, this command then says how to get them back.\nIf \
+             somebody else has it: go on. Change each of these secrets where it is from, and set \
+             it again.",
             "Somebody removed these secrets on (e f g h) \"tablet\" a short time ago: api.\nIf \
              you remove the device now, they come back. Then remove each of them again.",
         ]
@@ -64,8 +64,9 @@ fn a_person_reads_what_a_change_takes_before_the_yes() {
         before(&read(vec![], past)),
         [format!(
             "This device takes 128 secrets along to the new change. These stay behind:\n  set by \
-             (e f g h) \"tablet\": {}\n  set by (a b c d) \"laptop\": old\nIf you \
-             need one of them, set it again after the change.",
+             (e f g h) \"tablet\": {}\n  set by (a b c d) \"laptop\": old\nA \
+             device that stays brings its own. Set the others again after the change, if you \
+             need them.",
             all.join(", ")
         )]
     );
@@ -101,7 +102,8 @@ fn every_name_is_shown() {
 fn a_person_reads_how_to_get_back_what_went() {
     let back = vec![
         of("github-token", &LAPTOP, "nothing", true),
-        of("npm-token", &TABLET, "nothing", false),
+        // The person had removed this name before: for them there is nothing.
+        of("npm-token", &TABLET, "removed", false),
         of("db-url", &LAPTOP, "older", true),
         of("api", &LAPTOP, "again", true),
     ];
@@ -116,15 +118,15 @@ fn a_person_reads_how_to_get_back_what_went() {
         says[0],
         format!(
             "This device does not have these secrets now, which (a b c d) \"laptop\" set: \
-             github-token.\nIf it is your own device, and nobody else had it, this brings them \
-             back. It works until 1 April 2027, and asks for your recovery phrase:{}",
+             github-token.\nIf nobody else had it, this brings them back. It works until 1 April \
+             2027, and asks for your recovery phrase:{}",
             line(&LAPTOP)
         )
     );
     assert!(says[1].contains("\"tablet\" set: npm-token.") && says[1].ends_with(&line(&TABLET)));
     assert_eq!(
         says[2..],
-        ["These have an older value now, or none: db-url. Set each of them again."]
+        ["These secrets have an older value now: db-url. Set each of them again."]
     );
     assert!(read(vec![], vec![]).once_it_is_made(&named, now).is_empty());
 }

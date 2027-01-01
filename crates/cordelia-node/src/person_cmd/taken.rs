@@ -39,9 +39,9 @@ struct TakenBack {
 /// What is under a name after the change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
-    /// Nothing: the value can be brought in again.
+    /// Nothing, also where the name was removed before: the value can be brought in again.
     Nothing,
-    /// An older value, or that the name was removed before.
+    /// An older value.
     Older,
     /// The value that the removed device had removed.
     Again,
@@ -57,8 +57,8 @@ impl Taken {
         let back = |it: &Value| {
             let (name, by) = one(it)?;
             let then = match it["then"].as_str()? {
-                "nothing" => Then::Nothing,
-                "older" | "removed" => Then::Older,
+                "nothing" | "removed" => Then::Nothing,
+                "older" => Then::Older,
                 "again" => Then::Again,
                 _ => return None,
             };
@@ -194,17 +194,16 @@ fn grouped(all: impl Iterator<Item = ([u8; 32], String)>) -> Vec<([u8; 32], Vec<
 fn goes_now_says(device: &str, names: &str) -> String {
     format!(
         "These secrets came here from {device} in the last ten minutes: {names}.\nIf you remove \
-         it now, this device loses them.\nIf it is your own device, and you have it: answer no, \
-         and run this again in ten minutes.\n{IF_SOMEBODY_HAS_IT}"
+         it now, this device loses them.\nIf nobody else has it: answer no, and run this again in \
+         ten minutes.\n{IF_SOMEBODY_HAS_IT}"
     )
 }
 
 /// The same where no wait helps: another change had removed the device before.
 fn goes_whenever_says(device: &str, names: &str) -> String {
     format!(
-        "With this change, this device loses these secrets, which {device} set: {names}.\nIf it \
-         is your own device, and you have it, this command then says how to get them \
-         back.\n{IF_SOMEBODY_HAS_IT}"
+        "With this change, this device loses these secrets, which {device} set: {names}.\nIf \
+         nobody else has it, this command then says how to get them back.\n{IF_SOMEBODY_HAS_IT}"
     )
 }
 
@@ -225,7 +224,8 @@ fn comes_back_says(device: &str, names: &str) -> String {
 fn stays_behind_says(past: &str) -> String {
     format!(
         "This device takes {SECRETS_MAX} secrets along to the new change. These stay \
-         behind:\n{past}\nIf you need one of them, set it again after the change."
+         behind:\n{past}\nA device that stays brings its own. Set the others again after the \
+         change, if you need them."
     )
 }
 
@@ -236,15 +236,15 @@ fn went_says(device: &str, names: &str, key: &[u8; 32], now: i64) -> String {
     let until = chrono::DateTime::from_timestamp(until, 0)
         .map_or("then".into(), |at| at.format("%-d %B %Y").to_string());
     format!(
-        "This device does not have these secrets now, which {device} set: {names}.\nIf it is your \
-         own device, and nobody else had it, this brings them back. It works until {until}, and \
-         asks for your recovery phrase:\n  cordelia sync carry :secrets --from \"{}\"",
+        "This device does not have these secrets now, which {device} set: {names}.\nIf nobody \
+         else had it, this brings them back. It works until {until}, and asks for your recovery \
+         phrase:\n  cordelia sync carry :secrets --from \"{}\"",
         naming_words(key)
     )
 }
 
 fn older_says(names: &str) -> String {
-    format!("These have an older value now, or none: {names}. Set each of them again.")
+    format!("These secrets have an older value now: {names}. Set each of them again.")
 }
 
 /// What is said where the node did not say what the change takes.
