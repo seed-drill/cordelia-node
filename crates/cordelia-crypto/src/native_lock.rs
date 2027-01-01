@@ -298,10 +298,13 @@ pub struct Opener {
 }
 
 impl Opener {
-    /// The bytes of the record of `opener`, for which the phrase gave `word`.
-    pub fn record(word: &Word, opener: &NodeIdentity) -> Result<Vec<u8>, CryptoError> {
-        is_for(word, opener)?;
-        let kem = opener.signed_kem_key()?;
+    /// The bytes of the record of the opener that `word` is for, whose ML-KEM key is
+    /// `kem`. **Whoever makes it has the public parts alone:** the seed stays in the one
+    /// process that has the chip (rule 2). Refused where that opener did not sign `kem`.
+    pub fn record(word: &Word, kem: &SignedKemKey) -> Result<Vec<u8>, CryptoError> {
+        if kem.key_of(&word.opener).is_none() {
+            return Err(refused("the ML-KEM key is not signed by this opener"));
+        }
         Ok([&[SECRET_FORM_OPENER][..], &word.to_bytes(), &kem.to_bytes()].concat())
     }
 
@@ -334,6 +337,23 @@ impl Opener {
     /// Whether this is the recovery phrase.
     pub fn is_the_phrase(&self) -> bool {
         self.is_the_phrase
+    }
+
+    /// Of `openers`, those that a value which asks `asks` is sealed to (rule 3): the phrase,
+    /// and each that asks the same. Those that ask for more would fill the places of a value
+    /// that asks nothing.
+    ///
+    /// **At most `SECRET_OPENERS_MAX`,** the phrase and those with the earliest words. Two
+    /// devices that were set up apart can make one too many, and nobody could seal a
+    /// value to all of them. So every device leaves out the same one, until there is a place.
+    pub fn for_what_asks(asks: u8, openers: impl IntoIterator<Item = Self>) -> Vec<Self> {
+        let mut to: Vec<Self> = openers
+            .into_iter()
+            .filter(|one| one.is_the_phrase || one.word.asks == asks)
+            .collect();
+        to.sort_by_key(|one| (!one.is_the_phrase, one.word.date, one.word.opener));
+        to.truncate(SECRET_OPENERS_MAX);
+        to
     }
 }
 
@@ -438,16 +458,27 @@ impl<'a> Native<'a> {
         name: &str,
         to: &[Opener],
     ) -> Result<Vec<u8>, CryptoError> {
+        let opened = self
+            .opens(phrase)
+            .map_err(|why| refused(&why.to_string()))?;
+        self.seals_again(&opened, (phrase, word), name, to)
+    }
+
+    /// [`Self::sealed_again`], of what `phrase` opened it to.
+    fn seals_again(
+        &self,
+        (key, value): &(ValueKey, Zeroizing<Vec<u8>>),
+        (phrase, word): (&NodeIdentity, &Word),
+        name: &str,
+        to: &[Opener],
+    ) -> Result<Vec<u8>, CryptoError> {
         let mut phrases = to.iter().filter(|one| one.is_the_phrase());
         let is_the_phrase = phrases.any(|one| one.word.opener == phrase.public_key());
         if !is_the_phrase || hash_of(name) != Some(self.name_hash) {
             return Err(refused("not the recovery phrase, or another name"));
         }
-        let (key, value) = self
-            .opens(phrase)
-            .map_err(|why| refused(&why.to_string()))?;
         let of_it = (&self.set_by, self.date);
-        Self::sealed((phrase, word), name, of_it, (&key, &value), to)
+        Self::sealed((phrase, word), name, of_it, (key, value), to)
     }
 
     fn sealed(
@@ -816,6 +847,8 @@ pub fn judge(came: Option<&Stands>, held: Option<&Stands>, agreed: Option<i64>) 
         _ => Judged::NotYet { date, by: came.by },
     }
 }
+
+pub mod setup;
 
 #[cfg(test)]
 mod tests;

@@ -214,7 +214,8 @@ impl<'a> Lock<'a> {
         let came = came.as_ref().map(|(_, stands)| stands);
         let judged = judge(came, held.as_ref().map(|held| &held.stands), when.agreed);
         if judged == Judged::Later {
-            let has_place = held.is_some() || self.has_place(conn, &entry.slot)?;
+            let what = came.map(|came| came.what);
+            let has_place = held.is_some() || self.has_place(conn, &entry.slot, what)?;
             return Ok(match has_place {
                 true => AtTheDoor::Takes,
                 false => AtTheDoor::Refused(NotTaken::SecretsFull),
@@ -347,10 +348,23 @@ impl<'a> Lock<'a> {
         Ok(written)
     }
 
-    /// Whether there is a place for one more name of the lock's, in `slot`: they
-    /// have `SECRETS_LOCKED_MAX` above those that any name can have, so no flood
+    /// Whether there is a place for one more name of the lock's, in `slot`, which says `what`:
+    /// they have `SECRETS_LOCKED_MAX` above those that any name can have, so no flood
     /// of others keeps one out.
-    fn has_place(&self, conn: &Connection, slot: &[u8; 32]) -> Result<bool, PersonError> {
+    ///
+    /// **An opener's record asks for no place, and nor does that of one that is gone.** Only
+    /// the phrase makes either, so nobody can fill a device with them. Else a thief with a
+    /// stolen opener would fill all places with values, and this device would never learn of a
+    /// new opener: what it sets would have no copy for that one.
+    fn has_place(
+        &self,
+        conn: &Connection,
+        slot: &[u8; 32],
+        what: Option<What>,
+    ) -> Result<bool, PersonError> {
+        if matches!(what, Some(What::Opener | What::Gone)) {
+            return Ok(true);
+        }
         let channel = self.channel()?;
         Ok(entries::slot_is_held(conn, &channel, slot)?
             || entries::slots_held(conn, &channel)? < SECRETS_HELD_MAX + SECRETS_LOCKED_MAX)
@@ -365,13 +379,8 @@ impl<'a> Lock<'a> {
         Ok(all)
     }
 
-    /// Whom a value that asks `asks` is sealed to now, of `all`: the phrase, and each
-    /// opener that asks the same, is the person's own or of a device that counts, and is
-    /// not gone. Those that ask for more would fill the places of a value that asks nothing.
-    ///
-    /// **At most `SECRET_OPENERS_MAX`,** the phrase and those with the earliest words. Two
-    /// devices that were set up apart can make one too many, and nobody could seal a
-    /// value to all of them. So every device leaves out the same one, until there is a place.
+    /// Whom a value that asks `asks` is sealed to now, of `all` ([`Opener::for_what_asks`]):
+    /// of the openers that are the person's own or of a device that counts, and are not gone.
     fn openers(&self, all: &[Held], asks: u8) -> Vec<Opener> {
         let counts = |stands: &Stands| stands.is_the_persons || self.counting.counts(&stands.by);
         let read = |one: &Held| {
@@ -379,16 +388,7 @@ impl<'a> Lock<'a> {
             Opener::read(&self.phrase_key, &one.version.name, bytes)
         };
         let of_one = all.iter().filter(|one| counts(&one.stands));
-        let mut openers: Vec<Opener> = of_one
-            .filter_map(read)
-            .filter(|one| one.is_the_phrase() || one.word().asks() == asks)
-            .collect();
-        openers.sort_by_key(|one| {
-            let word = one.word();
-            (!one.is_the_phrase(), word.date(), *word.opener())
-        });
-        openers.truncate(SECRET_OPENERS_MAX);
-        openers
+        Opener::for_what_asks(asks, of_one.filter_map(read))
     }
 }
 
@@ -607,7 +607,8 @@ pub(crate) fn brought(
         held.as_ref().map(|held| &held.stands),
         when.agreed,
     );
-    if of_none || judged != Judged::Later || !lock.has_place(conn, &slot)? {
+    let has_place = lock.has_place(conn, &slot, Some(stands.what))?;
+    if of_none || judged != Judged::Later || !has_place {
         return Ok(Some(Brought::Held));
     }
     if held.is_some() && rule == Rule::EmptySlots {
@@ -681,29 +682,64 @@ pub fn keep(
         let standing = Standing::to_write(conn)?;
         let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
         let lock = Lock::of(&standing, &secret);
-        let slot = lock.slot_of(name)?;
-        let held = lock.held(conn, &slot)?;
-        if held
-            .as_ref()
-            .is_some_and(|held| held.stands.is_of_a_later_version())
-        {
+        Keeping::over(&lock, conn)?.keeps(conn, identity, name, record, when)
+    })
+}
+
+/// What counts under the lock's names on this device, read once for all that is then to be
+/// kept there ([`keep`], and [`setup::keep`]). The caller has one transaction around it.
+struct Keeping<'a> {
+    lock: &'a Lock<'a>,
+    all: Vec<Held>,
+    /// Whom a value that asks so much is sealed to now, once a value was asked about.
+    named: Option<(u8, BTreeSet<[u8; 32]>)>,
+}
+
+impl<'a> Keeping<'a> {
+    fn over(lock: &'a Lock<'a>, conn: &Connection) -> Result<Self, PersonError> {
+        let all = lock.all(conn)?;
+        let named = None;
+        Ok(Self { lock, all, named })
+    }
+
+    /// Whether each of `to` is one that a value which asks `asks` is sealed to now.
+    fn names<'k>(&mut self, asks: u8, mut to: impl Iterator<Item = &'k [u8; 32]>) -> bool {
+        let of_those = self.named.take().filter(|(those, _)| *those == asks);
+        let (_, named) = self.named.insert(of_those.unwrap_or_else(|| {
+            let openers = self.lock.openers(&self.all, asks);
+            let keys = openers.iter().map(|one| *one.word().opener());
+            (asks, keys.collect())
+        }));
+        to.all(|to| named.contains(to))
+    }
+
+    /// Keep one record, as [`keep`] says.
+    fn keeps(
+        &mut self,
+        conn: &Connection,
+        identity: &NodeIdentity,
+        name: &str,
+        record: Vec<u8>,
+        when: When,
+    ) -> Result<Kept, PersonError> {
+        let lock = self.lock;
+        let place = self.all.iter().position(|one| one.version.name == name);
+        let held = place.map(|place| &self.all[place]);
+        if held.is_some_and(|held| held.stands.is_of_a_later_version()) {
             return Ok(Kept::OfALaterVersion);
         }
         let value = Value::Other(record);
         let stands = Stands::read(&lock.phrase_key, name, &value);
-        let of_the_held = held.as_ref().map(|held| &held.stands);
-        let judged = judge(stands.as_ref(), of_the_held, when.agreed);
+        let judged = judge(stands.as_ref(), held.map(|held| &held.stands), when.agreed);
         let (Judged::Later, Some(stands)) = (judged, stands) else {
             return Ok(Kept::Not(judged));
         };
-        let all = lock.all(conn)?;
-        let openers = lock.openers(&all, stands.place.0);
-        let is_named = |to: &[u8; 32]| openers.iter().any(|one| one.word().opener() == to);
-        let native = Native::read(&lock.phrase_key, name, value.bytes());
-        if native.is_some_and(|it| !it.sealed_to().all(is_named)) {
+        let is_another_kind = held.is_none_or(|held| held.stands.what != stands.what);
+        if let Some(native) = Native::read(&lock.phrase_key, name, value.bytes())
+            && !self.names(stands.place.0, native.sealed_to())
+        {
             return Ok(Kept::ForAnother);
         }
-        let others = all.iter().filter(|one| one.version.name != name);
         let most = match stands.what {
             What::Value => SECRETS_MAX,
             // One place is the phrase's, also where its record comes later.
@@ -711,14 +747,16 @@ pub fn keep(
             What::Removed | What::Gone => usize::MAX,
         };
         let of_its_kind = match stands.what {
-            What::Opener => openers.iter().filter(|one| !one.is_the_phrase()).count(),
-            what => others.filter(|one| one.stands.what == what).count(),
+            What::Opener => {
+                let openers = lock.openers(&self.all, stands.place.0);
+                openers.iter().filter(|one| !one.is_the_phrase()).count()
+            }
+            what => {
+                let others = self.all.iter().filter(|one| one.version.name != name);
+                others.filter(|one| one.stands.what == what).count()
+            }
         };
-        if held
-            .as_ref()
-            .is_none_or(|held| held.stands.what != stands.what)
-            && of_its_kind >= most
-        {
+        if is_another_kind && of_its_kind >= most {
             return Ok(Kept::NoRoom);
         }
         let version = Version {
@@ -731,11 +769,22 @@ pub fn keep(
                 chain: Some(Vec::new()),
             }],
         };
-        match lock.writes_over(conn, identity, &version, held.as_ref(), when.now)? {
-            true => Ok(Kept::Yes),
-            false => Ok(Kept::OutOfReach),
+        let held = place.map(|place| &self.all[place]);
+        if !lock.writes_over(conn, identity, &version, held, when.now)? {
+            return Ok(Kept::OutOfReach);
         }
-    })
+        // What counts there now, for the next.
+        let now = lock.held(conn, &lock.slot_of(name)?)?;
+        match (place, now) {
+            (Some(place), Some(now)) => self.all[place] = now,
+            (None, now) => self.all.extend(now),
+            (Some(_), None) => {}
+        }
+        if matches!(stands.what, What::Opener | What::Gone) {
+            self.named = None;
+        }
+        Ok(Kept::Yes)
+    }
 }
 
 /// The record that counts under `name`, as this device holds it.
@@ -762,6 +811,8 @@ pub fn openers(conn: &Connection) -> Result<Vec<Opener>, PersonError> {
 pub fn channel_secret(conn: &Connection) -> Result<[u8; 32], PersonError> {
     Standing::of(conn)?.name_secret(conn, SECRETS_CHANNEL_NAME)
 }
+
+pub mod setup;
 
 #[cfg(test)]
 mod tests;

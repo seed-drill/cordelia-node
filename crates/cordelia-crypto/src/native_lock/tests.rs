@@ -1,9 +1,10 @@
+use super::setup::{Left, Named, NewOpener, NotSetUp, SetUp, Values, set_up};
 use super::*;
 use crate::phrase::Phrase;
 use crate::vectors::WORDS;
 use cordelia_core::protocol::{
     SECRET_GONE_RECORD_BYTES, SECRET_KEEPER_ENCLAVE, SECRET_KEEPER_TPM,
-    SECRET_NATIVE_RECORD_MAX_BYTES, SECRET_OPENER_RECORD_BYTES,
+    SECRET_NATIVE_RECORD_MAX_BYTES, SECRET_OPENER_RECORD_BYTES, SECRETS_MAX,
 };
 
 const TOKEN: &str = "value/github-token";
@@ -52,7 +53,10 @@ impl Person {
             .chain(&self.of_a_device)
             .map(|(opener, word)| {
                 let name = word.entry_name(&self.key).unwrap();
-                (name, Opener::record(word, opener).unwrap())
+                (
+                    name,
+                    Opener::record(word, &opener.signed_kem_key().unwrap()).unwrap(),
+                )
             })
             .collect()
     }
@@ -171,19 +175,27 @@ fn only_the_phrase_makes_an_opener_and_each_in_its_own_slot() {
     // By another phrase, and by the device itself.
     for other in [identity(50), identity(1)] {
         let opener = identity(101);
-        let forged = Opener::record(&of_device(&other, 1, &opener), &opener).unwrap();
+        let forged = Opener::record(
+            &of_device(&other, 1, &opener),
+            &opener.signed_kem_key().unwrap(),
+        )
+        .unwrap();
         assert!(read(&records[1].0, &forged).is_none());
     }
     // The same record stands for whoever follows that other phrase.
     let (other, opener) = (identity(50), identity(101));
-    let theirs = Opener::record(&of_device(&other, 1, &opener), &opener).unwrap();
+    let theirs = Opener::record(
+        &of_device(&other, 1, &opener),
+        &opener.signed_kem_key().unwrap(),
+    )
+    .unwrap();
     assert!(Opener::read(&other.public_key(), &records[1].0, &theirs).is_some());
     // A true word beside another key's ML-KEM key.
     let word = &person.of_a_device[0].1;
     let theirs = identity(102).signed_kem_key().unwrap().to_bytes();
     let mixed = [&[SECRET_FORM_OPENER][..], &word.to_bytes(), &theirs].concat();
     assert!(read(&records[1].0, &mixed).is_none());
-    assert!(Opener::record(word, &identity(102)).is_err());
+    assert!(Opener::record(word, &identity(102).signed_kem_key().unwrap()).is_err());
     // Of a form that this version does not know.
     let mut later = records[1].1.clone();
     later[0] = 2;
@@ -198,7 +210,7 @@ fn only_the_phrase_makes_an_opener_and_each_in_its_own_slot() {
             asks,
         };
         let word = Word::by(&person.phrase, START, whose, &opener.public_key());
-        let record = Opener::record(&word, &opener).unwrap();
+        let record = Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap();
         let name = format!("opener/{laptop}/{asks}");
         assert_eq!(word.entry_name(&person.key).unwrap(), name);
         // One that asks 0 is none.
@@ -243,7 +255,7 @@ fn an_opener_of_a_kind_that_is_not_known_is_an_opener() {
         };
         word.signature = person.phrase.sign(&word.signed());
         let name = word.entry_name(&person.key).unwrap();
-        let record = Opener::record(&word, &seed).unwrap();
+        let record = Opener::record(&word, &seed.signed_kem_key().unwrap()).unwrap();
         let opener = Opener::read(&person.key, &name, &record).unwrap();
         // Only one that is a device's goes with a device.
         let device = (of == SECRET_OPENER_OF_A_DEVICE).then_some(key.public_key());
@@ -284,7 +296,7 @@ fn an_opener_that_is_gone_is_none_and_its_last_word_signs_nothing() {
     };
     let word = by_hand(2, START);
     let name = word.entry_name(&person.key).unwrap();
-    let record = Opener::record(&word, &seed).unwrap();
+    let record = Opener::record(&word, &seed.signed_kem_key().unwrap()).unwrap();
     let gone = word.gone(&person.phrase, START + 1);
     assert!(gone == by_hand(0, START + 1) && gone.is_gone() && !word.is_gone());
     assert_eq!(gone.gone_record().len(), SECRET_GONE_RECORD_BYTES);
@@ -314,7 +326,7 @@ fn an_opener_that_is_gone_is_none_and_its_last_word_signs_nothing() {
     }
     let value = Native::removed(&seed, &gone, TOKEN, START + 5).unwrap();
     assert!(person.reads(TOKEN, &value).is_none());
-    let again = Opener::record(&by_hand(2, START + 2), &seed).unwrap();
+    let again = Opener::record(&by_hand(2, START + 2), &seed.signed_kem_key().unwrap()).unwrap();
     let again = stands(&again).unwrap();
     assert_eq!(judge(Some(&again), Some(&after), now), Judged::Later);
 }
@@ -659,7 +671,8 @@ fn an_openers_record_is_no_value_of_a_later_version() {
     for asks in [1, 100, 200, 255] {
         let read = |(word, opener): (Word, &NodeIdentity)| {
             let name = word.entry_name(&person.key).unwrap();
-            let record = Value::Other(Opener::record(&word, opener).unwrap());
+            let record =
+                Value::Other(Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap());
             Stands::read(&person.key, &name, &record).unwrap()
         };
         for (old, new) in [
@@ -861,6 +874,270 @@ fn what_a_writer_may_not_seal_is_refused() {
     assert_eq!(set(b"x", &all[..1]).unwrap().len(), 306 + 1 + 1212);
 }
 
+// ── What `setup` makes ───────────────────────────────────────────────
+
+/// The seed of the opener that `setup` makes on a device: new each time.
+fn new_seed() -> NodeIdentity {
+    identity(99)
+}
+
+/// [`set_up`] with the phrase of `person`, on device `n`, a day after the first word.
+fn sets_up(person: &Person, n: u8, openers: &[Named], values: &[Named]) -> SetUp {
+    let new = new_on(n);
+    let values = Values::of(&person.key, values.to_vec()).unwrap();
+    set_up(&phrase(), &new, START + DAY, openers, values).unwrap_or_else(|e| {
+        panic!("{e}, of {} openers", person.of_a_device.len());
+    })
+}
+
+fn phrase() -> Phrase {
+    Phrase::parse(WORDS).unwrap()
+}
+
+fn new_on(n: u8) -> NewOpener {
+    NewOpener {
+        device: identity(n).public_key(),
+        keeper: SECRET_KEEPER_TPM,
+        key: new_seed().public_key(),
+        kem: new_seed().signed_kem_key().unwrap(),
+    }
+}
+
+fn named(name: &str, record: Vec<u8>) -> Named {
+    (name.into(), record)
+}
+
+/// **A `setup` gives the new opener a copy of each value, and the one that the device had
+/// none** (rule 3). The phrase, and the opener of the other device, have theirs. The value,
+/// its date, who set it and its key stay, so every device sees that it is the same one.
+/// And each record counts over the one that was held.
+#[test]
+fn setup_seals_each_value_again_to_the_new_opener_and_not_to_the_old() {
+    let person = Person::with(2);
+    let value = person.value(3);
+    let made = sets_up(
+        &person,
+        2,
+        &person.records(),
+        &[named(TOKEN, value.clone())],
+    );
+    assert_eq!(made.left, []);
+    let desktop = encode_public_key(&identity(2).public_key()).unwrap();
+    let names: Vec<&str> = made.records.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["opener/phrase", &format!("opener/{desktop}/1"), TOKEN]
+    );
+
+    let held = [person.records().remove(0), person.records().remove(2)];
+    let held = held.into_iter().chain([named(TOKEN, value.clone())]);
+    let now = Some((START + DAY) as i64);
+    for ((name, new), (_, old)) in made.records.iter().zip(held) {
+        let (new, old) = (Value::Other(new.clone()), Value::Other(old));
+        let judged = judged_as(&person.key, name, &new, Some(&old), now);
+        assert_eq!(judged, Judged::Later, "{name}");
+    }
+    let read = |record| Stands::read(&person.key, TOKEN, &Value::Other(record)).unwrap();
+    let again = &made.records[2].1;
+    assert!(read(again.clone()).is_sealed_again(&read(value)));
+    let again = person.reads(TOKEN, again).unwrap();
+    assert_eq!(
+        (again.date(), *again.set_by()),
+        (START, identity(1).public_key())
+    );
+    assert_eq!(again.signer().date(), START + DAY);
+    for opener in [&person.of_the_phrase.0, &identity(101), &new_seed()] {
+        assert_eq!(again.open(opener).unwrap()[..], *VALUE);
+    }
+    assert_eq!(again.open(&identity(102)), Err(NotOpened::NoCopy));
+
+    // The first `setup` of all has no opener and no value before it.
+    let first = sets_up(&person, 1, &[], &[]);
+    assert_eq!((first.records.len(), first.left.len()), (2, 0));
+}
+
+/// **One value that the phrase cannot open stops no `setup`.** It stays as it is, and is
+/// named, with why: one that asks for what this version does not know, one whose copy for
+/// the phrase is rubbish, and one with no copy for it. A thief with a stolen opener can make
+/// the last two. A removed name is passed over, also one that asks. The others are sealed.
+#[test]
+fn setup_leaves_what_the_phrase_cannot_open_and_says_which() {
+    let person = Person::with(1);
+    let (thief, word) = &person.of_a_device[0];
+    let (by_phrase, its_word) = &person.of_the_phrase;
+    let of = |name: &str| Native::set(thief, word, name, START, VALUE, &person.openers(2)).unwrap();
+    let asks = |name: &str, count: u8| {
+        let laptop = identity(1).public_key();
+        let mut said = head(its_word, &laptop, 100, START, count);
+        if count != 0 {
+            let record = of(name);
+            said.extend(&record[head(word, &laptop, 1, START, 2).len()..record.len() - 64]);
+        }
+        truly_signed(by_phrase, name, said)
+    };
+    let rubbish = |name: &str| {
+        let record = of(name);
+        let (above, value, copies) = parts(&record);
+        let mut copies = copies.concat();
+        copies[SECRET_COPY_BYTES - 1] ^= 1;
+        truly_signed(thief, name, [above, value, &copies[..]].concat())
+    };
+    let without = |name: &str| {
+        let record = of(name);
+        let (above, value, copies) = parts(&record);
+        let mut above = above.to_vec();
+        above[181] = 1;
+        truly_signed(thief, name, [&above[..], value, copies[1]].concat())
+    };
+    let removed = Native::removed(thief, word, "value/e", START).unwrap();
+    let values = [
+        named("value/z", of("value/z")),
+        named("value/a", asks("value/a", 2)),
+        named("value/b", rubbish("value/b")),
+        named("value/c", without("value/c")),
+        named("value/d", asks("value/d", 0)),
+        named("value/e", removed),
+        named("value/f", of("value/f")),
+    ];
+    let made = sets_up(&person, 1, &person.records(), &values);
+    let left = |name: &str, why| (name.to_string(), Left::NotOpened(why));
+    assert_eq!(
+        made.left,
+        [
+            left("value/a", NotOpened::OfALaterVersion),
+            left("value/b", NotOpened::DidNotOpen),
+            left("value/c", NotOpened::NoCopy),
+        ]
+    );
+    // In the order in which they are held, and not in that of their names.
+    let sealed: Vec<&str> = made.records[2..]
+        .iter()
+        .map(|(name, _)| &name[..])
+        .collect();
+    assert_eq!(sealed, ["value/z", "value/f"]);
+}
+
+/// **The bounds of a `setup`:** with 200 values held, the first 128 are sealed again, and the
+/// others are named. Each has the most bytes and 8 copies: the phrase's, those of six other
+/// devices, and that of the new opener, which stands in the place of the one from before. An
+/// opener that asks for a touch has no copy, and takes no place.
+#[test]
+fn setup_holds_at_its_bounds() {
+    let person = Person::with(7);
+    let all = person.openers(8);
+    let (writer, word) = &person.of_a_device[1];
+    let of = |n: usize, value: &[u8], to: &[Opener]| {
+        let name = format!("value/v{n}");
+        let record = Native::set(writer, word, &name, START, value, to).unwrap();
+        (name, record)
+    };
+    let largest = [7; SECRET_NATIVE_VALUE_MAX_BYTES];
+    let mut values: Vec<Named> = (0..SECRETS_MAX).map(|n| of(n, &largest, &all)).collect();
+    values.extend((SECRETS_MAX..200).map(|n| of(n, VALUE, &all[..1])));
+    // Removed names among them take none of the places.
+    let removed = Native::removed(writer, word, "value/gone", START).unwrap();
+    values.insert(3, named("value/gone", removed));
+
+    let touch = identity(98);
+    let asks = Whose::Device {
+        key: identity(3).public_key(),
+        keeper: 4,
+        asks: 100,
+    };
+    let its_word = Word::by(&person.phrase, START, asks, &touch.public_key());
+    let its_record = Opener::record(&its_word, &touch.signed_kem_key().unwrap()).unwrap();
+    let mut openers = person.records();
+    openers.insert(1, (its_word.entry_name(&person.key).unwrap(), its_record));
+
+    let made = sets_up(&person, 1, &openers, &values);
+    assert_eq!(made.records.len(), 2 + SECRETS_MAX);
+    let of_the_values: Vec<&String> = made.records[2..].iter().map(|(name, _)| name).collect();
+    let expected: Vec<String> = (0..SECRETS_MAX).map(|n| format!("value/v{n}")).collect();
+    assert!(of_the_values.into_iter().eq(&expected));
+    let left = (SECRETS_MAX..200).map(|n| (format!("value/v{n}"), Left::PastTheMost));
+    let left: Vec<(String, Left)> = left.collect();
+    assert_eq!(made.left, left);
+    // The node gives no more than that. And `setup` counts what it is given, by the same
+    // function: more of it than the node may give makes no difference.
+    let given = Values::of(&person.key, values.clone()).unwrap();
+    assert_eq!((given.first.len(), given.others.len()), (SECRETS_MAX, 72));
+    values.remove(3);
+    let more = Values {
+        first: values,
+        others: Vec::new(),
+    };
+    let again = set_up(&phrase(), &new_on(1), START + DAY, &openers, more).unwrap();
+    let names =
+        |of: &SetUp| -> Vec<String> { of.records.iter().map(|(name, _)| name.clone()).collect() };
+    assert_eq!((names(&again), &again.left), (names(&made), &left));
+
+    let has_a_copy: Vec<NodeIdentity> = (102..=107).map(identity).chain([new_seed()]).collect();
+    for (name, record) in &made.records[2..] {
+        assert_eq!(record.len(), 14_098, "{name}");
+        let value = person.reads(name, record).unwrap();
+        let to: BTreeSet<[u8; 32]> = value.sealed_to().copied().collect();
+        let mut expected: BTreeSet<[u8; 32]> =
+            has_a_copy.iter().map(NodeIdentity::public_key).collect();
+        expected.insert(person.of_the_phrase.0.public_key());
+        assert_eq!(to, expected, "{name}");
+    }
+    let (name, last) = made.records.last().unwrap();
+    let last = person.reads(name, last).unwrap();
+    for opener in has_a_copy.iter().chain([&person.of_the_phrase.0]) {
+        assert_eq!(last.open(opener).unwrap()[..], largest);
+    }
+    // What the command hands to the node in one call.
+    let bytes: usize = made.records.iter().map(|(_, record)| record.len()).sum();
+    assert_eq!(bytes, 2 * SECRET_OPENER_RECORD_BYTES + SECRETS_MAX * 14_098);
+}
+
+/// **A `setup` that would leave an opener out is refused as a whole:** where seven other
+/// devices have one, and where the date is not later than each word. So is one with a record
+/// of another phrase, and one whose ML-KEM key the new opener did not sign.
+#[test]
+fn setup_is_refused_whole_where_its_opener_has_no_place() {
+    let person = Person::with(8);
+    let made = |new: &NewOpener, date, openers: &[Named], values: &[Named]| {
+        let values = Values {
+            first: values.to_vec(),
+            others: Vec::new(),
+        };
+        set_up(&phrase(), new, date, openers, values)
+    };
+    // Which of the two it is says whether a second run can help.
+    let no_place = |new: &NewOpener, date, openers: &[Named]| {
+        matches!(made(new, date, openers, &[]), Err(NotSetUp::NoPlace))
+    };
+    let not_understood = |new: &NewOpener, openers: &[Named], values: &[Named]| {
+        let made = made(new, START + DAY, openers, values);
+        matches!(made, Err(NotSetUp::NotUnderstood(_)))
+    };
+    let (all, later) = (person.records(), START + DAY);
+    let of_7 = &all[..8];
+    // Device 8 is new, beside seven: and so it is for each of eight that were set up apart.
+    assert!(no_place(&new_on(8), later, of_7));
+    assert!(no_place(&new_on(1), later, &all));
+    assert!(no_place(&new_on(8), later, &all));
+    // Device 7 is one of the seven: it takes its own place.
+    assert!(made(&new_on(7), later, of_7, &[]).is_ok());
+    // The word of device 7 is dated START + 7.
+    assert!(no_place(&new_on(1), START + 6, of_7));
+    assert!(made(&new_on(1), START + 8, of_7, &[]).is_ok());
+
+    let of_another = NewOpener {
+        kem: identity(98).signed_kem_key().unwrap(),
+        ..new_on(7)
+    };
+    assert!(not_understood(&of_another, of_7, &[]));
+    let another = Phrase::generate().unwrap();
+    let theirs = set_up(&another, &new_on(1), START, &[], Values::default());
+    let theirs = theirs.unwrap().records;
+    assert!(not_understood(&new_on(7), &theirs[1..], &[]));
+    let junk = [named(TOKEN, b"junk".to_vec())];
+    assert!(not_understood(&new_on(7), of_7, &junk));
+    assert!(Values::of(&person.key, junk).is_err());
+}
+
 // ── The judge ────────────────────────────────────────────────────────
 
 /// A removed name's record, dated `date`, by device `by` with a word dated
@@ -1024,7 +1301,10 @@ fn an_openers_record_goes_by_the_date_in_its_word() {
         let (opener, whose) = (identity(seed), unasked(1, SECRET_KEEPER_TPM));
         let word = Word::by(&person.phrase, date, whose, &opener.public_key());
         let name = word.entry_name(&person.key).unwrap();
-        (name, Value::Other(Opener::record(&word, &opener).unwrap()))
+        (
+            name,
+            Value::Other(Opener::record(&word, &opener.signed_kem_key().unwrap()).unwrap()),
+        )
     };
     let (name, old) = made(START, 101);
     let (_, new) = made(START + 1, 102);

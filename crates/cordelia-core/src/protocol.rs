@@ -3791,6 +3791,7 @@ pub const SECRET_ASKS_THE_PHRASE: u8 = 255;
 /// openers, and `SECRET_OPENERS_MAX` that are gone. They are counted apart, at the door
 /// and at a change of devices, so that nothing else there pushes one out, and none of
 /// them pushes out a name.
+/// An opener's record, which the phrase alone makes, comes in where none is left too.
 pub const SECRETS_LOCKED_MAX: usize =
     2 * SECRETS_MAX + SECRET_OPENERS_CARRIED_MAX + SECRET_OPENERS_MAX;
 
@@ -3818,6 +3819,38 @@ pub const SECRET_KEEPER_ENCLAVE: u8 = 2;
 
 /// What keeps an opener's seed (rule 3): nothing but the recovery phrase.
 pub const SECRET_KEEPER_PHRASE: u8 = 3;
+
+/// The socket of the service that keeps an opener's seed with the TPM on Linux (rule 2):
+/// systemd's, from version 256 on.
+pub const SECRET_CHIP_SOCKET: &str = "/run/systemd/io.systemd.Credentials";
+
+/// The name that an opener's seed has at that service (rule 2). The service opens what it
+/// kept under this name alone.
+pub const SECRET_CHIP_NAME: &str = "cordelia-secrets";
+
+/// The kinds of key that the service says it used, each by the first 16 bytes of what it
+/// gives back, that need the TPM and are bound to one user (rule 2): with and without a
+/// signed policy, and each with the TPM's own storage key pinned. **Every other is
+/// refused.**
+pub const SECRET_CHIP_KINDS: [[u8; 16]; 4] = [
+    0xef4a_c136_79a9_480e_a7db_6889_7f9f_165d_u128.to_be_bytes(),
+    0xadbc_4ca3_efb6_4201_ba88_1b6f_2e40_95ea_u128.to_be_bytes(),
+    0x2a1f_877a_4275_431a_b3f9_ed1f_5d8f_6601_u128.to_be_bytes(),
+    0x16e4_9294_9f94_4002_8675_8f94_b7c5_2bc7_u128.to_be_bytes(),
+];
+
+/// The kind of key that the service uses where it finds no TPM, and says nothing: one on the
+/// disk (rule 2). Where it is this one, the refusal can say why.
+pub const SECRET_CHIP_KIND_ON_THE_DISK: [u8; 16] =
+    0x55b9_ed1d_3859_4d43_a831_9d2e_bb33_2ac6_u128.to_be_bytes();
+
+/// How long the short process that has an opener's seed may take in all (rule 2). Its
+/// alarm ends it then, and the chip is said to be busy.
+pub const SECRET_CHIP_TIMEOUT_SECS: u64 = 10;
+
+/// The most bytes of what the chip gives back for a seed (rule 2): the block that the node
+/// keeps.
+pub const SECRET_CHIP_BLOCK_MAX_BYTES: usize = 8_192;
 
 /// The phrase's word for an opener (rule 3): its date, whose it is (a key, and
 /// which of the two kinds), what keeps its seed, what it asks, the opener's key, and
@@ -3850,12 +3883,36 @@ pub const SECRET_NATIVE_RECORD_MAX_BYTES: usize = 1
     + SECRET_COPIES_READ_MAX * SECRET_COPY_BYTES
     + 64;
 
+/// The most bytes of a value's record that this version writes: with
+/// [`SECRET_OPENERS_MAX`] copies.
+pub const SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES: usize = SECRET_NATIVE_RECORD_MAX_BYTES
+    - (SECRET_COPIES_READ_MAX - SECRET_OPENERS_MAX) * SECRET_COPY_BYTES;
+
+/// The most bytes of the one request with which `cordelia secret setup` hands its node all
+/// that it made (rule 3): the records of two openers and of [`SECRETS_MAX`] values, and what
+/// the chip gave back, each in base64, with its name in JSON. It is over
+/// [`LOCAL_API_BODY_MAX_BYTES`], since all of it is kept at once or none.
+pub const SECRET_SETUP_BODY_MAX_BYTES: usize = in_base64(SECRET_CHIP_BLOCK_MAX_BYTES)
+    + 2 * in_base64(SECRET_OPENER_RECORD_BYTES)
+    + SECRETS_MAX * in_base64(SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES)
+    + (SECRETS_MAX + 3) * 128;
+
+/// How many characters `bytes` bytes are in base64.
+const fn in_base64(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
+}
+
+/// How long `cordelia secret setup` waits for its node to give what it holds, and to keep
+/// what the command made (rule 3), each of them.
+pub const SECRET_SETUP_WAIT_SECS: u64 = 30;
+
 // Checked at compile time: the largest record of each kind fits in an entry with
 // its name.
 const _: () = assert!(SECRET_WORD_BYTES == 139);
 const _: () = assert!(SECRET_OPENER_RECORD_BYTES == 1389);
 const _: () = assert!(SECRET_COPY_BYTES == 1212);
 const _: () = assert!(SECRET_NATIVE_RECORD_MAX_BYTES == 52_882);
+const _: () = assert!(SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES == 14_098);
 const _: () = assert!(
     SECRET_VALUE_PREFIX.len() + SECRET_NAME_MAX_BYTES + SECRET_NATIVE_RECORD_MAX_BYTES
         <= MAX_ENTRY_NAME_AND_VALUE_BYTES
@@ -5865,6 +5922,22 @@ mod tests {
             ],
             [1, 2, 3]
         );
+        assert_eq!(SECRET_CHIP_SOCKET, "/run/systemd/io.systemd.Credentials");
+        assert_eq!(SECRET_CHIP_NAME, "cordelia-secrets");
+        let kinds = SECRET_CHIP_KINDS.map(|kind| format!("{:032x}", u128::from_be_bytes(kind)));
+        assert_eq!(
+            kinds,
+            [
+                "ef4ac13679a9480ea7db68897f9f165d",
+                "adbc4ca3efb64201ba881b6f2e4095ea",
+                "2a1f877a4275431ab3f9ed1f5d8f6601",
+                "16e492949f94400286758f94b7c52bc7",
+            ]
+        );
+        let on_the_disk = u128::from_be_bytes(SECRET_CHIP_KIND_ON_THE_DISK);
+        assert_eq!(on_the_disk, 0x55b9ed1d38594d43a8319d2ebb332ac6);
+        assert_eq!(SECRET_CHIP_TIMEOUT_SECS, 10);
+        assert_eq!(SECRET_CHIP_BLOCK_MAX_BYTES, 8192);
         // A removed name's record is 246 bytes. A value adds 60 and itself, and
         // each copy 1,212.
         assert_eq!(SECRET_COPY_BYTES, 1212);
@@ -5872,6 +5945,8 @@ mod tests {
             SECRET_NATIVE_RECORD_MAX_BYTES,
             246 + 60 + SECRET_NATIVE_VALUE_MAX_BYTES + 40 * SECRET_COPY_BYTES
         );
+        assert_eq!(SECRET_SETUP_BODY_MAX_BYTES, 2_437_796);
+        assert_eq!(SECRET_SETUP_WAIT_SECS, 30);
         // Two honest clocks are far closer than a day (rule 4).
         const { assert!(SECRET_DATE_AHEAD_MAX_SECS > 100 * MAX_CLOCK_SKEW_SECS) };
     }

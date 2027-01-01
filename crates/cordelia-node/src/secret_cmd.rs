@@ -32,12 +32,15 @@ use crate::terminal::{Guarded, Terminal, cannot_be_dumped};
 
 mod answer;
 mod bao;
+mod chip;
 mod clean;
 mod login;
 mod places;
 mod refusal;
 mod rows;
 mod run;
+mod seed;
+mod setup;
 mod signals;
 mod to_do;
 
@@ -48,6 +51,8 @@ use login::{Has, Login};
 use places::Places;
 use refusal::{HOW_A_LOGIN_IS_MADE, Puts, Refusal};
 pub use rows::key_at_start;
+pub use seed::answers as answers_with_a_seed;
+pub use setup::setup;
 use signals::{NotStarted, Program, Signal, Signals};
 pub use to_do::removed;
 
@@ -134,8 +139,18 @@ struct Waits {
 /// Ask the node `body` at a route of secrets, or say why it refuses, in its
 /// words.
 fn asks(config_path: &str, route: &str, body: Value) -> anyhow::Result<Value> {
-    let route = format!("/api/v1/secrets/{route}");
     let limit = Duration::from_secs(STREAM_TIMEOUT_SECS);
+    asks_within(config_path, route, body, limit)
+}
+
+/// [`asks`], for as long as `limit`.
+fn asks_within(
+    config_path: &str,
+    route: &str,
+    body: Value,
+    limit: Duration,
+) -> anyhow::Result<Value> {
+    let route = format!("/api/v1/secrets/{route}");
     match api_post_told(config_path, &route, body, Some(limit))? {
         Told::Yes(answer) => Ok(answer),
         Told::No { message, .. } => {

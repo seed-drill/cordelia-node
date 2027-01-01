@@ -51,6 +51,12 @@ pub const USAGE_SIGHTING_SECRET: &str = "usage.sighting_secret";
 /// other, in hex (decision 2026-12-22 (secrets), rule 7).
 pub const SECRET_CHECK_KEY: &str = "secret.check_key";
 
+/// This device as an opener of secrets (decision 2026-12-22 (native lock), rule 2): the
+/// opener's key in hex, a space, and in base64 the block that this device's chip opens to
+/// the opener's seed. It is written with the opener's record, in one transaction, and goes
+/// when the device leaves its phrase. **It opens nothing without the chip.**
+pub const SECRET_OPENER: &str = "secret.opener";
+
 /// The channels of `:secrets` that a change of devices left behind, since the
 /// carry of them failed, each with the keys that counted there, as JSON
 /// (decision 2026-12-22 (secrets), rule 8). Their entries stay in the store

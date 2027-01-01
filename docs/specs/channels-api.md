@@ -1046,6 +1046,18 @@ none, and with 409 where the node has another key.
 | `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first, and none that waits for a yes; and `more` |
 
+**To set a device up for the secrets that Cordelia keeps itself** ([decision record of
+2026-12-22 (native lock)](../decisions/2026-12-22-secrets-native-lock.md), rule 3), what
+`cordelia secret setup` asks. They refuse with secrets off too, and on a device that is none of a
+person's (400). A `record` is one of data-formats.md §9.14, in base64: it is sealed, and
+the phrase and the seed that the chip keeps never come here.
+
+| Route | Takes | Answers |
+|---|---|---|
+| `/api/v1/secrets/setup/read` | `{}` | `relays`: each by its name (`relay`), with `connected`, whether it was as the pass began, and `read`, whether that pass, which began after this was asked, read all that it holds, or that it holds none. One that is connected and was not read can still be handing this device its memory. It waits for a first connection, and takes `CARRY_READ_MAX_SECS` at most |
+| `/api/v1/secrets/setup/held` | `values`, whether the records of the values are asked for | `device`, this one's key, and `phrase`, the public key of the phrase that it follows, both in hex; `openers`: each that counts, with `name`, `record` and `device`, its device as a person knows it (`null` for this device, the phrase and a key of the person's own); `count`, how many values there are; and `sent_nowhere`, how many of this device's own records no relay was sent. With `values`: `values`, each with `name` and `record`, the first 128 (`SECRETS_MAX`) in the order in which they are held; `others`, the names of the rest; and `date`, that of the phrase's words: the agreed time, or one second after the latest word that is held. 409 where no other node agreed to this machine's clock |
+| `/api/v1/secrets/setup/keep` | `records`: each with `name` and `record`, the phrase's opener, this device's, and the values, in that order; and `block`, what the chip gave back for the seed, in base64. At most `SECRET_SETUP_BODY_MAX_BYTES` | `left`: each value that stays as it was, with `name` and `why`: `later`, `newer`, `ahead` (dated more than a day after the agreed time) or `out_of_reach`. All else is kept, and the block with it. 409 where nothing was kept, in words; 400 for what no `setup` makes on this device |
+
 ### 3.22 The Menu of a Bar
 
 `cordelia menu --json` gives the whole menu: its rows, how each stands, and

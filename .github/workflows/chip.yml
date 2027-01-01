@@ -1,0 +1,94 @@
+name: chip
+
+# `cordelia secret setup` with systemd's own service and a chip (decision
+# 2026-12-22 (native lock), rule 2): the program as it ships, in a virtual
+# machine whose chip is a program, on Debian 13 and on Arch. What each boot
+# tries is in scripts/test-chip-vm.sh. The other tests have a stand-in for the
+# service (ci.yml), and this holds the stand-in against the real one.
+#
+# A pull request that changes the lock runs it on Debian 13. Arch, and both before a
+# release, run by hand:
+#
+#   gh workflow run chip.yml --ref <branch>
+#
+# **Nothing runs it each night:** both images are pinned, so it would try the same as
+# before. And Arch's mirrors keep an image for about three months: a night would turn
+# red by itself. Where a run fails at that download, put a newer image in the script.
+# Each is checked against the hash there. Debian's has 343 MB, and Arch's 570 MB.
+on:
+  pull_request:
+    branches: [main, 'feat/**']
+    paths:
+      - 'crates/cordelia-node/src/secret_cmd/chip**'
+      - 'crates/cordelia-node/src/secret_cmd/seed**'
+      - 'crates/cordelia-node/src/secret_cmd/setup**'
+      - 'crates/cordelia-node/src/secret_cmd/signals.rs'
+      - 'crates/cordelia-node/src/terminal.rs'
+      - 'crates/cordelia-node/tests/common/chip.rs'
+      - 'crates/cordelia-node/tests/secret_setup_e2e.rs'
+      - 'crates/cordelia-api/src/native_lock**'
+      - 'crates/cordelia-crypto/src/native_lock**'
+      # The four kinds of key, the name, the socket and the alarm.
+      - 'crates/cordelia-core/src/protocol.rs'
+      - 'scripts/test-chip-vm.sh'
+      - '.github/workflows/chip.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# What the job may do: read the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  machine:
+    name: a machine with a chip
+    # Not the latest: the tests are built here and run in Debian 13, whose C library
+    # may be no older than the one that they were built with.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install the machine and its chip
+        # A user may use KVM once this is set. It works without too, and takes
+        # longer.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            musl-tools qemu-system-x86 qemu-utils swtpm ovmf genisoimage
+          [ ! -e /dev/kvm ] || sudo chmod 666 /dev/kvm
+
+      - name: Install Rust toolchain (pinned in rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: Build the program as release.yml does
+        run: >-
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          --bin cordelia
+
+      - name: Build the tests
+        run: |
+          tests=$(cargo test --locked -p cordelia-node --test secret_setup_e2e --no-run \
+            --message-format=json | jq -r 'select(.target.name == "secret_setup_e2e") | .executable')
+          strip -o "$RUNNER_TEMP/tests" "$tests"
+
+      - name: Debian 13
+        run: >-
+          scripts/test-chip-vm.sh debian
+          target/x86_64-unknown-linux-musl/release/cordelia "$RUNNER_TEMP/tests"
+
+      - name: Arch
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        run: >-
+          scripts/test-chip-vm.sh arch
+          target/x86_64-unknown-linux-musl/release/cordelia "$RUNNER_TEMP/tests"

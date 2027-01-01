@@ -603,6 +603,7 @@ version = "0.2.0-beta.2"
 dependencies = [
  "actix-rt",
  "actix-web",
+ "base64 0.22.1",
  "bech32",
  "chrono",
  "cordelia-core",

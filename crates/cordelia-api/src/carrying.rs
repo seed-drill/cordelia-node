@@ -581,6 +581,19 @@ pub(crate) async fn fetched_new(state: &AppState, deadline: Instant) -> NewRead 
             not_at: Vec::new(),
         };
     }
+    let at = fetched_at(state, deadline).await;
+    NewRead {
+        read: at.iter().any(|(_, read)| *read),
+        not_at: at
+            .into_iter()
+            .filter_map(|(relay, read)| (!read).then_some(relay))
+            .collect(),
+    }
+}
+
+/// [`fetched_new`], as each relay that was connected as it began, and whether the pass read
+/// every channel to its end there.
+pub(crate) async fn fetched_at(state: &AppState, deadline: Instant) -> Vec<(String, bool)> {
     let own = &state.own_channels;
     let connected: Vec<String> = sessions(state)
         .await
@@ -588,7 +601,7 @@ pub(crate) async fn fetched_new(state: &AppState, deadline: Instant) -> NewRead 
         .filter_map(|(relay, session)| session.map(|_| relay))
         .collect();
     if connected.is_empty() {
-        return NewRead::default();
+        return Vec::new();
     }
     let (begun, _) = own.whole_passes();
     let mut asked_after = begun;
@@ -598,18 +611,16 @@ pub(crate) async fn fetched_new(state: &AppState, deadline: Instant) -> NewRead 
     let mut again = Instant::now() + Duration::from_secs(OUTBOX_FLUSH_INTERVAL_SECS);
     loop {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let not_at: Vec<String> = connected
+        let at: Vec<(String, bool)> = connected
             .iter()
-            .filter(|relay| own.last_pass_read_all_at(relay) <= begun)
-            .cloned()
+            .map(|relay| (relay.clone(), own.last_pass_read_all_at(relay) > begun))
             .collect();
-        let read = not_at.len() < connected.len();
         let now = Instant::now();
-        if read && until == deadline {
+        if at.iter().any(|(_, read)| *read) && until == deadline {
             until = deadline.min(now + Duration::from_secs(FIRST_FETCH_WAIT_SECS));
         }
-        if not_at.is_empty() || now >= until {
-            return NewRead { read, not_at };
+        if at.iter().all(|(_, read)| *read) || now >= until {
+            return at;
         }
         if own.whole_passes().1 > asked_after && now >= again {
             asked_after = own.whole_passes().0;
@@ -3989,6 +4000,12 @@ mod tests {
         let began = Instant::now();
         assert_eq!(fetched_new(&node.state, within(1)).await, not_read);
         assert!(began.elapsed() < Duration::from_secs(5));
+        // And so is one where only a pass that began before the asking read all: it says
+        // nothing of what the relay was sent since.
+        let own = &node.state.own_channels;
+        let before = own.whole_pass_begins();
+        own.whole_pass_read_all_at(before, "relay");
+        assert_eq!(fetched_new(&node.state, within(1)).await, not_read);
         // No relay is connected: no pass is waited for.
         node.short_passes.store(0, SeqCst);
         node.not_connected.store(true, SeqCst);

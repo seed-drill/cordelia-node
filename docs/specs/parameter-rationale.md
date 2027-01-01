@@ -5005,6 +5005,10 @@ nowhere else, so no flood under another name may keep one out.
 names are counted apart, as deletes are among the names of secrets, so that a person
 who has set and removed 128 names can set another.
 
+**An opener's record asks for none of them,** and nor does that of one that is gone: only
+the phrase makes either. Else who has a stolen opener could fill a device with values, and it
+would learn of no new opener.
+
 **If you lower it:** a device that is full of other names takes no new value.
 **If you raise it:** it reads more entries for each list.
 
@@ -5051,7 +5055,103 @@ them there is room for each kind in its order: the plan is 100 for a touch that 
 a day and 200 for a touch each time, and only the order binds. A reader judges, keeps and
 carries a value with any number, and one of today opens 1 alone.
 
-#### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 52882
+#### SECRET_CHIP_SOCKET = `/run/systemd/io.systemd.Credentials`, SECRET_CHIP_NAME = `cordelia-secrets`
+
+**Rationale:** where systemd's own service listens, which keeps a seed with the TPM for
+an ordinary user (rule 2), and the name that it keeps ours under. It opens a block under
+the name that it was made with, and no other.
+
+**Derivation:** the path is systemd's, from version 256 on. The name is ours.
+
+**If you change the name:** no block that was kept before opens, and each device needs
+`setup` again.
+
+#### SECRET_CHIP_KINDS = four of systemd's
+
+**Rationale:** the first 16 bytes of what the service gives back say which key it used.
+Where it finds no TPM it uses a key on the disk, and says nothing. So the kind is held
+against this list, and every other is refused (rule 2).
+
+**Derivation:** those of `creds-util.h` (systemd 262) that need the TPM and are bound to
+one user: `CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED`, the same `WITH_PK`, and each of
+the two with `PINNED_SRK`. Two of them were seen: the first of systemd 257, and the third
+of 262.
+
+**If you take one out:** a machine whose systemd uses it has no opener. **If you put one
+in:** see first that it needs the chip. A later systemd can have a new kind, and until it is
+here `setup` refuses on that machine.
+
+#### SECRET_CHIP_KIND_ON_THE_DISK = one of systemd's
+
+**Rationale:** the key that the service uses where it finds no TPM. It is refused as every
+kind that is not in `SECRET_CHIP_KINDS` is. This one alone says that the machine has no
+chip, or that systemd cannot use it, so the refusal can say what to do.
+
+**Derivation:** `CRED_AES256_GCM_BY_HOST_SCOPED` of the same file. Seen of systemd 257 and
+262.
+
+**If you change it:** a person with no chip reads only that the chip did not keep the seed.
+
+#### SECRET_CHIP_TIMEOUT_SECS = 10
+
+**Rationale:** a timeout of its own, and not the one of a peer's stream (CLAUDE.md, rule
+2): it bounds the short process that has the seed, and what a chip takes. A service that
+takes no more connections, or a chip that another program holds, else keeps a person
+waiting. It is one alarm for the whole process, and whoever started it has none.
+
+**Derivation:** as `SECRET_BAO_TIMEOUT_SECS`. A software TPM in a virtual machine with no
+KVM took 0.6 to 1.1 seconds to open a seed, and `setup` asks it twice. No real chip was
+timed.
+
+**If you lower it:** a slow chip is said to be busy. **If you raise it:** a person waits
+longer to learn that it is.
+
+#### SECRET_CHIP_BLOCK_MAX_BYTES = 8192
+
+**Rationale:** the most bytes of what the service gives back for a seed. The node keeps
+the block, so it has a bound where it comes in.
+
+**Derivation:** chosen. The blocks that were seen have 440 and 584 bytes. One with a
+signed policy holds that policy's public key too: for RSA with 4,096 bits, 800 bytes.
+
+**If you lower it:** near 2,000 bytes, a machine with a signed policy has no opener. **If
+you raise it:** nothing else changes.
+
+#### SECRET_SETUP_BODY_MAX_BYTES = 2437796
+
+**Rationale:** the most bytes of the one request with which `cordelia secret setup` hands its
+node all that it made (rule 3). It is over `LOCAL_API_BODY_MAX_BYTES` (2,097,152), and a bound
+of this route alone: all of it is kept at once or nothing is, so it cannot come in parts.
+
+**Derivation:** what the chip gave (`SECRET_CHIP_BLOCK_MAX_BYTES`), two openers' records
+(`SECRET_OPENER_RECORD_BYTES`) and `SECRETS_MAX` records of values, each of the most that this
+version writes (`SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES`, 14,098). Each is in base64, which
+makes 4 characters of 3 bytes. For each, and for what is around them, 128 bytes: a name has
+79 at the most, and the JSON of one record 24. The largest that there can be was measured at
+2,433,224 bytes (`the_most_that_a_setup_can_be_fits_and_is_kept_in_time`). In hex it would be
+3.6 MB.
+
+**If you lower it:** a person with many long secrets cannot be set up. **If you raise
+`SECRETS_MAX`, `SECRET_OPENERS_MAX` or the longest value:** it follows by itself.
+
+#### SECRET_SETUP_WAIT_SECS = 30
+
+**Rationale:** how long `cordelia secret setup` waits for its node to give what it holds, and
+again for it to keep what the command made (rule 3). The 10 seconds of the other commands of
+secrets are for one name. Where no answer comes, the command says that it does not know what
+the node did, and to run it again.
+
+**Derivation:** the most of everything was measured: 1,792 names held, of which 128 values of
+the most bytes are sealed again with 8 copies. On a machine with 16 cores the program as it ships
+took 0.27 seconds to give 2.6 MB, and 0.35 to keep 2.4 MB. A build for tests took 1.0 and 1.4. A
+machine ten times as slow takes 4 seconds, and a disk that is slow to write 2 MB some more. The
+node's lock can be held by other work first. 30 is also what a command waits for its node where
+nothing else is said (`api_post`).
+
+**If you lower it:** on a small and busy machine, a person is told to type the phrase again for
+what was done. **If you raise it:** they wait longer to learn that the node hangs.
+
+#### SECRET_WORD_BYTES = 139, SECRET_OPENER_RECORD_BYTES = 1389, SECRET_GONE_RECORD_BYTES = 140, SECRET_COPY_BYTES = 1212, SECRET_NATIVE_RECORD_MAX_BYTES = 52882, SECRET_NATIVE_RECORD_WRITTEN_MAX_BYTES = 14098
 
 **Derivation:** the sums of their fields. A word is a date (8), whose it is (32),
 three bytes, a key (32) and a signature (64). An opener's record is a form (1), the

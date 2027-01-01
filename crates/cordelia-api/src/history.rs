@@ -922,7 +922,7 @@ fn drop_with(
 
 /// Run `work` off the async runtime: it reads files, and a restore or a
 /// drop may wait for its turn.
-async fn blocking<T: Serialize + Send + 'static>(
+pub(crate) async fn blocking<T: Serialize + Send + 'static>(
     state: web::Data<AppState>,
     work: impl FnOnce(&AppState) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<HttpResponse, ApiError> {

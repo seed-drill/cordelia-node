@@ -1565,6 +1565,7 @@ pub(crate) fn leave(
     meta::remove(conn, meta::PERSON_WORDS_TAKEN)?;
     meta::remove(conn, meta::PERSON_LOOK_PENDING)?;
     meta::remove(conn, meta::SECRETS_NOT_CARRIED)?;
+    meta::remove(conn, meta::SECRET_OPENER)?;
     meta::remove(conn, meta::PERSON_RECOVERED)?;
     meta::remove(conn, meta::PERSON_MOVED_FROM)?;
     // What it knew of which relay holds which change was of entries of
