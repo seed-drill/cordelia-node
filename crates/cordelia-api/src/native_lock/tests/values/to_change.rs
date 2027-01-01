@@ -281,3 +281,22 @@ fn what_a_later_change_takes_is_added_to_an_open_list() {
     taken(conn, &takes, false).unwrap();
     assert_eq!(names_of(&said(&s, 0).unwrap()).0, ["-no-place"]);
 }
+
+/// **Where the secrets could not come along, the person is reminded all the same.** The removal
+/// is applied, and what the laptop could open is read from the channel that is left.
+#[test]
+fn a_fault_in_the_carry_reminds_all_the_same() {
+    let (mut s, openers) = four(&[]);
+    sets(&s, &openers, (0, 1), "github-token", s.now as u64, true);
+    let left = cordelia_crypto::derive::channel_id(&s[0].own(SECRETS_CHANNEL_NAME)).unwrap();
+    let refuses = format!(
+        "CREATE TEMP TRIGGER refused BEFORE DELETE ON entries WHEN OLD.channel_id = X'{}'
+         BEGIN SELECT RAISE(ABORT, 'a fault in the channel of secrets'); END",
+        hex::encode(left),
+    );
+    s[0].conn.execute_batch(&refuses).unwrap();
+    let (_, made) = s.changes(0, &[0, 1, 3], &[2]);
+    assert_eq!(made.secrets, None);
+    let all = said(&s, 0).unwrap();
+    assert_eq!(all.devices, [(s.key(2), all.since)]);
+}
