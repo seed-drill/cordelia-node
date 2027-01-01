@@ -1644,12 +1644,18 @@ fn checking_says(file: &str) -> String {
 
 /// What `cordelia sync status` says under the `folders` of a report while one
 /// of them is read for the first time, and some of its files came (#489): how
-/// long that takes, by what a relay gives a device in a minute. So nothing is
-/// said of a folder that was just mapped to a name with no memory yet.
+/// long that takes, by what a relay gives a device in a minute, and why none
+/// of them is in the folder yet. So nothing is said of a folder that was just
+/// mapped to a name with no memory yet.
 pub(crate) fn first_read_says(folders: &[serde_json::Value]) -> Option<String> {
     let megabytes = cordelia_core::protocol::PUSH_BYTES_PER_PEER_PER_MINUTE / (1024 * 1024);
     let came = folders.iter().any(|f| f["files_so_far"].as_u64() > Some(0));
-    came.then(|| format!("It takes about a minute to fetch {megabytes} MB of memory."))
+    came.then(|| {
+        format!(
+            "It takes about a minute to fetch {megabytes} MB of memory. A folder gets its files \
+             when all of them are here."
+        )
+    })
 }
 
 /// What a folder's row in `cordelia sync status` says of it, from its
@@ -1662,7 +1668,12 @@ pub(crate) fn folder_state(folder: &serde_json::Value) -> String {
         return format!("error: {error}");
     }
     if folder["waiting"].as_bool() == Some(true) {
-        return "waits for its channel from a relay".to_string();
+        let waits = "waits for its channel from a relay";
+        return match folder["files_so_far"].as_u64() {
+            None | Some(0) => waits.to_string(),
+            Some(1) => format!("{waits}, 1 file so far"),
+            Some(n) => format!("{waits}, {n} files so far"),
+        };
     }
     let listed = folder["failed"].as_array().map_or(0, Vec::len) as u64;
     match listed + folder["failed_more"].as_u64().unwrap_or(0) {

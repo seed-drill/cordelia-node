@@ -385,11 +385,15 @@ fn a_first_read_held_half_way_says_how_far_it_is() {
     let title = menu["rows"][0]["title"].as_str().unwrap();
     assert!(title.starts_with("Memory: 1 folder to fetch, "), "{menu}");
     let said = laptop.cli(&["sync", "status"]);
+    // The folder's row says it too: a notice can have the line.
+    let row = said.lines().find(|line| line.contains("waits for its"));
+    let row = row.expect("the folder's row");
     assert!(
-        said.contains("waits for its channel from a relay"),
+        row.contains("waits for its channel from a relay, ") && row.contains(" so far"),
         "{said}"
     );
-    const TAKES: &str = "\n  It takes about a minute to fetch 2 MB of memory.\n";
+    const TAKES: &str = "\n  It takes about a minute to fetch 2 MB of memory. A folder gets its \
+                         files when all of them are here.\n";
     assert!(said.contains(TAKES), "{said}");
     let said = laptop.cli(&["devices"]);
     assert!(said.contains(": received: this device joined\n"), "{said}");

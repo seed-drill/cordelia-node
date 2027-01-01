@@ -558,6 +558,15 @@ mod tests {
             state(json!({ "waiting": true })),
             "waits for its channel from a relay"
         );
+        // And how far a first read is, so that it is said where a notice has
+        // the line (#489).
+        let far = |files| state(json!({ "waiting": true, "files_so_far": files }));
+        assert_eq!(far(0), "waits for its channel from a relay");
+        assert_eq!(far(1), "waits for its channel from a relay, 1 file so far");
+        assert_eq!(
+            far(412),
+            "waits for its channel from a relay, 412 files so far"
+        );
     }
 
     /// While the files of a folder come for the first time, `cordelia sync
@@ -568,7 +577,8 @@ mod tests {
     fn a_first_read_says_how_long_it_takes() {
         use serde_json::json;
         let says = |folder| super::first_read_says(&[json!({ "waiting": false }), folder]);
-        let takes = "It takes about a minute to fetch 2 MB of memory.";
+        let takes = "It takes about a minute to fetch 2 MB of memory. A folder gets its files \
+                     when all of them are here.";
         for (files, said) in [(0, None), (1, Some(takes)), (412, Some(takes))] {
             let folder = json!({ "waiting": true, "files_so_far": files });
             assert_eq!(says(folder).as_deref(), said);

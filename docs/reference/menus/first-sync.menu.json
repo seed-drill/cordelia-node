@@ -46,7 +46,7 @@
         },
         {
           "title": "~/code/cn",
-          "detail": "Waits for its channel from a relay",
+          "detail": "Waits for its channel from a relay, 300 files so far",
           "checked": true,
           "do": {
             "run": [
@@ -63,7 +63,7 @@
         },
         {
           "title": "~/Documents/lab",
-          "detail": "Waits for its channel from a relay",
+          "detail": "Waits for its channel from a relay, 112 files so far",
           "checked": true,
           "do": {
             "run": [

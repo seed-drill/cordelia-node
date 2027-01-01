@@ -78,8 +78,10 @@ a step)).
 While folders are read for the first time, the line of memory says how many
 files came so far (`files_so_far` of each folder in the last cycle's report).
 They are in the database: a folder has them once its whole channel was read.
-What is to fetch is said before what is to send. `sync status` says how long a
-fetch takes, by what a relay gives a device in a minute (issue #489).
+What is to fetch is said before what is to send. The folder's row in `sync
+status` and in the menu says the count too, as a notice can have the line.
+`sync status` says how long a fetch takes, by what a relay gives a device in a
+minute (issue #489).
 
 The state and the level are worked out in the command and nowhere else
 (`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).

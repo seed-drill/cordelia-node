@@ -435,6 +435,8 @@ pub(crate) fn status_json(
                     "mapped": f["mapped"],
                     "channel": f["channel_id"],
                     "waiting": f["waiting"],
+                    // Of a first read alone: null of any other folder.
+                    "files_so_far": f["files_so_far"],
                     "last_pulled_at": f["last_pulled_at"],
                     "last_published_at": f["last_published_at"],
                     "error": f["error"],
