@@ -3856,11 +3856,20 @@ pub const SECRET_CHIP_KIND_ON_THE_DISK: [u8; 16] =
     0x55b9_ed1d_3859_4d43_a831_9d2e_bb33_2ac6_u128.to_be_bytes();
 
 /// How long the short process that has an opener's seed may take in all (rule 2). Its
-/// alarm ends it then, and the chip is said to be busy.
-pub const SECRET_CHIP_TIMEOUT_SECS: u64 = 10;
+/// alarm ends it then, and the chip is said to be busy. It begins with the command's turn
+/// at the chip ([`SECRET_CHIP_TURN_MAX_SECS`]).
+pub const SECRET_CHIP_TIMEOUT_SECS: u64 = 20;
+
+/// How long a command waits for its turn at the chip (rule 2): a chip does one thing at a
+/// time, and takes some four seconds for each. Then the chip is said to be busy.
+pub const SECRET_CHIP_TURN_MAX_SECS: u64 = 90;
+
+// An agent's tool gives a command up after two minutes, and then nobody reads why.
+const _: () = assert!(SECRET_CHIP_TURN_MAX_SECS + SECRET_CHIP_TIMEOUT_SECS < 120);
 
 /// How long that process waits before it asks the chip again, where the service cut the
-/// connection (rule 2): it takes 16 of one user at once.
+/// connection (rule 2): it takes 16 of one user at once. And how long a command waits before
+/// it asks for its turn again.
 pub const SECRET_CHIP_AGAIN_MS: u64 = 250;
 
 /// The most bytes of what the chip gives back for a seed (rule 2): the block that the node
@@ -5951,7 +5960,8 @@ mod tests {
         );
         let on_the_disk = u128::from_be_bytes(SECRET_CHIP_KIND_ON_THE_DISK);
         assert_eq!(on_the_disk, 0x55b9ed1d38594d43a8319d2ebb332ac6);
-        assert_eq!(SECRET_CHIP_TIMEOUT_SECS, 10);
+        assert_eq!(SECRET_CHIP_TIMEOUT_SECS, 20);
+        assert_eq!(SECRET_CHIP_TURN_MAX_SECS, 90);
         assert_eq!(SECRET_CHIP_AGAIN_MS, 250);
         const { assert!(20 * SECRET_CHIP_AGAIN_MS < 1000 * SECRET_CHIP_TIMEOUT_SECS) };
         assert_eq!(SECRET_TYPED_VALUE_MAX_BYTES, 4_000);

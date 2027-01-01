@@ -5335,7 +5335,7 @@ mod tests {
         (
             "cordelia-node/src/secret_cmd/seed.rs",
             include_str!("secret_cmd/seed.rs"),
-            &["const FOR_CORDELIA_ITSELF"],
+            &["const FOR_CORDELIA_ITSELF", "const WAITS_FOR_ITS_TURN"],
         ),
         (
             "cordelia-node/src/secret_cmd/kept.rs",

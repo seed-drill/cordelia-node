@@ -8,12 +8,13 @@
 //! others, since git keeps no modes of folders. But one that is made under a
 //! umask of 077 is not, and neither is one out of an archive that keeps them.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use cordelia_core::protocol::SECRET_VALUE_MAX_BYTES;
+use cordelia_core::protocol::{SECRET_CHIP_AGAIN_MS, SECRET_VALUE_MAX_BYTES};
 use cordelia_core::secrets::VaultName;
 use zeroize::Zeroizing;
 
@@ -22,6 +23,22 @@ use super::refusal::{NotOurs, Refusal};
 /// The places of a device's logins.
 #[derive(Debug, Clone)]
 pub struct Places(PathBuf);
+
+/// The turn at the chip did not come ([`Places::turn_at_the_chip`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoTurn;
+
+/// The file at `path`, to lock: it is made where it is not there, and nothing is written to it.
+fn to_lock(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
 
 /// Why a file was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,20 +137,50 @@ impl Places {
     pub fn locked(&self, vault: &VaultName) -> Result<File, Refusal> {
         self.made()?;
         let path = self.0.join(format!("{vault}.lock"));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
-            .map_err(|_| Refusal::NoFolder(path.clone()))?;
+        let file = to_lock(&path).map_err(|_| Refusal::NoFolder(path.clone()))?;
         match file.try_lock() {
             Ok(()) => Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => Err(Refusal::Busy(vault.clone())),
-            Err(std::fs::TryLockError::Error(_)) => Err(Refusal::NoFolder(path)),
+            Err(TryLockError::WouldBlock) => Err(Refusal::Busy(vault.clone())),
+            Err(TryLockError::Error(_)) => Err(Refusal::NoFolder(path)),
         }
+    }
+
+    /// Wait for the turn of this command at the device's chip, `at_most` so long, and have it
+    /// for as long as what is given back is held (decision 2026-12-22 (native lock), rule 2).
+    /// The system lets it go when the process ends, however it ends. `has_to_wait` is called
+    /// once, where another has it.
+    ///
+    /// **Where there can be no such file, nobody waits:** it keeps nothing secret, and a run is
+    /// not to fail since its disk is full.
+    pub fn turn_at_the_chip(
+        &self,
+        at_most: Duration,
+        has_to_wait: impl FnOnce(),
+    ) -> Result<Option<File>, NoTurn> {
+        let file = self.made().ok().and_then(|()| to_lock(&self.turn()).ok());
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        let (began, mut has_to_wait) = (Instant::now(), Some(has_to_wait));
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(TryLockError::WouldBlock) if began.elapsed() >= at_most => return Err(NoTurn),
+                Err(TryLockError::WouldBlock) => {
+                    if let Some(says) = has_to_wait.take() {
+                        says();
+                    }
+                    std::thread::sleep(Duration::from_millis(SECRET_CHIP_AGAIN_MS));
+                }
+                Err(TryLockError::Error(_)) => return Ok(None),
+            }
+        }
+    }
+
+    /// The file whose lock is the turn at the chip. No vault has one of this name: those of a
+    /// vault end otherwise.
+    fn turn(&self) -> PathBuf {
+        self.0.join("chip.turn")
     }
 
     /// Put a file with `bytes` at `path`: a new one, mode 0600, moved into its
@@ -359,6 +406,50 @@ mod tests {
         symlink(dir.path().join("elsewhere"), &lock).unwrap();
         assert!(places.locked(&work()).is_err());
         assert!(!dir.path().join("elsewhere").exists());
+    }
+
+    /// **One command has the turn at the chip, and the others wait for it** (decision 2026-12-22
+    /// (native lock), rule 2), for so long at most. Each that waits is told so once. Where the
+    /// folder is not one to use, nobody waits, and nothing is made there.
+    #[test]
+    fn one_command_has_the_turn_at_the_chip_and_the_others_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = Places::of(dir.path()).unwrap();
+        let soon = Duration::from_secs(30);
+        let first = places.turn_at_the_chip(soon, || panic!("nobody has it"));
+        let first = first.unwrap().expect("a turn");
+        assert_eq!(mode(&places.turn()), 0o600);
+
+        let mut told = 0;
+        let at_most = Duration::from_millis(2 * SECRET_CHIP_AGAIN_MS);
+        let began = Instant::now();
+        let second = places.turn_at_the_chip(at_most, || told += 1);
+        assert_eq!((second.err(), told), (Some(NoTurn), 1));
+        assert!(began.elapsed() >= at_most);
+        // That of a vault is another lock.
+        assert!(places.locked(&VaultName::of("chip").unwrap()).is_ok());
+
+        std::thread::scope(|all| {
+            let (says, waits) = std::sync::mpsc::channel();
+            let places = &places;
+            let second = all.spawn(move || {
+                let turn = places.turn_at_the_chip(soon, || says.send(()).unwrap());
+                turn.unwrap().is_some()
+            });
+            waits.recv().unwrap();
+            // By hand, as in the test before this one.
+            first.unlock().unwrap();
+            assert!(second.join().unwrap());
+        });
+
+        let folder = places.folder().to_path_buf();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        symlink(&elsewhere, &folder).unwrap();
+        let none = places.turn_at_the_chip(soon, || panic!("nobody has it"));
+        assert!(none.unwrap().is_none());
+        assert_eq!(std::fs::read_dir(elsewhere).unwrap().count(), 0);
     }
 
     /// **A file of a login is a new one, this user's alone, whatever was at its

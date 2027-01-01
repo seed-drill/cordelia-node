@@ -386,7 +386,10 @@ fn a_run_says_why_it_started_nothing_and_twenty_at_once_all_start() {
     let another = why(&StandInChip::that(Does::as_a_chip()), &env);
     assert!(another.contains("cordelia secret setup"), "{another}");
 
+    // **One asks the chip at a time** (rule 2). A real one takes four seconds for each, and none
+    // of three that asked together had an answer in ten.
     let gets = ["/bin/sh", "-c", "[ -n \"$T\" ]"];
+    person.chip.takes(std::time::Duration::from_millis(100));
     std::thread::scope(|all| {
         let run = || runs(&person.laptop, &person.chip, &[&env], &gets);
         let started: Vec<_> = (0..20).map(|_| all.spawn(run)).collect();
@@ -399,6 +402,7 @@ fn a_run_says_why_it_started_nothing_and_twenty_at_once_all_start() {
             );
         }
     });
+    assert_eq!(person.chip.most_at_once(), 1);
 }
 
 /// **A device that is one of several, or alone, is told which kept secrets go before it says yes**

@@ -582,6 +582,17 @@ fn on_a_machine_with_a_chip_of_its_own() {
     let (got, said) = a_run_on(&laptop);
     println!("{said}");
     assert!(got);
+    // Eight at once, as agents start them: each waits for its turn at the chip, and gets it.
+    let began = Instant::now();
+    std::thread::scope(|all| {
+        let run = || a_run_on(&laptop);
+        let runs: Vec<_> = (0..8).map(|_| all.spawn(run)).collect();
+        for ran in runs {
+            let (got, said) = ran.join().unwrap();
+            assert!(got, "{said}");
+        }
+    });
+    println!("eight runs at once took {:?}", began.elapsed());
     laptop.stop();
     let _ = std::fs::remove_dir_all(&as_it_was);
     std::fs::create_dir(&as_it_was).unwrap();

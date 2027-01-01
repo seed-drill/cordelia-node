@@ -1359,7 +1359,7 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
         references.push((name, reference));
     }
     let opened = match asked.stands {
-        Some(stands) => kept::opened(&stands, &to_open)?,
+        Some(stands) => kept::opened(&device.places, &stands, &to_open)?,
         None => Vec::new(),
     };
     let Read {

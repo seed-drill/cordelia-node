@@ -821,6 +821,8 @@ What to know:
 
 - **Cordelia has the only copy of a value.** Keep it where you got it from, too.
   `cordelia secret rm` ends it on all your devices, and nobody can get it back.
+- **Each use asks the chip, and that takes some seconds.** On the one that we timed
+  it was three to four. Several commands at once wait for each other.
 - **Whoever sets a value has seen it.** Set a secret yourself, so that your agent
   does not see it.
 - **A new recovery phrase leaves your secrets behind.** `cordelia phrase` names

@@ -253,14 +253,15 @@ fn signed(
 ) -> anyhow::Result<(Value, Vec<String>)> {
     let holds = Holds::of_the_node(config_path, name)?;
     let (opener, date) = holds.signs()?;
-    let record = seed::seal(Seals {
+    let asked = Seals {
         block: opener.block.clone(),
         phrase: opener.phrase,
         openers: opener.openers.clone(),
         name: format!("{SECRET_VALUE_PREFIX}{name}"),
         date,
         value,
-    });
+    };
+    let record = seed::seal(&Device::of(config_path)?.places, asked);
     let record = record.map_err(|why| {
         let why = not_opened_says(why);
         anyhow::anyhow!("{why}\n{NOTHING_CHANGED}")
@@ -383,8 +384,10 @@ fn a_value(value: Zeroizing<Vec<u8>>) -> anyhow::Result<SecretValue> {
 // ── What a run opens ─────────────────────────────────────────────────
 
 /// The value of each of `all`, by **one question to the chip,** or why a run starts nothing:
-/// each reason with its next step (rule 5). `stands` is how the node says that this device does.
+/// each reason with its next step (rule 5). `stands` is how the node says that this device does,
+/// and in `places` is the turn at its chip.
 pub(super) fn opened(
+    places: &Places,
     stands: &Stands,
     all: &[(&SecretName, KeptValue)],
 ) -> anyhow::Result<Vec<SecretValue>> {
@@ -396,11 +399,12 @@ pub(super) fn opened(
         let entry = format!("{SECRET_VALUE_PREFIX}{name}");
         (entry, value.record.clone())
     };
-    let opened = seed::open(Opens {
+    let asked = Opens {
         block: opens.block.clone(),
         phrase: opens.phrase,
         records: all.iter().map(named).collect(),
-    });
+    };
+    let opened = seed::open(places, asked);
     let opened = opened.map_err(|why| not_started(first, not_opened_says(why)))?;
     let mut values = Vec::with_capacity(all.len());
     for ((name, _), value) in all.iter().zip(opened) {
