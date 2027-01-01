@@ -3004,6 +3004,7 @@ fn look_lines(found: &Value) -> Vec<String> {
     } else if found["cut_short"] == true && not_read.is_empty() {
         lines.push(CUT_SHORT.into());
     }
+    lines.extend(crate::person_cmd::taken::left_out_lines(found));
     for lacks in list(found, "lacking") {
         let Some(key) = carry::key_named(text(lacks, "key")) else {
             continue;
@@ -5516,6 +5517,23 @@ mod tests {
         assert_eq!(look_lines(&found)[1..], [CUT_SHORT.to_string()]);
         found["secrets_not_read"] = true.into();
         assert_eq!(look_lines(&found)[1..], [SECRETS_NOT_READ.to_string()]);
+
+        // The values that Cordelia keeps itself are named, where the device that set them may be
+        // in someone else's hands: they stand nowhere else (decision 2026-12-22 (native lock),
+        // rule 4).
+        let mut found = plain.clone();
+        let one = |name: &str| json!({ "name": name, "key": "02".repeat(32), "label": "laptop" });
+        found["secrets_left"] = json!([one("github-token"), one("npm-token")]);
+        let said = &look_lines(&found)[1..];
+        let words = carry::naming_words(&[2; 32]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        for says in [
+            "\"laptop\" set: github-token, npm-token.\n",
+            &format!("\n  cordelia sync carry :secrets --from \"{words}\"\n"),
+            "\nIf somebody else has it: change each of these secrets where it is from",
+        ] {
+            assert!(said[0].contains(says), "{says}: {}", said[0]);
+        }
     }
 
     /// Once the look has ended, the command says of the device that it

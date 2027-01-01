@@ -2015,8 +2015,7 @@ pub fn the_look(
         Err(why) => (Vec::new(), why),
     };
     let mut read_names = read_names.into_iter();
-    let (secrets_not_read, cut_short) =
-        looks_at_secrets(state, to_look, read.secrets, &changes, &removed);
+    let of_secrets = looks_at_secrets(state, to_look, read.secrets, &changes, &removed);
     // What is said of every channel at every relay.
     let mut said: Vec<serde_json::Value> = Vec::new();
     let mut tally = Tally::default();
@@ -2196,7 +2195,7 @@ pub fn the_look(
             })
         })
         .collect();
-    let found = json!({
+    let mut found = json!({
         "change": number,
         "finished": true,
         "names": to_look.names.len(),
@@ -2216,9 +2215,17 @@ pub fn the_look(
         "taken_from": taken_from,
         "failed": failed,
         "lacking": lacking,
-        "secrets_not_read": secrets_not_read,
-        "cut_short": cut_short,
+        "secrets_not_read": of_secrets.not_all,
+        "cut_short": of_secrets.cut_short,
     });
+    if !of_secrets.left.is_empty() {
+        let one = |(name, by): &(SecretName, [u8; 32])| {
+            json!({
+                "name": name.as_str(), "key": hex::encode(by), "label": label_of(by),
+            })
+        };
+        found["secrets_left"] = of_secrets.left.iter().map(one).collect();
+    }
     // The look has ended: what the store has taken up to here is what
     // this machine carried, and it may now come to say that it has sent
     // it (§7.3, §8).
@@ -2239,22 +2246,31 @@ pub fn the_look(
     found
 }
 
+/// What [`looks_at_secrets`] came to.
+struct OfSecrets {
+    /// Some were there and did not all come, so that a person can ask for those again.
+    not_all: bool,
+    /// A relay did not hand all that it has, also where there were none.
+    cut_short: bool,
+    /// The values that Cordelia keeps itself and that did not come, each by its name and with
+    /// the removed device that set it. They are nowhere on this machine.
+    left: Vec<(SecretName, [u8; 32])>,
+}
+
 /// The look at the names of the person's secrets (decision 2026-12-22
 /// (secrets), rule 8), in `read`, what each generation handed of them before
 /// the change was shown: each comes in as any name's versions do, from the same
 /// keys.
 ///
 /// **It fails no recovery, and most people have none,** so nothing is said of
-/// it where all went well, or where no relay handed any. Returns whether some
-/// were there and did not all come, so that a person can ask for those again; and
-/// whether a relay did not hand all that it has, also where there were none.
+/// it where all went well, or where no relay handed any.
 fn looks_at_secrets(
     state: &AppState,
     to_look: &ToLook,
     mut read: Vec<carrying::Generation>,
     changes: &[Option<carry::Generation>],
     removed: &[[u8; 32]],
-) -> (bool, bool) {
+) -> OfSecrets {
     for (generation, change) in read.iter_mut().zip(changes) {
         generation.change = *change;
     }
@@ -2265,11 +2281,12 @@ fn looks_at_secrets(
     // Those that it removes and takes nothing from.
     let not_taken = removed.iter().filter(|key| !to_look.takes.contains(key));
     let not_taken: Vec<[u8; 32]> = not_taken.copied().collect();
+    let mut left: Vec<(SecretName, [u8; 32])> = Vec::new();
     let brought = (|| -> Result<usize, PersonError> {
         let (mut store, mut came) = (Store::of(state), 0);
         let name = SECRETS_CHANNEL_NAME;
         let mut brings =
-            |version: &cordelia_crypto::version::Version, read_in| -> Result<(), PersonError> {
+            |version: &cordelia_crypto::version::Version, read_in| -> Result<_, PersonError> {
                 let brought = carry::bring_by_word(
                     store.held(),
                     &state.identity,
@@ -2280,14 +2297,19 @@ fn looks_at_secrets(
                     native_lock::When::of(state),
                 )?;
                 came += usize::from(brought == carry::Brought::Carried);
-                Ok(())
+                Ok(brought)
             };
         // The native lock's go by who set them, and not by who signed them: what a
         // device in someone else's hands set stays out, and no more.
         let agreed = native_lock::When::of(state).agreed;
         let of_the_lock = native_lock::last_set(db(state), name, &read, agreed)?;
         for one in &of_the_lock {
-            brings(&one.version, one.read_in)?;
+            let is_cut = brings(&one.version, one.read_in)? == carry::Brought::Cut;
+            left.extend(
+                one.value_of()
+                    .filter(|_| is_cut)
+                    .map(|it| (it, one.stands.by)),
+            );
         }
         // The newest first: what it has under a name stands.
         read.sort_by_key(|generation| std::cmp::Reverse(generation.number));
@@ -2322,7 +2344,18 @@ fn looks_at_secrets(
             tracing::warn!(error = %e, "secrets: the recovery could not bring their names back");
         }
     }
-    (cut, !to_its_end)
+    // Under some there is a value all the same, of another device's. Each name once.
+    let conn = db(state);
+    let mut once = BTreeSet::new();
+    left.retain(|(name, _)| {
+        let is_there = native_lock::values::is_kept(&conn, name).unwrap_or(false);
+        !is_there && once.insert(name.clone())
+    });
+    OfSecrets {
+        not_all: cut,
+        cut_short: !to_its_end,
+        left,
+    }
 }
 
 /// Note what each device that a recovery removes used at a vault, from `read`, for its
@@ -5937,7 +5970,14 @@ mod tests {
         let answers = [Answer::Lost, Answer::OtherHands];
         let made = makes(&node, &from, &gone.at_the_relay[1].1, &answers);
         let (number, to_look, read) = recovered(&node, &made).await;
-        the_look(&node.state, number, &to_look, read);
+        let found = the_look(&node.state, number, &to_look, read);
+        // Each that is nowhere here is named, with the device that set it.
+        let left = found["secrets_left"].as_array().unwrap().iter();
+        let left: BTreeSet<(&str, &str)> = left
+            .map(|one| (one["name"].as_str().unwrap(), one["key"].as_str().unwrap()))
+            .collect();
+        let hands = hex::encode(gone.s.key(1));
+        assert_eq!(left, [("again", &*hands), ("its", &*hands)].into());
         let conn = db(&node.state);
         let says = |name: &str| {
             let record = crate::native_lock::record(&conn, name).unwrap()?;

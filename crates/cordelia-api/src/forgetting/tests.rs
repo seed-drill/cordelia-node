@@ -607,6 +607,7 @@ const TAKES_NOTHING_AWAY: &[&str] = &[
     "commands::add",
     "commands::add_look",
     "commands::change_prepare",
+    "commands::change_secrets",
     "commands::clear",
     "commands::leave",
     "commands::leave_back",

@@ -35,7 +35,7 @@ use cordelia_storage::person::{self as held_rows, State};
 
 use crate::adding::{Accepted, Added, accept, add_device};
 use crate::carry::{Allows, Word};
-use crate::native_lock::When;
+use crate::native_lock::{Takes, When};
 use crate::own_read::ReadId;
 use crate::person::{
     Applied, Held, Shown, applied_name, applied_secret, first_statement, followed_entry, held,
@@ -685,6 +685,16 @@ impl Several {
         stay: &[usize],
         removed: &[usize],
     ) -> CheckedEntry {
+        self.changes(maker, stay, removed).0
+    }
+
+    /// [`Self::change`], with what it did on the device that made it.
+    pub(crate) fn changes(
+        &mut self,
+        maker: usize,
+        stay: &[usize],
+        removed: &[usize],
+    ) -> (CheckedEntry, Applied) {
         let now = self.tick();
         let removed: Vec<[u8; 32]> = removed.iter().map(|n| self.key(*n)).collect();
         let on = &self[maker];
@@ -704,8 +714,10 @@ impl Several {
         )
         .unwrap();
         let outcome = shown(&on.conn, &on.identity, &entry, now).unwrap();
-        assert!(matches!(outcome, Shown::Applied(_)), "{outcome:?}");
-        entry
+        let Shown::Applied(applied) = outcome else {
+            panic!("{outcome:?}");
+        };
+        (entry, applied)
     }
 }
 
@@ -1728,6 +1740,7 @@ mod tests {
                 carried: 0,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Takes::default(),
             }
         );
         // Until it is added, a device follows no phrase.
@@ -1742,6 +1755,7 @@ mod tests {
                     carried: 0,
                     no_version: Vec::new(),
                     not_carried: Vec::new(),
+                    secrets: Takes::default(),
                 })
             );
         }
@@ -2000,6 +2014,7 @@ mod tests {
                     carried: 3,
                     no_version: Vec::new(),
                     not_carried: Vec::new(),
+                    secrets: Takes::default(),
                 })),
                 "{n}"
             );

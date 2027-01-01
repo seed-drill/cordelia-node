@@ -333,6 +333,15 @@ impl Cuts {
         false
     }
 
+    /// Whether what `cut`'s key wrote, and what this device took a moment ago in `generation`,
+    /// stays where the removal `by` is made `REMOVAL_TAKEN_MARGIN_SECS` later: the cut goes by
+    /// the time of that change, and by no other.
+    pub(crate) fn leaves_later(&self, cut: &KeyCut, generation: &Change, by: &Change) -> bool {
+        cut.made_at.is_some()
+            && cut.removals.iter().all(|(removal, _)| removal == by)
+            && !self.cuts(cut, generation, i64::MIN)
+    }
+
     /// The generations, by their number alone, in which an act of the
     /// person's lists that `key` made, and that this device took, is judged
     /// by the key's cut time, with that time (decision 2026-10-10 property

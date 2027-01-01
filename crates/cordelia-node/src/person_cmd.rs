@@ -64,7 +64,9 @@ use cordelia_crypto::phrase::{Phrase, PhraseError};
 use cordelia_crypto::statement::{Device, SignedStatement, Statement, StatementError};
 
 use crate::terminal::{Terminal, TypedBack};
+use taken::Taken;
 
+pub(crate) mod taken;
 pub(crate) mod wait;
 use crate::{
     Told, api_post, api_post_told, note_another_version, refuse_another_version,
@@ -2387,6 +2389,15 @@ impl Handed {
         self.removed.binary_search(key).is_ok()
     }
 
+    /// Who set a secret, in a sentence.
+    fn who_set(&self, key: &[u8; 32]) -> String {
+        match key {
+            key if *key == self.this_device => "this device".into(),
+            key if *key == self.applied.statement.phrase_key => "your recovery phrase".into(),
+            key => named(&self.label(key), key),
+        }
+    }
+
     /// The label that this device knows `key` by: the statement's, a
     /// head's, or that of the record that added it.
     fn label(&self, key: &[u8; 32]) -> String {
@@ -3077,6 +3088,16 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 println!("{}", crate::history_cmd::printable(line));
             }
         }
+        // The secrets that Cordelia keeps itself stand nowhere else.
+        let takes = takes_of(config_path, prepared.bytes());
+        let set_by = |key: &[u8; 32]| handed.who_set(key);
+        let says = match &takes {
+            Ok(takes) => takes.before_the_yes(&set_by),
+            Err(why) => vec![taken::not_known_says(&why.to_string())],
+        };
+        for says in says {
+            println!("\n{}", crate::history_cmd::for_a_terminal(&says));
+        }
         let lists = lists_shown(&signs, &handed)?;
         if !yes_to_the_change(at, signs.number, &lists, "\nMake this change?")? {
             println!("{NOT_A_YES}");
@@ -3136,6 +3157,12 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 for line in access_says(&handed, &signs) {
                     println!("{}", crate::history_cmd::printable(&line));
                 }
+                // Where the answer was lost, what the node said before stands.
+                let took = Taken::read(&made["secrets"]).or(takes.ok());
+                let now = chrono::Utc::now().timestamp();
+                for says in took.iter().flat_map(|it| it.once_it_is_made(&set_by, now)) {
+                    println!("\n{}", crate::history_cmd::for_a_terminal(&says));
+                }
                 if removes_any(&handed, &signs) {
                     // The change is made: a look that fails says nothing here,
                     // and the status holds the same.
@@ -3159,6 +3186,22 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
             }
             Told::No { message, .. } => anyhow::bail!("{message}\nNothing was made."),
         }
+    }
+}
+
+/// What the change of `statement`, which nobody has signed yet, takes of the secrets that
+/// Cordelia keeps itself, as the node works it out ([`cordelia_api::person::would_take`]).
+fn takes_of(config_path: &str, statement: &[u8]) -> anyhow::Result<Taken> {
+    let told = api_post_told(
+        config_path,
+        "/api/v1/change/secrets",
+        json!({ "statement": hex::encode(statement) }),
+        Some(Duration::from_secs(60)),
+    )?;
+    match told {
+        Told::Yes(said) => Taken::read(&said)
+            .ok_or_else(|| anyhow::anyhow!("the node said what this command cannot read.")),
+        Told::No { message, .. } => anyhow::bail!("{message}"),
     }
 }
 

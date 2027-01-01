@@ -21,13 +21,14 @@ use cordelia_core::protocol::{
     SECRET_ASKS_NOTHING, SECRET_VALUE_PREFIX, SECRETS_CHANNEL_NAME, SECRETS_MAX,
 };
 use cordelia_core::secrets::{Kept as Points, SecretName};
+use cordelia_crypto::entry::Link;
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::native_lock::setup::Named;
 use cordelia_crypto::native_lock::{Judged, Native, Opener, What};
 use cordelia_storage::secrets as names_kept;
 
 use super::setup::{ItsBlock, as_json, its_block};
-use super::{Held, Kept, Lock, When, keep};
+use super::{Held, Kept, Lock, When, keep, secret_of};
 use crate::commands::refused;
 use crate::error::ApiError;
 use crate::held::refuse_while_held;
@@ -184,9 +185,8 @@ impl Seen {
     /// Every value, those that this device set first.
     fn values(&self) -> impl Iterator<Item = (SecretName, Under, &Held)> {
         self.all.iter().filter_map(|held| {
-            let name = held.version.name.strip_prefix(SECRET_VALUE_PREFIX)?;
             let under = Under::of(held).filter(|it| !it.is_removed)?;
-            Some((SecretName::of(name).ok()?, under, held))
+            Some((secret_of(&held.version.name)?, under, held))
         })
     }
 
@@ -315,6 +315,37 @@ pub fn names(conn: &Connection, own: &[u8; 32]) -> Result<Vec<SecretName>, Perso
     let seen = seen(conn, own)?;
     let names = seen.iter().flat_map(Seen::values).map(|(name, ..)| name);
     Ok(names.collect())
+}
+
+/// When each value, or the removal of one, came to this device that one of `keys` set, with that
+/// key, as far as this device has it noted for the cut of a removal. What a person is told of
+/// each device counts it beside the versions in their folders.
+pub(crate) fn arrivals_of(
+    conn: &Connection,
+    keys: &[[u8; 32]],
+) -> Result<Vec<([u8; 32], i64)>, PersonError> {
+    let whose: BTreeMap<[u8; 16], [u8; 32]> = keys
+        .iter()
+        .map(|key| (Link::signer_of(key), *key))
+        .collect();
+    of_the_lock(conn, |lock| {
+        let (channel, mut came) = (lock.channel()?, Vec::new());
+        for held in lock.all(conn)? {
+            if secret_of(&held.version.name).is_none() {
+                continue;
+            }
+            let (events, _) =
+                cordelia_storage::arrivals::of_file(conn, &channel, &held.entry.slot)?;
+            for event in events {
+                let by = event
+                    .arrivals
+                    .iter()
+                    .filter_map(|one| whose.get(&one.signer));
+                came.extend(by.map(|key| (*key, event.stored_at)));
+            }
+        }
+        Ok(came)
+    })
 }
 
 // ── A name that was a vault's here ───────────────────────────────────

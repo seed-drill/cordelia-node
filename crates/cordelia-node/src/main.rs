@@ -4812,6 +4812,25 @@ mod tests {
                 "fn what_to_do_now(",
             ],
         ),
+        // What a change takes of the secrets that Cordelia keeps itself.
+        (
+            "cordelia-node/src/person_cmd/taken.rs",
+            include_str!("person_cmd/taken.rs"),
+            &[
+                "fn by_device(",
+                "pub(super) fn before_the_yes(",
+                "fn names_shown(",
+                "fn goes_now_says(",
+                "fn goes_whenever_says(",
+                "const IF_SOMEBODY_HAS_IT",
+                "const SET_THEM_AGAIN",
+                "fn comes_back_says(",
+                "fn stays_behind_says(",
+                "fn went_says(",
+                "fn older_says(",
+                "pub(super) fn not_known_says(",
+            ],
+        ),
         // The wait after a change says what each relay has (record §6:
         // every relay line is slice 1's).
         (

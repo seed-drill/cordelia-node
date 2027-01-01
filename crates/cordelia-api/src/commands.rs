@@ -52,6 +52,7 @@ use crate::kept_answer::Worked;
 use crate::leaving::{self, Among};
 use crate::look;
 use crate::names;
+use crate::native_lock::{Takes, Then, values};
 use crate::person::{self, PersonError};
 use crate::state::AppState;
 
@@ -1226,11 +1227,34 @@ fn not_fetched(fetched: Waited, cycled: Waited, fork: bool) -> Vec<String> {
 ///
 /// A version that a device carried is counted for the key that signed
 /// the entry it was carried from: that is the key a record names.
-fn received(state: &AppState, now: i64) -> Option<serde_json::Value> {
+///
+/// So are the values that Cordelia keeps itself and that one of `keys` set
+/// ([`values::arrivals_of`]): a removal can take those back.
+fn received(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+    keys: &[[u8; 32]],
+    now: i64,
+) -> Result<Option<serde_json::Value>, ApiError> {
+    let Some(store) = state.history.store() else {
+        return Ok(None);
+    };
+    let Ok(listing) = store.list() else {
+        return Ok(None);
+    };
     use cordelia_storage::history::{Change, Replacement};
-    let store = state.history.store()?;
-    let listing = store.list().ok()?;
     let mut by_device: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+    let mut counts = |device: String, at: i64| {
+        let ago = now.saturating_sub(at);
+        if ago >= RECEIVED_LAST_WEEK_SECS {
+            return;
+        }
+        let of = by_device.entry(device).or_default();
+        of.1 += 1;
+        if ago < RECEIVED_LAST_DAY_SECS {
+            of.0 += 1;
+        }
+    };
     for record in listing.records {
         let arrived = matches!(
             record.about.change,
@@ -1242,23 +1266,20 @@ fn received(state: &AppState, now: i64) -> Option<serde_json::Value> {
         let Ok(at) = chrono::DateTime::parse_from_rfc3339(&record.about.at) else {
             continue;
         };
-        let ago = now.saturating_sub(at.timestamp());
-        if !arrived || ago >= RECEIVED_LAST_WEEK_SECS {
-            continue;
-        }
-        let of = by_device.entry(entry.device).or_default();
-        of.1 += 1;
-        if ago < RECEIVED_LAST_DAY_SECS {
-            of.0 += 1;
+        if arrived {
+            counts(entry.device, at.timestamp());
         }
     }
-    Some(
+    for (key, at) in values::arrivals_of(conn, keys).map_err(refused)? {
+        counts(written(&key)?, at);
+    }
+    Ok(Some(
         by_device
             .into_iter()
             .map(|(device, (day, week))| (device, json!({ "day": day, "week": week })))
             .collect::<serde_json::Map<_, _>>()
             .into(),
-    )
+    ))
 }
 
 /// What a command that makes a statement is handed before it asks
@@ -1519,7 +1540,7 @@ pub async fn change_prepare(
         "could_not_fetch": could_not_fetch,
         "names": names,
         "names_not_shown": names_not_shown,
-        "received": received(&state, now()),
+        "received": received(&state, &conn, &may_list, now())?,
         "shared_channels": shared_names,
         "shared_unreached": shared_unreached,
         "shared_past_bound": shared_past_bound,
@@ -1533,6 +1554,56 @@ pub async fn change_prepare(
         "repositories": repositories,
         "look": seen,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct SecretsRequest {
+    /// The statement that the command prepared and nobody has signed: hex of
+    /// its bytes.
+    pub statement: String,
+}
+
+/// `POST /api/v1/change/secrets`: what the change of a statement would take of
+/// the secrets that Cordelia keeps itself, were it made now
+/// ([`person::would_take`]; decision 2026-12-22 (native lock), rule 4). The
+/// command says it before the yes: no other copy of such a value is anywhere.
+/// It is worked out once a person has said who stays. Nothing is written.
+pub async fn change_secrets(
+    req: HttpRequest,
+    state: web::Data<AppState>,
+    body: web::Json<SecretsRequest>,
+) -> Result<HttpResponse, ApiError> {
+    asked(&req, &state)?;
+    let bytes = hex::decode(&body.statement).ok();
+    let statement = bytes.and_then(|bytes| Statement::from_bytes(&bytes).ok());
+    let statement =
+        statement.ok_or_else(|| ApiError::BadRequest("that is no list of devices".into()))?;
+    let takes = person::would_take(&db(&state), &state.identity, &statement, now());
+    Ok(HttpResponse::Ok().json(taken_said(&takes.map_err(refused)?)?))
+}
+
+/// What a change takes of the secrets that Cordelia keeps itself, as a command is told of it.
+/// `back` is what the cut of a removal takes back, each with the device that set it, and with
+/// what is there `then`. `past` is the values that find no place among those that go along.
+fn taken_said(takes: &Takes) -> Result<serde_json::Value, ApiError> {
+    let mut back = Vec::new();
+    for one in &takes.back {
+        let then = match one.then {
+            Then::Nothing => "nothing",
+            Then::AnOlderValue => "older",
+            Then::ThatItWasRemoved => "removed",
+            Then::TheValueAgain => "again",
+        };
+        back.push(json!({
+            "name": one.name.as_str(), "by": written(&one.by)?, "then": then,
+            "stays_later": one.stays_later,
+        }));
+    }
+    let mut past = Vec::new();
+    for (name, by) in &takes.past {
+        past.push(json!({ "name": name.as_str(), "by": written(by)? }));
+    }
+    Ok(json!({ "back": back, "past": past }))
 }
 
 /// What a command that makes a change is handed of the names that the
@@ -1687,6 +1758,7 @@ pub async fn change_make(
         "carried": applied.carried,
         "no_version": applied.no_version,
         "not_carried": not_carried(&applied),
+        "secrets": taken_said(&applied.secrets)?,
     })))
 }
 
@@ -2480,7 +2552,8 @@ exit 0"#,
         let state = state_of(s.machines.into_iter().next().unwrap());
         let at = chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:00Z").unwrap();
         let now = at.with_timezone(&chrono::Utc);
-        assert_eq!(received(&state, now.timestamp()), None);
+        let received = || received(&state, &db(&state), &[], now.timestamp()).unwrap();
+        assert_eq!(received(), None);
 
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path(), 30, 1 << 20).unwrap();
@@ -2520,7 +2593,7 @@ exit 0"#,
         state.history.open(Some(store));
 
         assert_eq!(
-            received(&state, now.timestamp()),
+            received(),
             Some(json!({
                 "laptop": { "day": 2, "week": 3 },
                 "tablet": { "day": 0, "week": 1 },

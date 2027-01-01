@@ -23,6 +23,7 @@ use crate::native_lock::values::{
 };
 use crate::secrets::{NEEDS_A_NEWER_VERSION, NO_ROOM, NOT_AS_SHOWN};
 
+mod taken;
 mod uses;
 
 /// Long enough for a row on the disk.

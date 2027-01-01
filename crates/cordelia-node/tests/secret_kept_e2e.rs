@@ -461,3 +461,194 @@ fn a_new_phrase_names_the_kept_secrets_that_go() {
         );
     }
 }
+
+// ── An old laptop goes ───────────────────────────────────────────────
+
+/// What the removal of an old laptop says of two secrets that came here with it a moment ago.
+const GO_WITH_IT: &str = "in the last ten minutes: github-token, npm-token.";
+
+/// The names that `device` lists as kept by Cordelia, in the order of its list.
+fn kept_on(device: &Node) -> Vec<String> {
+    let list = device.cli(&["secret", "list"]);
+    let mut lines = list.lines().peekable();
+    let mut names = Vec::new();
+    while let Some(line) = lines.next() {
+        let is_kept = |next: &&str| next.starts_with("  kept by Cordelia");
+        if lines.peek().is_some_and(is_kept) {
+            names.push(line.to_string());
+        }
+    }
+    names
+}
+
+/// A person with an old laptop that has two secrets, and a new one that was just added and set up
+/// by its chip.
+fn a_new_laptop() -> (Person, Node, StandInChip) {
+    let person = Person::with_a_laptop();
+    for name in [NAME, "npm-token"] {
+        assert_done(&person.sets_from_a_pipe(name, b"an invented value"));
+    }
+    let new = with_secrets_on("new", &person.relay, &[]);
+    adds(&person.laptop, &new, "new");
+    let chip = StandInChip::that(Does::as_a_chip());
+    is_set_up(&new, &chip, &person.words);
+    assert_eq!(kept_on(&new).len(), 2);
+    (person, new, chip)
+}
+
+/// `cordelia remove-device` of the old laptop on the new one, started with `vars`, up to its yes.
+fn removes_the_old(person: &Person, new: &Node, vars: &[(&str, &str)]) -> AtTerminal {
+    let mut at = new.at_terminal_given(vars, &["remove-device", &key_of(&person.laptop)]);
+    at.says("Type list to list this machine").types("list");
+    at.says("Make this change?").says("Type yes to go on");
+    at
+}
+
+/// **A person replaces a laptop, and is told before the yes that its secrets go** (rule 4). They add
+/// the new one, set it up and remove the old one at once. What came here in those minutes goes back
+/// with the old one, and for a new laptop that is everything. It names them, and says to wait.
+/// Where they answer no, nothing is changed. Where they answer yes, the secrets are gone, and the
+/// line that it prints brings them back: the new laptop runs them again.
+#[test]
+fn a_removal_names_the_secrets_that_go_and_the_line_that_brings_them_back() {
+    let (person, new, chip) = a_new_laptop();
+    let mut at = removes_the_old(&person, &new, &[]);
+    at.types("no");
+    let said = at.done();
+    for says in [
+        "In the last week this device received 2 versions that it wrote, 2 of them in the last day.",
+        GO_WITH_IT,
+        "If you remove it now, this device loses them.",
+        "answer no, and run this again in ten minutes.",
+        "Change each of these secrets where it is from, and set it again.",
+        "Nothing was done.",
+    ] {
+        assert!(said.contains(says), "{says}: {said}");
+    }
+    assert!(
+        said.find(GO_WITH_IT) < said.find("The change that the recovery phrase will sign"),
+        "{said}"
+    );
+    assert_eq!(kept_on(&new).len(), 2);
+
+    let mut at = removes_the_old(&person, &new, &[]);
+    at.types("yes");
+    at.says(ASKS_THE_PHRASE).types(&person.words);
+    at.says("The change is made").says(" --from \"").says("\"");
+    let said = at.said.replace('\r', "");
+    println!("{said}");
+    assert!(
+        said.contains("\"laptop\" set: github-token, npm-token."),
+        "{said}"
+    );
+    let until = chrono::Utc::now() + chrono::Duration::days(90);
+    let until = until.format("It works until %-d %B %Y,").to_string();
+    assert!(said.contains(&until), "{said}");
+    let line = said.lines().find(|line| line.contains("sync carry"));
+    let line = line.unwrap().trim();
+    assert!(kept_on(&new).is_empty());
+    let ran = runs(&new, &chip, &["T=github-token"], &["true"]);
+    assert!(why_not(&ran).contains("No secret has the name github-token"));
+
+    // As the person types it from there.
+    let (args, device) = line.split_once(" \"").unwrap();
+    let mut args: Vec<&str> = args.split(' ').skip(1).collect();
+    args.push(device.trim_end_matches('"'));
+    let mut carries = new.at_terminal(&args);
+    carries.says("Type yes to go on").types("yes");
+    carries.says(ASKS_THE_PHRASE).types(&person.words);
+    let said = carries.done();
+    println!("{said}");
+    assert_eq!(kept_on(&new).len(), 2, "{said}");
+    for of in ["T=github-token", "T=npm-token"] {
+        let program = ["/bin/sh", "-c", "[ \"$T\" = 'an invented value' ]"];
+        let ran = runs(&new, &chip, &[of], &program);
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{of}: {said}");
+    }
+    drop(at);
+}
+
+/// **Ten minutes later nothing goes** (rule 4), and the removal says nothing of it. The relay and the
+/// new laptop start again with a clock of the test's own, which is eleven minutes ahead. The old
+/// laptop is off by then.
+#[test]
+fn ten_minutes_later_a_removal_takes_no_secret() {
+    let (mut person, mut new, chip) = a_new_laptop();
+    let dir = tempfile::tempdir().unwrap();
+    let clock = clock_behind(dir.path(), -660);
+    let later = [("LD_PRELOAD", clock.as_str())];
+    person.laptop.stop();
+    for node in [&mut person.relay, &mut new] {
+        node.stop();
+        node.start_given(&later);
+        wait_for("healthy", &[node], 30, || healthy(node));
+    }
+    let mut at = removes_the_old(&person, &new, &later);
+    at.types("yes");
+    at.says(ASKS_THE_PHRASE).types(&person.words);
+    let said = at.says("The change is made").said.clone();
+    assert!(!said.contains("ten minutes"), "{said}");
+    has_applied(&new, 2, &[&person.relay, &new]);
+    assert_eq!(kept_on(&new).len(), 2);
+    let ran = runs(&new, &chip, &["T=github-token"], &["true"]);
+    let why = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{why}");
+    drop(at);
+}
+
+/// **A renewal that leaves a device out says the same** (rule 4): of what that device set a moment
+/// ago, of a value that it put in the place of another, and of one that it removed. What was there
+/// before comes back.
+#[test]
+fn a_renewal_that_removes_a_device_names_what_goes_back() {
+    let person = Person::with_a_laptop();
+    for name in [NAME, "npm-token"] {
+        assert_done(&person.sets_from_a_pipe(name, b"of the laptop"));
+    }
+    let desktop = with_secrets_on("desktop", &person.relay, &[]);
+    adds(&person.laptop, &desktop, "desktop");
+    let chip = StandInChip::that(Does::as_a_chip());
+    is_set_up(&desktop, &chip, &person.words);
+    let on = |args: &[&str]| at(&desktop, &chip, args);
+    let mut over = on(&["secret", "set", NAME]);
+    over.says("Type yes to go on").types("yes");
+    over.says(ASKS).types("of the desktop");
+    over.done();
+    let mut gone = on(&["secret", "rm", "npm-token"]);
+    gone.says("Type yes to go on").types("yes");
+    gone.done();
+    assert_done(&sets_from_a_pipe(
+        &desktop,
+        &chip,
+        "new-token",
+        b"of the desktop",
+    ));
+    let all = [&person.relay, &person.laptop, &desktop];
+    wait_for("the laptop has all three", &all, 90, || {
+        let is_new = person.value_on(&person.laptop, "new-token").is_some();
+        let is_over = person.value_on(&person.laptop, NAME)? == b"of the desktop";
+        let is_gone = !kept_on(&person.laptop).contains(&"npm-token".to_string());
+        (is_new && is_over && is_gone).then_some(())
+    });
+
+    let mut at = renews(&person.laptop, &["removed"], &person.words);
+    at.says("The change is made")
+        .says("These have an older value now, or none: github-token.");
+    let said = at.said.replace('\r', "");
+    println!("{said}");
+    for says in [
+        "in the last ten minutes: ",
+        "github-token (an older value comes back)",
+        "Somebody removed these secrets on ",
+        "a short time ago: npm-token.",
+        "\"desktop\" set: new-token.",
+    ] {
+        assert!(said.contains(says), "{says}: {said}");
+    }
+    let mut kept = kept_on(&person.laptop);
+    kept.sort();
+    assert_eq!(kept, ["github-token", "npm-token"]);
+    person.has(b"of the laptop");
+    drop(at);
+}

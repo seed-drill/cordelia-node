@@ -274,6 +274,7 @@ fn shared_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/api/v1/change")
             .route("/prepare", web::post().to(commands::change_prepare))
+            .route("/secrets", web::post().to(commands::change_secrets))
             .route("/make", web::post().to(commands::change_make)),
     );
     // A carry that a person asks for (decision 2026-10-04 §7.3): of one
