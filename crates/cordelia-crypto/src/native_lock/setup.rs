@@ -83,6 +83,17 @@ impl Values {
     }
 }
 
+/// Why [`set_up`] makes nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum NotSetUp {
+    /// As many other openers open unasked as there can be, or one of them has a later word.
+    #[error("there is no place for one more opener")]
+    NoPlace,
+    /// What it was given is none of this phrase's, or is damaged.
+    #[error(transparent)]
+    NotUnderstood(#[from] CryptoError),
+}
+
 fn does_not_stand() -> CryptoError {
     refused("a record that does not stand under this phrase")
 }
@@ -107,7 +118,7 @@ pub fn set_up(
     date: u64,
     openers: &[Named],
     values: Values,
-) -> Result<SetUp, CryptoError> {
+) -> Result<SetUp, NotSetUp> {
     let (signing, opener) = (phrase.signing_key()?, phrase.opener()?);
     let follows = signing.public_key();
     let its_own = Word::by(&signing, date, Whose::ThePhrase, &opener.public_key());
@@ -135,7 +146,7 @@ pub fn set_up(
     // Its word is the latest, so it is the last of them, or it has no place.
     let last = to.last().map(|one| one.word().opener());
     if last != Some(&new.key) {
-        return Err(refused("there are as many other openers as there can be"));
+        return Err(NotSetUp::NoPlace);
     }
 
     let Values { first, others } = Values::of(&follows, values.first)?;

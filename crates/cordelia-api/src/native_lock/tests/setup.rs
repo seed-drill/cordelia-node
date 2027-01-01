@@ -16,7 +16,10 @@ use cordelia_crypto::native_lock::setup::{Left, Named, NewOpener, SetUp, set_up}
 use cordelia_crypto::phrase::Phrase;
 use serde_json::json;
 
-use crate::native_lock::setup::{AllKept, ItsBlock, holds, its_block, keep};
+use crate::carry::Rule;
+use crate::native_lock::setup::{
+    AllKept, ItsBlock, NO_AGREED_TIME, holds, its_block, keep, not_kept_says, said_of,
+};
 
 const BLOCK: &[u8] = b"what a chip made of a seed";
 
@@ -188,6 +191,17 @@ fn what_a_setup_is_given_is_what_counts() {
     assert_eq!(holds(Some(9)).date, Some(10));
     assert_eq!(holds(Some(3)).date, Some(10));
     assert_eq!(holds(None).date, None);
+}
+
+/// What is refused for the time is said as what it is: a node that was started again since it
+/// gave what it holds has no time yet, and its clock is not blamed.
+#[test]
+fn no_agreed_time_is_not_said_as_a_clock_that_is_behind() {
+    let (date, by) = (1, [1; 32]);
+    let not_yet = Kept::Not(Judged::NotYet { date, by });
+    assert!(not_kept_says(not_yet, true).contains("more than a day behind"));
+    assert_eq!(not_kept_says(not_yet, false), NO_AGREED_TIME);
+    assert!(not_kept_says(Kept::ForAnother, false).contains("was removed"));
 }
 
 /// Everything of the lock on device `n`.
@@ -367,6 +381,123 @@ fn a_value_that_changed_meanwhile_is_left_and_all_else_is_kept() {
     ] {
         assert_eq!(record(&s[0].conn, name).unwrap(), Some(held), "{name}");
     }
+}
+
+/// **A thief who dates a value a whole day ahead, which the door takes, undoes no `setup`**
+/// where this machine's clock is then set back by a second: that value stays as it is, and is
+/// named. A clock that is a day behind is still refused, by the phrase's own record, which comes
+/// first ([`a_setup_that_is_refused_changes_nothing`]).
+#[test]
+fn a_value_at_the_edge_of_its_day_and_a_clock_set_back_undo_no_setup() {
+    let mut s = Several::of_one_person(2);
+    sets_up(&mut s, 0, &chip(0), 0);
+    assert_eq!(set_by(&mut s, 0, &chip(0), "value/own", b"it"), Kept::Yes);
+    let (openers, now) = (Openers::of(&s, 1), s.tick());
+    let date = (now + DAY) as u64;
+    let his = openers.value(1, TOKEN, date, "his");
+    let his = planted(&s, 0, 1, 1, TOKEN, Value::Other(his));
+    assert!(matches!(given(&s, 0, &his), Taken::Own { .. }));
+    for (n, back) in [(1, 1), (2, 60)] {
+        let (when, new) = (agreed(now - back), chip(n));
+        let records = made(&s, 0, &new, when).records;
+        let by = s.key(1);
+        let why = Kept::Not(Judged::NotYet { date, by });
+        let left = vec![(TOKEN.to_string(), why)];
+        assert_eq!(kept(&s, 0, records, BLOCK, when), AllKept::Yes { left });
+        assert_eq!(opens(&s, 0, "value/own", &new).unwrap(), b"it");
+    }
+}
+
+/// **A device whose places a thief filled still learns of a new opener** (rule 4): he has a
+/// stolen opener and a device that counts, and plants names until the door takes no more. A new
+/// opener, and the word that one is gone, ask for no place, since only the phrase makes them:
+/// at the door, and in a carry by command. Else what this device sets would have no copy for
+/// the laptop that was just set up, and nobody would be told.
+#[test]
+fn a_device_that_a_thief_filled_learns_of_a_new_opener() {
+    let mut s = Several::of_one_person(3);
+    sets_up(&mut s, 0, &chip(0), 0);
+    s.pass(0, 1);
+    let openers = Openers::of(&s, 1);
+    let plants = |s: &Several, n: usize| {
+        let name = format!("value/p{n:04}");
+        let record = Value::Other(openers.removed(2, &name, 90));
+        given(s, 0, &planted(s, 0, 2, 1, &name, record))
+    };
+    let mut count = 0;
+    while matches!(plants(&s, count), Taken::Own { .. }) {
+        count += 1;
+    }
+    // Beside the two openers.
+    assert_eq!(count, SECRETS_HELD_MAX + SECRETS_LOCKED_MAX - 2);
+    let full = Taken::Refused(NotTaken::SecretsFull);
+    assert_eq!(plants(&s, count), full);
+
+    sets_up(&mut s, 1, &chip(1), 0);
+    s.pass(1, 0);
+    let named = |s: &Several| -> BTreeSet<[u8; 32]> {
+        let all = super::openers(&s[0].conn).unwrap();
+        all.iter().map(|one| *one.word().opener()).collect()
+    };
+    assert!(named(&s).contains(&chip(1).public_key()));
+    let (name, gone) = openers.of_the_persons_own((1, 1), 0, 9);
+    let gone = planted(&s, 0, 1, 1, &name, Value::Other(gone));
+    assert!(matches!(given(&s, 0, &gone), Taken::Own { .. }));
+    assert_eq!(plants(&s, count), full, "a value asks for one as ever");
+
+    let brings = |s: &Several, (name, record): (String, Vec<u8>)| {
+        let version = Version {
+            rev: 1,
+            name,
+            value: Value::Other(record),
+            entries: vec![VersionEntry {
+                id: [0; 32],
+                author: s.key(1),
+                chain: Some(Vec::new()),
+            }],
+        };
+        let asked = (SECRETS_CHANNEL_NAME, &version, Rule::Counts(None));
+        let identity = Some(&s[0].identity);
+        let brought = brought(&s[0].conn, identity, asked, &[], agreed(s.now));
+        brought.unwrap() == Some(Brought::Carried)
+    };
+    let (own, value) = (Openers::own_key(3), openers.value(1, "value/new", 95, "it"));
+    assert!(brings(&s, openers.of_the_persons_own((3, 1), 2, 9)));
+    assert!(named(&s).contains(&own.public_key()));
+    assert!(!brings(&s, ("value/new".into(), value)));
+}
+
+/// Whom a value is sealed to is asked again once an opener has come: what was worked out for a
+/// value before it does not name it. `setup` keeps its openers first, so nothing needs it
+/// today. Whoever keeps records in another order must not be told that one is for another.
+#[test]
+fn an_opener_that_comes_after_a_value_was_asked_about_is_seen() {
+    let mut s = Several::of_one_person(2);
+    sets_up(&mut s, 0, &chip(0), 0);
+    let when = agreed(s.tick());
+    let openers = Openers::of(&s, 1);
+    let (name, own) = openers.of_the_persons_own((1, 1), 2, 5);
+    let key = openers.phrase.public_key();
+    let to = [
+        Opener::read(&key, "opener/phrase", &openers.of_the_phrase()).unwrap(),
+        Opener::read(&key, &name, &own).unwrap(),
+    ];
+    let (writer, word) = &openers.of_a_device[1];
+    let value = Native::set(writer, word, TOKEN, 91, b"it", &to).unwrap();
+
+    let standing = Standing::to_write(&s[0].conn).unwrap();
+    let secret = standing.name_secret(&s[0].conn, SECRETS_CHANNEL_NAME);
+    let secret = secret.unwrap();
+    let lock = Lock::of(&standing, &secret);
+    let mut keeping = Keeping::over(&lock, &s[0].conn).unwrap();
+    let mut keeps = |name: &str, record: &[u8]| {
+        let (conn, identity) = (&s[0].conn, &s[0].identity);
+        let kept = keeping.keeps(conn, identity, name, record.to_vec(), when);
+        kept.unwrap()
+    };
+    assert_eq!(keeps(TOKEN, &value), Kept::ForAnother);
+    assert_eq!(keeps(&name, &own), Kept::Yes);
+    assert_eq!(keeps(TOKEN, &value), Kept::Yes);
 }
 
 /// The block goes when the device leaves its phrase, as all else that is the person's.
@@ -568,7 +699,8 @@ async fn the_node_reads_its_relays_and_gives_what_it_then_holds() {
     let state = web::Data::from(Arc::clone(&node.state));
     state.secrets.set(true);
 
-    let said = |read: bool| json!({ "relays": [{ "relay": "relay", "read": read }] });
+    let of_one = |relay: &str, connected: bool, read: bool| json!({ "relay": relay, "connected": connected, "read": read });
+    let said = |read: bool| json!({ "relays": [of_one("relay", true, read)] });
     assert_eq!(asks(&state, "read", json!({})).await.says, said(true));
     // A pass that ended early at each relay is made again.
     let short = std::sync::atomic::Ordering::SeqCst;
@@ -577,11 +709,13 @@ async fn the_node_reads_its_relays_and_gives_what_it_then_holds() {
     // The second relay gives no leave, and holds nothing up for long.
     *node.slow.lock().unwrap() = Some(crate::several::Slow::NeverAnswers);
     let both = asks(&state, "read", json!({})).await.says;
-    let slow = json!({ "relay": "slow", "read": false });
-    assert_eq!(
-        both["relays"],
-        json!([{ "relay": "relay", "read": true }, slow])
-    );
+    let of_both = [of_one("relay", true, true), of_one("slow", true, false)];
+    assert_eq!(both["relays"], json!(of_both));
+    // One that was not connected as the pass began was not read, whatever it is by now.
+    let relays = ["relay", "slow", "away"].map(String::from).into_iter();
+    let fetched = [("slow".to_string(), false), ("relay".to_string(), true)];
+    let of_three = [&of_both[..], &[of_one("away", false, false)]].concat();
+    assert_eq!(said_of(relays, &fetched), of_three);
 
     let no_time = asks(&state, "held", json!({ "values": true })).await;
     assert_eq!(no_time.status, 409, "{}", no_time.says);

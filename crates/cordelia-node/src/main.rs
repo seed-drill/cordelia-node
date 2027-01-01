@@ -5226,6 +5226,7 @@ mod tests {
                 "fn reads_says(",
                 "macro_rules! carries_them_all_the_same",
                 "fn not_kept_says(",
+                "fn still_reads_says(",
                 "const NO_RELAY_WAS_READ",
                 "fn not_read_says(",
                 "const IF_ANOTHER_HAS_NONE",
@@ -5244,7 +5245,11 @@ mod tests {
         (
             "cordelia-api/src/native_lock/setup.rs",
             include_str!("../../cordelia-api/src/native_lock/setup.rs"),
-            &["const NO_AGREED_TIME", "const NOT_ONE", "fn not_kept_says("],
+            &[
+                "pub(super) const NO_AGREED_TIME",
+                "const NOT_ONE",
+                "pub(super) fn not_kept_says(",
+            ],
         ),
         // What a removal asks at a vault (the same, rule 9).
         (

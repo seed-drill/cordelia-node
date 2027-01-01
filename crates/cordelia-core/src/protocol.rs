@@ -3791,6 +3791,7 @@ pub const SECRET_ASKS_THE_PHRASE: u8 = 255;
 /// openers, and `SECRET_OPENERS_MAX` that are gone. They are counted apart, at the door
 /// and at a change of devices, so that nothing else there pushes one out, and none of
 /// them pushes out a name.
+/// An opener's record, which the phrase alone makes, comes in where none is left too.
 pub const SECRETS_LOCKED_MAX: usize =
     2 * SECRETS_MAX + SECRET_OPENERS_CARRIED_MAX + SECRET_OPENERS_MAX;
 

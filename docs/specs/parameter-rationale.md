@@ -5005,6 +5005,10 @@ nowhere else, so no flood under another name may keep one out.
 names are counted apart, as deletes are among the names of secrets, so that a person
 who has set and removed 128 names can set another.
 
+**An opener's record asks for none of them,** and nor does that of one that is gone: only
+the phrase makes either. Else who has a stolen opener could fill a device with values, and it
+would learn of no new opener.
+
 **If you lower it:** a device that is full of other names takes no new value.
 **If you raise it:** it reads more entries for each list.
 

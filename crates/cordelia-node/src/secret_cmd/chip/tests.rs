@@ -101,17 +101,20 @@ fn a_key_of_any_other_kind_is_refused() {
     assert_eq!(stand_in.connections(), 0);
 }
 
-/// A machine whose systemd has no such service: no socket, or one that nobody listens at.
+/// A machine whose systemd has no such service has no socket of it. **Where the socket is there
+/// and nobody listens, the service was stopped:** that is a failure, and a person is not told
+/// to get a systemd that they have.
 #[test]
 fn a_machine_with_no_service_is_said_as_that() {
     let folder = tempfile::tempdir().unwrap();
     let at = |service: &Path| Chip::stood_in(service.into(), "/dev/null".into());
     let service = folder.path().join("socket");
     assert_eq!(at(&service).keeps(&SEED), Err(Refused::NoService));
+    assert_eq!(at(&service).opens(&block()), Err(Refused::NoService));
     drop(std::os::unix::net::UnixListener::bind(&service).unwrap());
     assert!(service.exists());
-    assert_eq!(at(&service).keeps(&SEED), Err(Refused::NoService));
-    assert_eq!(at(&service).opens(&block()), Err(Refused::NoService));
+    assert_eq!(at(&service).keeps(&SEED), Err(Refused::Failed));
+    assert_eq!(at(&service).opens(&block()), Err(Refused::Failed));
 }
 
 /// **A chip that is busy is said as that** (rule 2): the service takes 16 connections of one

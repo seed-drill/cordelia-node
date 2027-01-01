@@ -166,7 +166,11 @@ const VALUE: &[u8] = b"an invented value";
 
 /// A device with secrets on, which `relay` knows, started with `vars`.
 fn with_secrets_on(name: &'static str, relay: &Node, vars: &[(&str, &str)]) -> Node {
-    let mut device = node(name, "personal", Some(relay.p2p));
+    started_with_secrets_on(node(name, "personal", Some(relay.p2p)), vars)
+}
+
+/// `device`, with secrets on, started with `vars`.
+fn started_with_secrets_on(mut device: Node, vars: &[(&str, &str)]) -> Node {
     let mut config = std::fs::read_to_string(device.config()).unwrap();
     config.push_str("[secrets]\nenabled = true\n");
     std::fs::write(device.config(), config).unwrap();
@@ -369,6 +373,122 @@ fn a_second_laptop_whose_clock_is_behind_is_set_up() {
     assert_eq!(opens(&laptop, &phrase, &first).unwrap(), VALUE);
 }
 
+/// The record of an opener of the person's own that opens unasked, by hand, as no version
+/// makes one yet: the phrase `signs` for it. It stands for a device of theirs, and takes a place.
+fn of_the_persons_own(signs: &NodeIdentity, n: u8) -> (String, Vec<u8>) {
+    let own = NodeIdentity::from_seed([100 + n; 32]).unwrap();
+    let key = own.public_key();
+    let mut word = [&1u64.to_be_bytes()[..], &key, &[2, 9, 1], &key].concat();
+    let label = cordelia_core::protocol::LABEL_OPENER;
+    word.extend(signs.sign(&[label, &word].concat()));
+    let record = [&[1][..], &word, &own.signed_kem_key().unwrap().to_bytes()].concat();
+    let key = cordelia_crypto::bech32::encode_public_key(&key).unwrap();
+    (format!("opener/{key}/1"), record)
+}
+
+/// **Seven others that open the secrets stop a `setup` before the phrase** (rule 3), and it
+/// names them and what to do. And where the node's answer to the last call is lost, the command
+/// says that it does not know what became of it: the node has done it, and a second run goes
+/// through.
+#[test]
+fn a_setup_with_no_place_stops_before_the_phrase_and_one_with_no_answer_says_so() {
+    let relay = relay_started();
+    let mut laptop = with_secrets_on("laptop", &relay, &[]);
+    let words = makes_a_phrase(&laptop, "laptop");
+    let phrase = Phrase::parse(&words).unwrap();
+    let chip = StandInChip::that(Does::as_a_chip());
+
+    let lost = Answers::losing(
+        &laptop,
+        |_, _| {},
+        |path| path.ends_with("/setup/keep").then_some(true),
+    );
+    let through = [("CORDELIA_DATA_DIR", lost.data_dir.to_str().unwrap())];
+    let mut at = sets_up(&laptop, &chip, BIN, &through);
+    at.says("type your recovery phrase").types(&words);
+    let said = at.refused();
+    assert!(
+        said.contains("does not know if this device is set up now"),
+        "{said}"
+    );
+    let first = its_block(&db_of(&laptop)).unwrap().unwrap();
+    assert_eq!(first.key, opener_of(&chip).public_key());
+
+    laptop.stop();
+    let (db, now) = (db_of(&laptop), chrono::Utc::now().timestamp());
+    let own = NodeIdentity::from_file(&laptop.data_dir().join("identity.key")).unwrap();
+    let when = When {
+        now,
+        agreed: Some(now),
+    };
+    for n in 1..=7 {
+        let (name, record) = of_the_persons_own(&phrase.signing_key().unwrap(), n);
+        // The last one takes the eighth place, as where two devices were set up apart.
+        let kept = match n {
+            7 => plants(&db, &own, &name, record, now),
+            _ => keep(&db, &own, &name, record, when).unwrap() == Kept::Yes,
+        };
+        assert!(kept, "{n}");
+    }
+    drop(db);
+    laptop.start();
+    wait_for("healthy", &[&laptop], 30, || healthy(&laptop));
+    let said = sets_up(&laptop, &chip, BIN, &[]).refused_within(Duration::from_secs(150));
+    assert!(
+        said.contains("Seven other devices open your secrets"),
+        "{said}"
+    );
+    assert!(said.contains("Run cordelia devices"), "{said}");
+    assert!(!said.contains("recovery phrase"), "{said}");
+    assert_eq!(its_block(&db_of(&laptop)).unwrap().unwrap(), first);
+}
+
+/// Put `record` in the store under `name`, as an entry that came from a relay does.
+fn plants(
+    db: &rusqlite::Connection,
+    own: &NodeIdentity,
+    name: &str,
+    record: Vec<u8>,
+    now: i64,
+) -> bool {
+    use cordelia_crypto::entry::{Entry, Inside, Value};
+    use cordelia_storage::entries::{self, Outcome};
+    let secret = cordelia_api::native_lock::channel_secret(db).unwrap();
+    let inside = Inside {
+        name: name.into(),
+        value: Value::Other(record),
+        chain: Some(Vec::new()),
+    };
+    let entry = Entry::seal(&secret, own, 1, &inside).unwrap();
+    let entry = entry.check().unwrap();
+    entries::store(db, &entry, now).unwrap() == Outcome::Stored
+}
+
+/// **Each relay that was not read is named, and at the end what to do about it** (rule 3): what
+/// another device's opener is known by can be there alone. One of two is read here, and the
+/// other is not there. That is enough to go on.
+#[test]
+fn a_relay_that_was_not_read_is_named_before_the_phrase_and_at_the_end() {
+    let relay = relay_started();
+    let away = format!("127.0.0.1:{}", free_port());
+    let relays = [
+        (format!("127.0.0.1:{}", relay.p2p), None),
+        (away.clone(), None),
+    ];
+    let laptop = node_with_relays("laptop", "personal", &relays);
+    let laptop = started_with_secrets_on(laptop, &[]);
+    let words = makes_a_phrase(&laptop, "laptop");
+    let chip = StandInChip::that(Does::as_a_chip());
+    let mut at = sets_up(&laptop, &chip, BIN, &[]);
+    at.says(&format!("could not read these relays to the end: {away}."));
+    at.says("type your recovery phrase").types(&words);
+    let said = at.done();
+    assert!(said.contains("This device is set up."), "{said}");
+    let at_the_end =
+        "If another device then has no copy of a secret, run cordelia secret setup there.";
+    assert!(said.contains(at_the_end), "{said}");
+}
+
 /// The words of the ID of `device`, as another device names it.
 fn fingerprint_words(device: &Node) -> String {
     let key = cordelia_crypto::bech32::decode_public_key(&key_of(device)).unwrap();
@@ -459,6 +579,7 @@ fn on_a_machine_with_a_chip_of_its_own() {
         "no library" => Some("This machine has a chip, but systemd cannot use it."),
         "no chip" => Some("This machine has no chip that Cordelia can use."),
         "no service" => Some("That needs systemd 256 or later."),
+        "a stopped service" => Some("The chip did not keep what opens your secrets."),
         other => panic!("{other}"),
     };
 

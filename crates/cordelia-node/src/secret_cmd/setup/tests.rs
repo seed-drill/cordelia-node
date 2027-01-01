@@ -67,19 +67,32 @@ fn seven_other_devices_leave_no_place_on_the_first_and_on_the_eighth() {
 }
 
 /// One relay that was read to its end is enough, also one that has none of the channel. With
-/// none, or no relay at all, nothing goes on.
+/// none, or no relay at all, nothing goes on. **Where one of them is connected, this device still
+/// reads what it has,** as on a second laptop with much memory: a person is told that, and how
+/// long it takes, and not to look at a status that says that all is well.
 #[test]
 fn one_relay_at_least_was_read_to_its_end() {
-    let relays = |read: &[(&str, bool)]| {
-        let one = |(relay, read): &(&str, bool)| json!({ "relay": relay, "read": read });
-        not_read_to_the_end(&read.iter().map(one).collect::<Vec<_>>())
+    let relays = |said: &[(&str, bool, bool)]| {
+        let one = |(relay, connected, read): &(&str, bool, bool)| json!({ "relay": relay, "connected": connected, "read": read });
+        not_read_to_the_end(&said.iter().map(one).collect::<Vec<_>>())
     };
-    assert_eq!(relays(&[]), None);
-    assert_eq!(relays(&[("a", false), ("b", false)]), None);
-    assert_eq!(relays(&[("a", true)]), Some(vec![]));
-    let one = relays(&[("a", false), ("b", true)]);
-    assert_eq!(one, Some(vec!["a".to_string()]));
-    assert!(not_read_says(&one.unwrap()).contains("to the end: a."));
+    let none = || Err(NO_RELAY_WAS_READ.to_string());
+    assert_eq!(relays(&[]), none());
+    assert_eq!(relays(&[("a", false, false), ("b", false, false)]), none());
+    let still = relays(&[("a", false, false), ("b", true, false)]).unwrap_err();
+    for says in [
+        "still reads your relays",
+        "a minute for each 2 MB of memory",
+        "Nothing was changed.",
+        "again in a few minutes",
+    ] {
+        assert!(still.contains(says), "{says}: {still}");
+    }
+    assert_eq!(relays(&[("a", true, true)]), Ok(vec![]));
+    for connected in [false, true] {
+        let one = relays(&[("a", connected, false), ("b", true, true)]).unwrap();
+        assert!(not_read_says(&one).contains("to the end: a."));
+    }
 }
 
 /// Each refusal of the chip has a next step of its own. A machine that has no chip for this is
@@ -102,6 +115,7 @@ fn each_refusal_of_the_chip_says_what_to_do() {
         (Refused::Busy, again),
         (Refused::Failed, "did not keep what opens"),
         (Refused::Failed, again),
+        (Refused::Failed, "If it says so again, update Cordelia."),
     ] {
         assert!(not_kept_says(why).contains(says), "{why:?}: {says}");
     }
@@ -116,7 +130,7 @@ fn what_it_does_and_what_it_did_is_said_by_name() {
     for says in [
         "opens your 3 secrets",
         &others[0],
-        "Remove a device that you lost first.",
+        "Remove a device that you lost first. To see your devices, run cordelia devices.",
         "On a virtual machine the chip is a program, and keeps less.",
         "type your recovery phrase",
     ] {
@@ -124,17 +138,24 @@ fn what_it_does_and_what_it_did_is_said_by_name() {
     }
     assert!(about_says(1, &[]).contains("your secret.\nNo other device opens them."));
     assert!(about_says(0, &[]).contains("You have none yet."));
+    // No more are sealed again than there can be.
+    assert!(about_says(128, &[]).contains("opens your 128 secrets"));
+    assert!(about_says(200, &[]).contains("opens up to 128 of your 200 secrets"));
 
     let left = [
         ("value/github-token".to_string(), left_says("later")),
         ("value/a\u{1b}[2J".to_string(), left_says("newer")),
         ("value/db".to_string(), not_opened_says(Left::PastTheMost)),
+        ("value/his".to_string(), left_says("ahead")),
+        ("value/shut".to_string(), left_says("out_of_reach")),
     ];
     let done = done_says(2, &left);
     assert!(
         done.contains("opens 2 secrets now.\nThese do not open here:\n  github-token: another")
     );
     assert!(done.contains("db: you have more than 128 secrets"));
+    assert!(done.contains("his: its date is more than a day after the clock"));
+    assert!(done.contains("shut: ") && done.contains("a copy of the files of this device"));
     assert!(
         !done.contains('\u{1b}') && !done.contains("value/"),
         "{done:?}"

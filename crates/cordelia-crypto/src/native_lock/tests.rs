@@ -1,4 +1,4 @@
-use super::setup::{Left, Named, NewOpener, SetUp, Values, set_up};
+use super::setup::{Left, Named, NewOpener, NotSetUp, SetUp, Values, set_up};
 use super::*;
 use crate::phrase::Phrase;
 use crate::vectors::WORDS;
@@ -1097,36 +1097,44 @@ fn setup_holds_at_its_bounds() {
 #[test]
 fn setup_is_refused_whole_where_its_opener_has_no_place() {
     let person = Person::with(8);
-    let refused = |new: &NewOpener, date, openers: &[Named], values: &[Named]| {
+    let made = |new: &NewOpener, date, openers: &[Named], values: &[Named]| {
         let values = Values {
             first: values.to_vec(),
             others: Vec::new(),
         };
-        set_up(&phrase(), new, date, openers, values).is_err()
+        set_up(&phrase(), new, date, openers, values)
+    };
+    // Which of the two it is says whether a second run can help.
+    let no_place = |new: &NewOpener, date, openers: &[Named]| {
+        matches!(made(new, date, openers, &[]), Err(NotSetUp::NoPlace))
+    };
+    let not_understood = |new: &NewOpener, openers: &[Named], values: &[Named]| {
+        let made = made(new, START + DAY, openers, values);
+        matches!(made, Err(NotSetUp::NotUnderstood(_)))
     };
     let (all, later) = (person.records(), START + DAY);
     let of_7 = &all[..8];
     // Device 8 is new, beside seven: and so it is for each of eight that were set up apart.
-    assert!(refused(&new_on(8), later, of_7, &[]));
-    assert!(refused(&new_on(1), later, &all, &[]));
-    assert!(refused(&new_on(8), later, &all, &[]));
+    assert!(no_place(&new_on(8), later, of_7));
+    assert!(no_place(&new_on(1), later, &all));
+    assert!(no_place(&new_on(8), later, &all));
     // Device 7 is one of the seven: it takes its own place.
-    assert!(!refused(&new_on(7), later, of_7, &[]));
+    assert!(made(&new_on(7), later, of_7, &[]).is_ok());
     // The word of device 7 is dated START + 7.
-    assert!(refused(&new_on(1), START + 6, of_7, &[]));
-    assert!(!refused(&new_on(1), START + 8, of_7, &[]));
+    assert!(no_place(&new_on(1), START + 6, of_7));
+    assert!(made(&new_on(1), START + 8, of_7, &[]).is_ok());
 
     let of_another = NewOpener {
         kem: identity(98).signed_kem_key().unwrap(),
         ..new_on(7)
     };
-    assert!(refused(&of_another, later, of_7, &[]));
+    assert!(not_understood(&of_another, of_7, &[]));
     let another = Phrase::generate().unwrap();
     let theirs = set_up(&another, &new_on(1), START, &[], Values::default());
     let theirs = theirs.unwrap().records;
-    assert!(refused(&new_on(7), later, &theirs[1..], &[]));
+    assert!(not_understood(&new_on(7), &theirs[1..], &[]));
     let junk = [named(TOKEN, b"junk".to_vec())];
-    assert!(refused(&new_on(7), later, of_7, &junk));
+    assert!(not_understood(&new_on(7), of_7, &junk));
     assert!(Values::of(&person.key, junk).is_err());
 }
 

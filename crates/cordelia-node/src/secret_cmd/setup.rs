@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cordelia_core::protocol::{
-    CARRY_READ_MAX_SECS, SECRET_ASKS_NOTHING, SECRET_OPENERS_MAX, SECRET_SETUP_WAIT_SECS,
-    SECRET_VALUE_PREFIX, STREAM_TIMEOUT_SECS,
+    CARRY_READ_MAX_SECS, PUSH_BYTES_PER_PEER_PER_MINUTE, SECRET_ASKS_NOTHING, SECRET_OPENERS_MAX,
+    SECRET_SETUP_WAIT_SECS, SECRET_VALUE_PREFIX, SECRETS_MAX, STREAM_TIMEOUT_SECS,
 };
-use cordelia_crypto::native_lock::setup::{Left, Named, NewOpener, Values, set_up};
+use cordelia_crypto::native_lock::setup::{Left, Named, NewOpener, NotSetUp, Values, set_up};
 use cordelia_crypto::native_lock::{NotOpened, Opener};
 use serde_json::{Value, json};
 
@@ -159,17 +159,23 @@ fn reads_the_relays(config_path: &str) -> anyhow::Result<Vec<String>> {
     let answer = asks_within(config_path, "setup/read", json!({}), limit)?;
     let relays = answer["relays"].as_array();
     let relays = relays.ok_or_else(|| anyhow::anyhow!(NODE_NOT_UNDERSTOOD))?;
-    not_read_to_the_end(relays).ok_or_else(|| anyhow::anyhow!(NO_RELAY_WAS_READ))
+    not_read_to_the_end(relays).map_err(|why| anyhow::anyhow!(why))
 }
 
-/// Of `relays`, as the node says them, the names of those that were not read to their end:
-/// `None` where that is all of them, or there is none.
-fn not_read_to_the_end(relays: &[Value]) -> Option<Vec<String>> {
+/// Of `relays`, as the node says them, the names of those that were not read to their end.
+/// Where that is all of them, or there is none, why: one that is connected can still hand this
+/// device its memory, as to one that was just added, and the secrets come last.
+fn not_read_to_the_end(relays: &[Value]) -> Result<Vec<String>, String> {
     let not = relays.iter().filter(|relay| relay["read"] != true);
     let not: Vec<String> = not
         .map(|relay| printable(relay["relay"].as_str().unwrap_or_default()))
         .collect();
-    (not.len() < relays.len()).then_some(not)
+    let one_is_connected = relays.iter().any(|relay| relay["connected"] == true);
+    match not.len() < relays.len() {
+        true => Ok(not),
+        false if one_is_connected => Err(still_reads_says()),
+        false => Err(NO_RELAY_WAS_READ.into()),
+    }
 }
 
 // ── With the phrase ──────────────────────────────────────────────────
@@ -200,7 +206,10 @@ fn sealed_again(
     };
     let openers: Vec<Named> = holds.openers.into_iter().map(|(named, _)| named).collect();
     let its = set_up(&phrase, &new, date, &openers, values);
-    let its = its.map_err(|_| anyhow::anyhow!(CHANGED_MEANWHILE))?;
+    let its = its.map_err(|why| match why {
+        NotSetUp::NoPlace => anyhow::anyhow!(CHANGED_MEANWHILE),
+        NotSetUp::NotUnderstood(_) => not_understood(),
+    })?;
     let left = its.left.into_iter();
     Ok((
         its.records,
@@ -239,13 +248,14 @@ fn hands_over(
 }
 
 /// Whether a relay has all that this device wrote there: the node sends it at once, and this
-/// waits a moment for it.
+/// waits a moment for it. It asks every two seconds: the node reads all that it holds for each
+/// answer, under the one lock that the sending needs too.
 fn is_at_a_relay(config_path: &str) -> bool {
     let until = Instant::now() + Duration::from_secs(STREAM_TIMEOUT_SECS);
     loop {
         match Holds::of_the_node(config_path, false) {
             Ok(holds) if holds.sent_nowhere == 0 => return true,
-            Ok(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(500)),
+            Ok(_) if Instant::now() < until => std::thread::sleep(Duration::from_secs(2)),
             _ => return false,
         }
     }
@@ -294,9 +304,17 @@ fn not_kept_says(why: Refused) -> &'static str {
         Refused::Busy => "The chip is busy. Nothing was changed. Run cordelia secret setup again.",
         Refused::Failed => {
             "The chip did not keep what opens your secrets. Nothing was changed. Run cordelia \
-             secret setup again."
+             secret setup again. If it says so again, update Cordelia."
         }
     }
+}
+
+fn still_reads_says() -> String {
+    format!(
+        "This device still reads your relays. That takes about a minute for each {} MB of \
+         memory. Nothing was changed. Run cordelia secret setup again in a few minutes.",
+        PUSH_BYTES_PER_PEER_PER_MINUTE / (1024 * 1024)
+    )
 }
 
 const NO_RELAY_WAS_READ: &str = "This device could not read any of your relays to the end, so \
@@ -328,6 +346,9 @@ fn about_says(count: u64, others: &[String]) -> String {
     let secrets = match count {
         0 => "This device then opens each secret that you set. You have none yet.".into(),
         1 => "This device then opens your secret.".into(),
+        count if count > SECRETS_MAX as u64 => {
+            format!("This device then opens up to {SECRETS_MAX} of your {count} secrets.")
+        }
         count => format!("This device then opens your {count} secrets."),
     };
     let devices = match others {
@@ -335,8 +356,8 @@ fn about_says(count: u64, others: &[String]) -> String {
         others => format!("These devices open them too:\n  {}", others.join("\n  ")),
     };
     format!(
-        "\n{secrets}\n{devices}\nRemove a device that you lost first. To stop now, press \
-         Ctrl-C.\nOn a virtual machine the chip is a program, and keeps less.\nTo do it, type your \
+        "\n{secrets}\n{devices}\nRemove a device that you lost first. To see your devices, run \
+         cordelia devices. To stop now, press Ctrl-C.\nOn a virtual machine the chip is a program, and keeps less.\nTo do it, type your \
          recovery phrase."
     )
 }
@@ -367,7 +388,12 @@ fn left_says(why: &str) -> &'static str {
     match why {
         "newer" => A_NEWER_VERSION,
         "out_of_reach" => {
-            "this device can write nothing under its name until the next change of your devices."
+            "this device can write nothing under its name. Somebody can have a copy of the files of \
+             this device. Remove this device, and add it again."
+        }
+        "ahead" => {
+            "its date is more than a day after the clock of this machine. Run this command again in \
+             a few minutes."
         }
         _ => "another device changed it while this command ran. Run this command again.",
     }

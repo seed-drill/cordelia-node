@@ -96,7 +96,8 @@ pub fn holds(conn: &Connection, when: When) -> Result<Holds, PersonError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AllKept {
     /// The device is an opener. Each value has its new seal but for these, which stay as they
-    /// are: something later came meanwhile, or no revision is left under the name.
+    /// are: something later came meanwhile, no revision is left under the name, or it is dated
+    /// more than a day after this machine's clock.
     Yes { left: Vec<(String, Kept)> },
     /// Nothing was kept, since this record was not.
     Not { name: String, why: Kept },
@@ -111,7 +112,10 @@ pub enum AllKept {
 /// opener that worked, and there is no state between.
 ///
 /// A value for which something later came since the command read them stays as it is, and is
-/// named: else a thief who sets one name again and again would stop each `setup`. But where a
+/// named: else a thief who sets one name again and again would stop each `setup`. So does one
+/// that is dated too far ahead: he can date one to the very day that is allowed, and then this
+/// machine's clock is set back by a second. (Where that is a day behind in truth, the phrase's
+/// own record comes first, and is refused.) But where a
 /// device was removed meanwhile ([`Kept::ForAnother`]), each value has a copy for it: then
 /// nothing is kept.
 ///
@@ -144,7 +148,9 @@ pub fn keep(
             let is_a_value = name.starts_with(SECRET_VALUE_PREFIX);
             match why {
                 Kept::Yes => {}
-                Kept::Not(Judged::NotLater) | Kept::OfALaterVersion | Kept::OutOfReach
+                Kept::Not(Judged::NotLater | Judged::NotYet { .. })
+                | Kept::OfALaterVersion
+                | Kept::OutOfReach
                     if is_a_value =>
                 {
                     left.push((name, why));
@@ -213,9 +219,12 @@ pub fn its_block(conn: &Connection) -> Result<Option<ItsBlock>, PersonError> {
 
 /// `POST /api/v1/secrets/setup/read`: bring the store up to what each relay holds, by a whole
 /// pass that begins now, as a change of the person's devices does first
-/// ([`carrying::fetched_new`]). It says of each relay whether the pass read all of it, the
-/// channel of the secrets among it. **A relay that holds none of that counts as read:** else
-/// no first `setup` would ever work.
+/// ([`carrying::fetched_at`]). It says of each relay whether it is connected, and whether the
+/// pass read all of it, the channel of the secrets among it. **A relay that holds none of that
+/// counts as read:** else no first `setup` would ever work.
+///
+/// A relay hands PUSH_BYTES_PER_PEER_PER_MINUTE, and the secrets come last. So one that is
+/// connected and not read can be one whose memory is still on its way here.
 ///
 /// A person turns secrets on, starts the node again, and runs this at once. So a relay that
 /// is about to be connected is waited for, as a recovery waits for one. In all this takes
@@ -229,17 +238,24 @@ pub async fn read(
     is_on(&state)?;
     let until = Instant::now() + Duration::from_secs(CARRY_READ_MAX_SECS);
     carrying::none_connected_until(&state, until).await;
-    let (begun, _) = state.own_channels.whole_passes();
-    carrying::fetched_new(&state, until).await;
-    let relays: Vec<Json> = carrying::sessions(&state)
-        .await
-        .into_iter()
-        .map(|(relay, _)| {
-            let read = state.own_channels.last_pass_read_all_at(&relay) > begun;
-            json!({ "relay": relay, "read": read })
-        })
-        .collect();
-    Ok(HttpResponse::Ok().json(json!({ "relays": relays })))
+    let fetched = carrying::fetched_at(&state, until).await;
+    let relays = carrying::sessions(&state).await;
+    let relays = relays.into_iter().map(|(relay, _)| relay);
+    Ok(HttpResponse::Ok().json(json!({ "relays": said_of(relays, &fetched) })))
+}
+
+/// Each of `relays`, which the device is set up with, by what the pass gave, `fetched`: of
+/// one that is not in that, it was not connected.
+pub(super) fn said_of(
+    relays: impl Iterator<Item = String>,
+    fetched: &[(String, bool)],
+) -> Vec<Json> {
+    let one = |relay: String| {
+        let at = fetched.iter().find(|(at, _)| *at == relay);
+        let (connected, read) = (at.is_some(), at.is_some_and(|(_, read)| *read));
+        json!({ "relay": relay, "connected": connected, "read": read })
+    };
+    relays.map(one).collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,7 +316,7 @@ fn as_json((name, record): &Named) -> Json {
 }
 
 /// What is said where no other node agreed to this machine's clock (rule 4).
-const NO_AGREED_TIME: &str = "No relay has checked the clock of this machine yet, so nothing was \
+pub(super) const NO_AGREED_TIME: &str = "No relay has checked the clock of this machine yet, so nothing was \
                               changed. Run cordelia status. Then run cordelia secret setup again.";
 
 /// A record, as a command hands it.
@@ -340,7 +356,8 @@ pub async fn keep_all(
         }
         let block = bytes(&asked.block)?;
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = keep(&db, &state.identity, records, &block, When::of(state));
+        let when = When::of(state);
+        let kept = keep(&db, &state.identity, records, &block, when);
         drop(db);
         match kept.map_err(refused)? {
             AllKept::Yes { left } => {
@@ -349,13 +366,17 @@ pub async fn keep_all(
                     let why = match why {
                         Kept::OfALaterVersion => "newer",
                         Kept::OutOfReach => "out_of_reach",
+                        Kept::Not(Judged::NotYet { .. }) => "ahead",
                         _ => "later",
                     };
                     json!({ "name": name, "why": why })
                 });
                 Ok(json!({ "left": left.collect::<Vec<Json>>() }))
             }
-            AllKept::Not { why, .. } => Err(ApiError::Conflict(not_kept_says(why).into())),
+            AllKept::Not { why, .. } => {
+                let says = not_kept_says(why, when.agreed.is_some());
+                Err(ApiError::Conflict(says.into()))
+            }
             AllKept::NotOne => Err(not_one()),
         }
     })
@@ -364,9 +385,11 @@ pub async fn keep_all(
 
 const NOT_ONE: &str = "That is not what cordelia secret setup makes on this device.";
 
-/// Why nothing was kept, and the next step.
-fn not_kept_says(why: Kept) -> &'static str {
+/// Why nothing was kept, and the next step. `has_time` is whether another node agreed to this
+/// machine's clock: a node that was started again since it gave what it holds has none yet.
+pub(super) fn not_kept_says(why: Kept, has_time: bool) -> &'static str {
     match why {
+        Kept::Not(Judged::NotYet { .. }) if !has_time => NO_AGREED_TIME,
         Kept::ForAnother => {
             "One of your devices was removed while this command ran, so nothing was changed. Run \
              cordelia secret setup again."

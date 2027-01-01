@@ -35,8 +35,8 @@ pub const KEEPER: u8 = SECRET_KEEPER_TPM;
 pub enum Refused {
     /// This version keeps no seed on this system: on a Mac.
     NotOnThisSystem,
-    /// systemd's service is not there: a systemd before version 256, none at all, or a
-    /// container that has its own.
+    /// There is no socket of systemd's service: a systemd before version 256, none at all, or
+    /// a container that has its own.
     NoService,
     /// The machine has a chip, and systemd used the key on the disk: a library of its is
     /// not installed.
@@ -47,7 +47,8 @@ pub enum Refused {
     /// the alarm came first.
     Busy,
     /// The service gave an error, no answer that can be read, or a kind of key that is not
-    /// known here. Or the chip did not give back the seed that it was given.
+    /// known here. Or nobody listens at its socket, as where it was stopped. Or the chip did
+    /// not give back the seed that it was given.
     Failed,
 }
 
@@ -141,7 +142,11 @@ impl Chip {
     /// It is not told which key to use. A version that knows no such field refuses the call,
     /// and what it used stands in the block.
     fn asks(&self, method: &str, field: &str, given: &str) -> Result<Zeroizing<Vec<u8>>, Refused> {
-        let mut service = UnixStream::connect(&self.service).map_err(|_| Refused::NoService)?;
+        let connected = UnixStream::connect(&self.service);
+        let mut service = connected.map_err(|why| match why.kind() {
+            io::ErrorKind::NotFound => Refused::NoService,
+            _ => Refused::Failed,
+        })?;
         // Each part is a word of this file or base64, so nothing in it has to be escaped.
         let around = method.len() + SECRET_CHIP_NAME.len() + field.len() + 128;
         let mut ask = Zeroizing::new(Vec::with_capacity(around + given.len()));

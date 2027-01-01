@@ -214,7 +214,8 @@ impl<'a> Lock<'a> {
         let came = came.as_ref().map(|(_, stands)| stands);
         let judged = judge(came, held.as_ref().map(|held| &held.stands), when.agreed);
         if judged == Judged::Later {
-            let has_place = held.is_some() || self.has_place(conn, &entry.slot)?;
+            let what = came.map(|came| came.what);
+            let has_place = held.is_some() || self.has_place(conn, &entry.slot, what)?;
             return Ok(match has_place {
                 true => AtTheDoor::Takes,
                 false => AtTheDoor::Refused(NotTaken::SecretsFull),
@@ -347,10 +348,23 @@ impl<'a> Lock<'a> {
         Ok(written)
     }
 
-    /// Whether there is a place for one more name of the lock's, in `slot`: they
-    /// have `SECRETS_LOCKED_MAX` above those that any name can have, so no flood
+    /// Whether there is a place for one more name of the lock's, in `slot`, which says `what`:
+    /// they have `SECRETS_LOCKED_MAX` above those that any name can have, so no flood
     /// of others keeps one out.
-    fn has_place(&self, conn: &Connection, slot: &[u8; 32]) -> Result<bool, PersonError> {
+    ///
+    /// **An opener's record asks for no place, and nor does that of one that is gone.** Only
+    /// the phrase makes either, so nobody can fill a device with them. Else a thief with a
+    /// stolen opener would fill all places with values, and this device would never learn of a
+    /// new opener: what it sets would have no copy for that one.
+    fn has_place(
+        &self,
+        conn: &Connection,
+        slot: &[u8; 32],
+        what: Option<What>,
+    ) -> Result<bool, PersonError> {
+        if matches!(what, Some(What::Opener | What::Gone)) {
+            return Ok(true);
+        }
         let channel = self.channel()?;
         Ok(entries::slot_is_held(conn, &channel, slot)?
             || entries::slots_held(conn, &channel)? < SECRETS_HELD_MAX + SECRETS_LOCKED_MAX)
@@ -593,7 +607,8 @@ pub(crate) fn brought(
         held.as_ref().map(|held| &held.stands),
         when.agreed,
     );
-    if of_none || judged != Judged::Later || !lock.has_place(conn, &slot)? {
+    let has_place = lock.has_place(conn, &slot, Some(stands.what))?;
+    if of_none || judged != Judged::Later || !has_place {
         return Ok(Some(Brought::Held));
     }
     if held.is_some() && rule == Rule::EmptySlots {
