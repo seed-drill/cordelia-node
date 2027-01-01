@@ -483,9 +483,9 @@ mod tests {
     fn test_the_counts_of_a_report_are_of_the_folders_that_sync() {
         use serde_json::json;
         let report = json!({ "folders": [
-            { "project": "mapped", "mapped": true, "waiting": true,
+            { "project": "mapped", "mapped": true, "waiting": true, "files_so_far": 4,
               "unread": ["a.md", "b.md"], "unread_more": 3 },
-            { "project": "found", "mapped": false, "waiting": true },
+            { "project": "found", "mapped": false, "waiting": true, "files_so_far": 9 },
             { "project": "older", "waiting": false },
         ]});
         let listed: Vec<&serde_json::Value> = super::folders_that_sync(&report)
@@ -495,6 +495,7 @@ mod tests {
         let mut facts = super::indicator::Facts::default();
         super::folder_facts(&mut facts, &report);
         assert_eq!((facts.folders, facts.projects_waiting), (2, 1));
+        assert_eq!(facts.files_so_far, 4);
         // Those of no known name are counted too.
         assert_eq!(facts.unread_files, 5);
     }
@@ -557,6 +558,33 @@ mod tests {
             state(json!({ "waiting": true })),
             "waits for its channel from a relay"
         );
+        // And how far a first read is, so that it is said where a notice has
+        // the line (#489).
+        let far = |files| state(json!({ "waiting": true, "files_so_far": files }));
+        assert_eq!(far(0), "waits for its channel from a relay");
+        assert_eq!(far(1), "waits for its channel from a relay, 1 file so far");
+        assert_eq!(
+            far(412),
+            "waits for its channel from a relay, 412 files so far"
+        );
+    }
+
+    /// While the files of a folder come for the first time, `cordelia sync
+    /// status` says how long that takes, and only then (#489): not where none
+    /// came, as just after a new name was mapped, nor of a folder that waits
+    /// with an edit, nor beside a node that does not say which it is.
+    #[test]
+    fn a_first_read_says_how_long_it_takes() {
+        use serde_json::json;
+        let says = |folder| super::first_read_says(&[json!({ "waiting": false }), folder]);
+        let takes = "It takes about a minute to fetch 2 MB of memory. A folder gets its files \
+                     when all of them are here.";
+        for (files, said) in [(0, None), (1, Some(takes)), (412, Some(takes))] {
+            let folder = json!({ "waiting": true, "files_so_far": files });
+            assert_eq!(says(folder).as_deref(), said);
+        }
+        assert_eq!(says(json!({ "waiting": true })), None);
+        assert_eq!(super::first_read_says(&[]), None);
     }
 
     /// A file that a secret stops is said with whose value it is, what to do,
@@ -4921,6 +4949,7 @@ mod tests {
                 "const NOTHING_LEFT_TO_EXCLUDE:",
                 "fn setting_changes(",
                 "fn folder_activity(",
+                "fn first_read_says(",
                 "fn sync_label(",
                 "fn found_row_as_stored(",
                 "fn map_would_sync_another(",

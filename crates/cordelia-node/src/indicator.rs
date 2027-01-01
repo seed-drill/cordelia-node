@@ -93,6 +93,10 @@ pub struct Facts {
     /// Folders that wait for their channel to be fetched from a relay
     /// before their first cycle there (decision 2026-10-04 §6).
     pub projects_waiting: usize,
+    /// How many files came so far of those of them that are read for the
+    /// first time (#489). 0 where none came, and beside a node that does not
+    /// say.
+    pub files_so_far: u64,
     /// Where the device stands under a recovery phrase, as the node says
     /// it: `no_phrase`, `applied`, or why it has stopped (`fork`,
     /// `removed`, `not_listed`, `not_opened`, `closed`). Empty where the node did
@@ -1903,19 +1907,23 @@ fn of_its_folders(f: &Facts) -> (State, String) {
             n => (Offline, format!("memory offline, {n} to send")),
         };
     }
+    // What is to fetch is said before what is to send: what one relay handed
+    // waits to go to the other (#489). And with how far a first read is.
+    if f.projects_waiting > 0 {
+        let n = f.projects_waiting as u64;
+        let folders = format!("memory: {n} {} to fetch", plural(n, "folder"));
+        let says = match f.files_so_far {
+            0 => folders,
+            files => format!("{folders}, {files} {} so far", plural(files, "file")),
+        };
+        return (Syncing, says);
+    }
     if f.outbox_waiting > 0 {
         return (Syncing, format!("memory: {} to send", f.outbox_waiting));
     }
     // Not yet asked of the never-sync list, it had no cycle here either.
     if f.never_waits > 0 {
         return (Syncing, "memory sync starts".into());
-    }
-    if f.projects_waiting > 0 {
-        let n = f.projects_waiting as u64;
-        return (
-            Syncing,
-            format!("memory: {n} {} to fetch", plural(n, "folder")),
-        );
     }
     (Synced, "memory synced".into())
 }
@@ -4347,6 +4355,28 @@ mod tests {
             with(&|f| f.projects_waiting = 1),
             (State::Syncing, "memory: 1 folder to fetch".into())
         );
+    }
+
+    /// While folders are read for the first time, the line says how far that
+    /// is, and says it before what is to send: with two relays, what one
+    /// handed waits to go to the other (#489).
+    #[test]
+    fn a_first_read_says_how_far_it_is_and_comes_before_what_is_to_send() {
+        let says = |folders: usize, files: u64, to_send: u64| {
+            let mut f = synced();
+            (f.projects_waiting, f.files_so_far) = (folders, files);
+            f.outbox_waiting = to_send;
+            let (state, says) = state(&f);
+            assert_eq!(state, State::Syncing);
+            says
+        };
+        let far = "memory: 3 folders to fetch, 412 files so far";
+        assert_eq!(says(3, 412, 0), far);
+        assert_eq!(says(3, 412, 3), far);
+        assert_eq!(says(1, 1, 0), "memory: 1 folder to fetch, 1 file so far");
+        // Nothing came yet, or the node does not say.
+        assert_eq!(says(3, 0, 3), "memory: 3 folders to fetch");
+        assert_eq!(says(0, 0, 3), "memory: 3 to send");
     }
 
     /// Only a device that has applied a statement publishes anything

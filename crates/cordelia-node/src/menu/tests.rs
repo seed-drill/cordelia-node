@@ -204,7 +204,7 @@ fn is_in_its_form(menu: &Value, of: &str) {
 #[test]
 fn each_saved_status_has_the_menu_saved_beside_it() {
     let names = saved_names();
-    assert!(names.len() >= 36, "{names:?}");
+    assert!(names.len() >= 37, "{names:?}");
     let writes = std::env::var_os("CORDELIA_WRITE_MENUS").is_some();
     let mut yes = std::collections::BTreeSet::new();
     for name in &names {

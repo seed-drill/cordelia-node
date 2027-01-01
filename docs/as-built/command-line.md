@@ -75,6 +75,14 @@ size is left on the disk, and at once when something is taken away from the devi
 (`crates/cordelia-storage/src/before_step.rs`; decision 2026-12-24 (a copy before
 a step)).
 
+While folders are read for the first time, the line of memory says how many
+files came so far (`files_so_far` of each folder in the last cycle's report).
+They are in the database: a folder has them once its whole channel was read.
+What is to fetch is said before what is to send. The folder's row in `sync
+status` and in the menu says the count too, as a notice can have the line.
+`sync status` says how long a fetch takes, by what a relay gives a device in a
+minute (issue #489).
+
 The state and the level are worked out in the command and nowhere else
 (`crates/cordelia-node/src/indicator.rs`, functions `derive` and `holds`).
 
@@ -106,7 +114,7 @@ status line: a mark and a few words, coloured unless told not to.
 | `▲` red | act now | `memory: 2 conflicts`, `memory sync stopped: this device was removed` |
 | `◆` amber | know of it | `memory: a relay is out of reach and may not have the latest change to your devices` |
 | `●` green | synced | `memory synced` |
-| `◐` yellow | working | `memory sending 3`, `memory fetching 1 folder`, `memory: the node is busy` |
+| `◐` yellow | working | `memory: 3 folders to fetch, 412 files so far`, `memory: 3 to send`, `memory: the node is busy` |
 | `○` dim | nothing moving | `memory offline`, `memory sync off`, `memory: node stopped` |
 
 It prints nothing before `cordelia init`. After the words it adds what

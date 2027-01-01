@@ -63,7 +63,7 @@ use cordelia_crypto::entry::{Link, Value};
 use cordelia_crypto::version::Unread;
 use cordelia_storage::atomic::write_atomic;
 use cordelia_storage::person::State;
-use cordelia_storage::{history, meta, sync_state};
+use cordelia_storage::{entries, history, meta, sync_state};
 
 use crate::discover::{self, Project};
 use crate::memory_md;
@@ -110,6 +110,12 @@ pub struct FolderReport {
     /// relay, and never for a device. Or it has something to publish, and
     /// the channel was not fetched since the node started (§2.3).
     pub waiting: bool,
+    /// Where the folder's channel is read for the first time, how many of its
+    /// files came so far (#489): they are in the database, and in the folder
+    /// once the whole channel was read. `None` of any other folder, one that
+    /// waits only with what it has to publish among them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_so_far: Option<usize>,
     pub published: usize,
     pub pulled: usize,
     pub conflicts: usize,
@@ -858,7 +864,7 @@ impl ClaudeAdapter {
                 // sealed or written. What it agreed with its channel stays.
                 Stands::Applied if held.is_some() => {
                     match name_channel(state, &folder, &target.name, generation) {
-                        Ok(Channel::Ready(channel) | Channel::Waits(channel)) => {
+                        Ok(Channel::Ready(channel) | Channel::Waits { channel, .. }) => {
                             syncing.push((folder, channel));
                             Ok(FolderReport::default())
                         }
@@ -888,10 +894,11 @@ impl ClaudeAdapter {
                             r
                         })
                     }
-                    Ok(Channel::Waits(channel)) => {
+                    Ok(Channel::Waits { channel, files }) => {
                         syncing.push((folder, channel.clone()));
                         Ok(FolderReport {
                             waiting: true,
+                            files_so_far: Some(files),
                             channel_id: Some(channel),
                             ..Default::default()
                         })
@@ -1069,8 +1076,8 @@ enum Channel {
     Ready(String),
     /// The folder has no record in this channel yet, and the channel has
     /// not been fetched from a relay: its first cycle there waits
-    /// (decision 2026-10-04 §6).
-    Waits(String),
+    /// (decision 2026-10-04 §6). `files` is how many came of it so far.
+    Waits { channel: String, files: usize },
     /// The settings have changed: nothing was held or said.
     Stopped,
 }
@@ -1118,7 +1125,8 @@ fn name_channel(
     let channel = encode_channel_id(&id).map_err(|e| CordeliaError::Crypto(e.to_string()))?;
     let met = sync_state::any(&db, folder, &channel)?;
     if !met && !state.own_channels.first_fetch_done(&id, Instant::now()) {
-        return Ok(Channel::Waits(channel));
+        let files = entries::files_held(&db, &id)?;
+        return Ok(Channel::Waits { channel, files });
     }
     Ok(Channel::Ready(channel))
 }
@@ -9351,7 +9359,7 @@ mod tests {
             let generation = st.sync_control.generation();
             name_channel(&st, folder, NAME, generation).unwrap()
         };
-        let waits = |folder: &str| matches!(asked(folder), Channel::Waits(c) if c == channel);
+        let waits = |folder: &str| matches!(asked(folder), Channel::Waits { channel: c, .. } if c == channel);
         let is_ready = |folder: &str| matches!(asked(folder), Channel::Ready(c) if c == channel);
         let folder = "/a/memory";
 
@@ -9407,23 +9415,20 @@ mod tests {
         assert!(waits("/another/memory"));
     }
 
-    /// The same through a cycle of the adapter: a folder that waits is
-    /// listed as waiting, with its channel. Nothing of it is published,
-    /// and its files are left as they are, until the channel was fetched.
-    #[test]
-    fn a_folder_that_waits_for_its_channel_is_listed_and_publishes_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
+    /// A device set up with two relays, with sync on and one folder mapped to
+    /// [`NAME`], whose channel was fetched from neither: its adapter, the
+    /// folder's memory, and the channel's ID, as it is written and as it is.
+    fn waits_for_two_relays(tmp: &Path) -> (AppState, ClaudeAdapter, PathBuf, String, [u8; 32]) {
         // Real paths, as Claude Code records them.
-        let home = tmp.path().canonicalize().unwrap().join("home");
+        let home = tmp.canonicalize().unwrap().join("home");
         let (claude, work) = (home.join(".claude"), home.join("work"));
         std::fs::create_dir_all(&work).unwrap();
         let memory = discover::claude_folder(&claude, &work)
             .unwrap()
             .join("memory");
         std::fs::create_dir_all(&memory).unwrap();
-        std::fs::write(memory.join("notes.md"), "mine\n").unwrap();
 
-        let st = state(tmp.path());
+        let st = state(tmp);
         let channel = with_phrase(&st, NAME);
         st.own_channels.set_up_with(2);
         let id = {
@@ -9438,7 +9443,18 @@ mod tests {
             meta::set(&db, meta::SYNC_CLAUDE_DIR, &claude.display().to_string()).unwrap();
             held_rows::channel_of_name(&db, NAME).unwrap().unwrap()
         };
-        let mut adapter = ClaudeAdapter::new(claude, home, &st.identity.public_key());
+        let adapter = ClaudeAdapter::new(claude, home, &st.identity.public_key());
+        (st, adapter, memory, channel, id)
+    }
+
+    /// The same through a cycle of the adapter: a folder that waits is
+    /// listed as waiting, with its channel. Nothing of it is published,
+    /// and its files are left as they are, until the channel was fetched.
+    #[test]
+    fn a_folder_that_waits_for_its_channel_is_listed_and_publishes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (st, mut adapter, memory, channel, id) = waits_for_two_relays(tmp.path());
+        std::fs::write(memory.join("notes.md"), "mine\n").unwrap();
 
         for fetched_from in [0, 1] {
             if fetched_from == 1 {
@@ -9477,6 +9493,50 @@ mod tests {
         st.own_channels.forget_fetched(&id);
         let report = adapter.run_cycle(&st);
         assert!(!report.folders[0].waiting, "{report:?}");
+    }
+
+    /// While a folder's channel is read for the first time, its report says how
+    /// many of its files came so far, and none of them is in the folder (#489).
+    /// A deleted file is not one. Once the channel was read, the files are
+    /// there and nothing is said of how many came. Nor is it where the folder
+    /// waits with an edit alone: it was read before.
+    #[test]
+    fn a_folder_read_for_the_first_time_says_how_many_of_its_files_came() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (st, mut adapter, memory, _, id) = waits_for_two_relays(tmp.path());
+        let other = another_device(&st, &tmp.path().join("other"), NAME);
+        let mut cycle = || {
+            let report = adapter.run_cycle(&st);
+            assert!(report.errors.is_empty(), "{report:?}");
+            let [folder] = <[FolderReport; 1]>::try_from(report.folders).unwrap();
+            (folder.waiting, folder.files_so_far)
+        };
+        assert_eq!(cycle(), (true, Some(0)));
+        write(&other, NAME, "a.md", text("one"));
+        write(&other, NAME, "b.md", text("two"));
+        deliver(&other, &st, NAME);
+        assert_eq!(cycle(), (true, Some(2)));
+        // One relay has handed the channel, and the other hands more of it.
+        st.own_channels
+            .fetched_from(&id, "relay one", Instant::now());
+        write(&other, NAME, "c.md", text("three"));
+        write(&other, NAME, "b.md", Value::Delete);
+        write(&other, NAME, "a.md", text("one, edited"));
+        deliver(&other, &st, NAME);
+        assert_eq!(cycle(), (true, Some(2)));
+        assert!(files_in(&memory).is_empty());
+
+        st.own_channels
+            .fetched_from(&id, "relay two", Instant::now());
+        assert_eq!(cycle(), (false, None));
+        let all = these(&[("a.md", "one, edited"), ("c.md", "three")]);
+        assert_eq!(files_in(&memory), all);
+
+        // As after a start of the node: an edit waits for the channel.
+        st.own_channels.forget_fetched(&id);
+        assert_eq!(cycle(), (false, None));
+        std::fs::write(memory.join("c.md"), "mine\n").unwrap();
+        assert_eq!(cycle(), (true, None));
     }
 
     /// A cycle keeps in its report what the personal channel holds, as

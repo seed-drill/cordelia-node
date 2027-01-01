@@ -1056,14 +1056,16 @@ pub fn accept_typed(
 }
 
 impl Accepted {
-    /// What became of the hand-over, in words for a person.
+    /// What became of the hand-over, in words for a person. It is about the
+    /// person's devices, and says nothing of memory, which can still be on its
+    /// way (#489).
     pub fn says(&self) -> String {
         match self {
-            Self::Joined(_) => "this device joined. It is up to date".into(),
+            Self::Joined(_) => "this device joined".into(),
             Self::Moved(_) => "this device left the recovery phrase that it was alone under, \
-                               and joined. It is up to date"
+                               and joined"
                 .into(),
-            Self::Applied(_) => "this device received a change, and it is up to date".into(),
+            Self::Applied(_) => "this device received a change".into(),
             Self::SetAside => "the change that this device received was made separately from the \
                                change it is on. This device put it aside, and goes on. To join \
                                the two, run `cordelia settle` with the recovery phrase"
@@ -2770,6 +2772,8 @@ mod tests {
         ]);
         for (n, one) in said.iter().enumerate() {
             assert!(!one.is_empty());
+            // It is about devices, and sounds as if it were about memory (#489).
+            assert!(!one.contains("up to date"), "{one}");
             assert!(!said[..n].contains(one), "{one}");
         }
         // The ways on that the table of §5.1 names.

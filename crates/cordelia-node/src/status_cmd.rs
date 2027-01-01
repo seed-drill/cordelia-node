@@ -435,6 +435,8 @@ pub(crate) fn status_json(
                     "mapped": f["mapped"],
                     "channel": f["channel_id"],
                     "waiting": f["waiting"],
+                    // Of a first read alone: null of any other folder.
+                    "files_so_far": f["files_so_far"],
                     "last_pulled_at": f["last_pulled_at"],
                     "last_published_at": f["last_published_at"],
                     "error": f["error"],
@@ -678,7 +680,8 @@ pub(crate) const SLOW_LINE: &str =
     "  Running:   yes, but it did not answer in time. It can be busy.";
 
 /// What the folders of a sync report say, for the level: how many sync,
-/// what conflicts and what is too large in them, and how many wait.
+/// what conflicts and what is too large in them, how many wait, and how many
+/// files came so far of those that are read for the first time (#489).
 pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Value) {
     let Some(folders) = report["folders"].as_array() else {
         return;
@@ -698,6 +701,7 @@ pub(crate) fn folder_facts(facts: &mut indicator::Facts, report: &serde_json::Va
         // A folder that does not sync waits for nothing.
         if f["waiting"].as_bool().unwrap_or(false) && syncs(f) {
             facts.projects_waiting += 1;
+            facts.files_so_far += f["files_so_far"].as_u64().unwrap_or(0);
         }
     }
 }

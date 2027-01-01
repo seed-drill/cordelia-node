@@ -42,7 +42,7 @@ The old term may stay in code, in the records' rule text, in `--json` field name
 | label, labelled, no label of yours | the name you gave it, named by you, no name from you |
 | make anew, made anew | reset; it makes the new channel |
 | not clean | not reset since you removed (the device) |
-| has applied change N, has sent what it held | up to date |
+| has applied change N, has sent what it held | up to date: of a device in a list of devices alone. Of a device that joined, or received a change, no more is said than that (1 January 2027, #489) |
 | change N, the last change | the last change to your devices; its number: rule 4 |
 | holds, held (a device or relay) | has, keeps |
 | held up (the node) | the node cannot go on: (why) |

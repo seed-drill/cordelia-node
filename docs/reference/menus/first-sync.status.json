@@ -1,0 +1,255 @@
+{
+  "state": "syncing",
+  "level": null,
+  "summary": "memory: 3 folders to fetch, 412 files so far",
+  "holds": [],
+  "notes": [],
+  "version": "0.2.0-beta.2",
+  "running": true,
+  "device": "cordelia_pk1cjq8d7eejumugt6ujve4sxs774wswt848df8q2t0fegghr0646zs0znwtm",
+  "role": "personal",
+  "node_version": "0.2.0-beta.2",
+  "uptime_secs": 612,
+  "no_relay_secs": null,
+  "peers": {
+    "hot": 2,
+    "list": [
+      {
+        "address": "relay1.example.net:9474",
+        "connected_secs": 609,
+        "idle_secs": 0,
+        "key": "cordelia_pk1ewjyumn7gy875t92wr7nu395u5rq4apxwceplfpfcjm4hmt2r32qdr2ssq",
+        "role": "relay",
+        "state": "hot"
+      },
+      {
+        "address": "relay2.example.net:9474",
+        "connected_secs": 609,
+        "idle_secs": 0,
+        "key": "cordelia_pk1relaytwoqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+        "role": "relay",
+        "state": "hot"
+      }
+    ],
+    "relays": [
+      {
+        "error": null,
+        "host": "relay1.example.net:9474",
+        "key": null,
+        "last_tried_secs": null,
+        "state": "connected",
+        "unreachable_secs": null
+      },
+      {
+        "error": null,
+        "host": "relay2.example.net:9474",
+        "key": null,
+        "last_tried_secs": null,
+        "state": "connected",
+        "unreachable_secs": null
+      }
+    ],
+    "warm": 0
+  },
+  "outbox_waiting": 3,
+  "sync": {
+    "all": false,
+    "available": [],
+    "conflicts": [],
+    "dir": "/home/alex/.claude",
+    "enabled": true,
+    "errors": [],
+    "exclude": [],
+    "folders": 3,
+    "home": true,
+    "home_name": "~",
+    "last_change_at": null,
+    "last_cycle_at": "2026-10-09T04:46:18.060059105+00:00",
+    "mappings": [
+      {
+        "folder": "/home/alex/code/cn",
+        "name": "github.com/example/tools"
+      },
+      {
+        "folder": "/home/alex/Documents/lab",
+        "name": "lab-notes"
+      },
+      {
+        "folder": "/home/alex",
+        "name": "~"
+      }
+    ],
+    "projects": [
+      {
+        "channel": "cordelia_ch1cqnf7v8mnhrckwzzwkk3rx37nedjaxnd9j98k652lr70cap48pmqc3ctpg",
+        "conflicts": [],
+        "cwd": "/home/alex/code/cn",
+        "error": null,
+        "failed": [],
+        "failed_more": 0,
+        "files_so_far": 300,
+        "folder": "/home/alex/.claude/projects/-home-alex-code-cn",
+        "last_published_at": null,
+        "last_pulled_at": null,
+        "mapped": true,
+        "project": "github.com/example/tools",
+        "too_large": [],
+        "waiting": true
+      },
+      {
+        "channel": "cordelia_ch17zuz07dla8zfayaxq89u47rm9gj7jlypuh7n36vhwurh3fzr22mqmt58ht",
+        "conflicts": [],
+        "cwd": "/home/alex/Documents/lab",
+        "error": null,
+        "failed": [],
+        "failed_more": 0,
+        "files_so_far": 112,
+        "folder": "/home/alex/.claude/projects/-home-alex-Documents-lab",
+        "last_published_at": null,
+        "last_pulled_at": null,
+        "mapped": true,
+        "project": "lab-notes",
+        "too_large": [],
+        "waiting": true
+      },
+      {
+        "channel": "cordelia_ch1m37vzq740msgdv0dxe4lkmmmaww5zjpvyqpnflun5muk89x56d6sh56n39",
+        "conflicts": [],
+        "cwd": "/home/alex",
+        "error": null,
+        "failed": [],
+        "failed_more": 0,
+        "files_so_far": 0,
+        "folder": "/home/alex/.claude/projects/-home-alex",
+        "last_published_at": null,
+        "last_pulled_at": null,
+        "mapped": true,
+        "project": "~",
+        "too_large": [],
+        "waiting": true
+      }
+    ],
+    "projects_waiting": 3,
+    "publishes_nothing": null,
+    "stands": "applied",
+    "unmapped": [],
+    "unsynced": []
+  },
+  "person": {
+    "accepting": [
+      {
+        "asking": false,
+        "key": "cordelia_pk1k70a8pkd204xv7vz6t5l69243wmjlt0u8q5z87aqtxvces06wfss3hay95",
+        "said": "this device joined",
+        "taken": true,
+        "taken_at": 1791521137,
+        "typed_at": 1791521137,
+        "until": 1791524737,
+        "words": "later super when city"
+      }
+    ],
+    "added": [
+      {
+        "applied": 1,
+        "at": 1791521137,
+        "by": {
+          "key": "cordelia_pk1k70a8pkd204xv7vz6t5l69243wmjlt0u8q5z87aqtxvces06wfss3hay95",
+          "label": "desktop",
+          "words": "later super when city"
+        },
+        "counted": true,
+        "key": "cordelia_pk1cjq8d7eejumugt6ujve4sxs774wswt848df8q2t0fegghr0646zs0znwtm",
+        "label": "laptop",
+        "left": false,
+        "sent": true,
+        "this_device": true,
+        "why_not": null,
+        "words": "produce equip idle logic"
+      }
+    ],
+    "among": "several",
+    "apart": null,
+    "applied_at": null,
+    "cannot_go_on": null,
+    "change": 1,
+    "devices": [
+      {
+        "applied": 1,
+        "key": "cordelia_pk1k70a8pkd204xv7vz6t5l69243wmjlt0u8q5z87aqtxvces06wfss3hay95",
+        "label": "desktop",
+        "left": false,
+        "maker": true,
+        "sent": true,
+        "this_device": false,
+        "words": "later super when city"
+      }
+    ],
+    "folders": 3,
+    "latest": "b4945cac144aa5593d31e76cc842618dd36ca9f4760a44b183bfc79967e7a591",
+    "left_out": [],
+    "may_add": true,
+    "names": {
+      "carried_to_go": [],
+      "carried_to_go_since": null,
+      "sent": [],
+      "to_go": [
+        "github.com/example/tools",
+        "lab-notes",
+        "~"
+      ],
+      "to_go_since": 1791521160
+    },
+    "names_not_listed": [],
+    "names_not_shown": 0,
+    "not_carried": [],
+    "not_reached": [],
+    "notices": [],
+    "others": 1,
+    "phrase_words": "almost elephant gasp bright",
+    "relays": [
+      {
+        "another_form": 0,
+        "connected_secs": 609,
+        "heard_since_woke": true,
+        "holds_latest": true,
+        "no_room": null,
+        "no_room_at": null,
+        "refuses": null,
+        "relay": "relay1.example.net:9474"
+      },
+      {
+        "another_form": 0,
+        "connected_secs": 609,
+        "heard_since_woke": true,
+        "holds_latest": true,
+        "no_room": null,
+        "no_room_at": null,
+        "refuses": null,
+        "relay": "relay2.example.net:9474"
+      }
+    ],
+    "removed": [],
+    "removed_a_key": false,
+    "says": [
+      "accepted the device (later super when city): this device joined",
+      "this device has still to send 3 names: github.com/example/tools, lab-notes, ~"
+    ],
+    "short": null,
+    "state": "applied",
+    "statements_left": null,
+    "sync_on": true,
+    "this_device": "cordelia_pk1cjq8d7eejumugt6ujve4sxs774wswt848df8q2t0fegghr0646zs0znwtm",
+    "waiting": [
+      {
+        "name": null,
+        "relay": "relay1.example.net:9474",
+        "waits": 0
+      },
+      {
+        "name": null,
+        "relay": "relay2.example.net:9474",
+        "waits": 3
+      }
+    ]
+  }
+}
