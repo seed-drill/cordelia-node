@@ -323,6 +323,8 @@ remove-device <key>` on one you still have. It shows what it will do, asks
 you to type yes, then asks for the phrase.
 
 - Keep the machine on until the command says you can close it.
+- If you run it on a new machine, and Cordelia keeps [secrets](#with-no-vault)
+  for you, wait ten minutes after you set that machine up.
 - Once a device has read the removal, the removed device can read nothing
   it writes, and it takes nothing from the removed device. A device that is
   off reads the removal when it next reaches a relay. `cordelia devices`
@@ -739,9 +741,20 @@ whole line, with its program.
 
 ### With no vault
 
+This comes with the version after v0.2.0-beta.2.
+
 **First see if your machine can do it.** It needs Linux with systemd 256 or
-later, and a TPM, the chip that most PCs have. `systemctl --version` says which
-systemd you have. It does not work:
+later, and a TPM, the chip that most PCs have. On Debian 13 the system uses the
+chip only with two more packages:
+`sudo apt install libtss2-esys-3.0.2-0t64 libtss2-rc0t64`. Then ask it:
+
+```bash
+systemctl --version         # the first line says which systemd you have
+systemd-analyze has-tpm2    # yes: it can use the chip. no: it cannot
+```
+
+If the second says `partial`, try it: step 2 says what is missing. It does not
+work:
 
 - on a Mac yet,
 - in WSL2, and in most containers,
@@ -770,8 +783,9 @@ first.
    ```bash
    cordelia secret set github-token
    ```
-   A value of several lines, such as an SSH key, comes from a file:
-   `cordelia secret set deploy-key < ~/.ssh/deploy`.
+   A value of several lines comes from a file. Take one that a program reads
+   from a variable, such as the key of a GitHub App:
+   `cordelia secret set app-key < app.private-key.pem`.
 4. See that it works:
    ```bash
    cordelia secret run --env GH_TOKEN=github-token -- gh auth status
@@ -798,6 +812,11 @@ first.
 secret that you have. From then on each `set` on one device reaches the others.
 Steps 5 and 6 are the same there.
 
+**If the new laptop takes the place of an old one,** set the new one up, wait ten
+minutes, and then remove the old one. A removal takes back what the old one sent
+in the last ten minutes, and a new laptop got everything in that time.
+`cordelia remove-device` names those secrets before you say yes.
+
 What to know:
 
 - **Cordelia has the only copy of a value.** Keep it where you got it from, too.
@@ -807,9 +826,13 @@ What to know:
 - **A new recovery phrase leaves your secrets behind.** `cordelia phrase` names
   them before you say yes. After it, do steps 2 and 3 again.
 - **If a chip was cleared, or you have a new machine,** run `cordelia secret setup`
-  there. Your recovery phrase opens every value.
+  there. Your recovery phrase opens every value that this device has.
 - **If you lose a device, remove it first.** Then change each value where it is
   from, and set it again. Until you remove it, each new value has a copy for it.
+- **If you had only that device,** run `cordelia recover` on a new machine, and then
+  `cordelia secret setup`. If the lost one can be in someone else's hands, what it
+  set does not come back by itself. The recovery names those secrets, and says how
+  to get them.
 - **Look who set a secret.** `cordelia secret list` says which device did, and when.
   If you do not know the device, or the day is after you removed it, somebody else
   set it. Then change the value where it is from, and set it again.
