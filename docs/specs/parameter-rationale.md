@@ -5035,7 +5035,11 @@ the phrase makes either. Else who has a stolen opener could fill a device with v
 would learn of no new opener.
 
 **If you lower it:** a device that is full of other names takes no new value.
-**If you raise it:** it reads more entries for each list.
+**If you raise it:** it reads more entries for each list. With all 1,792 places taken, a
+release build on a machine with 16 cores took 0.24 seconds to read what `cordelia secret set`
+or a run asks for, 0.48 for `cordelia secret list`, and 0.49 for the line of a session. The
+node's lock is held for it. (`how_long_the_node_takes_where_a_thief_filled_the_device`,
+in cordelia-api, measures it.)
 
 #### SECRET_DATE_AHEAD_MAX_SECS = 86400
 

@@ -73,7 +73,9 @@
 >   (decision 2026-12-22 (native lock), rule 5): a file that one stops has the
 >   secret's name alone.
 > - **Step 43 keeps what this device last ran or added under each secret's
->   name** (`secrets_here`): the bytes of the entry then, when it last ran
+>   name** (`secrets_here`): the bytes of the entry then (one byte 0 where a
+>   person set a value there that Cordelia keeps itself, or said yes to one),
+>   when it last ran
 >   here and whether its value was short, both of which leave `secrets`; and
 >   the entry that the name stands for since, with the key it was first seen
 >   under, whether that key brought it along at a change, and when. The names
