@@ -53,7 +53,8 @@ to 15 minutes while another is (`relay_backoff`).
 On a device a relay has two addresses at most, the first IPv4 and the first
 IPv6 of its name (decision 2026-12-31, `crates/cordelia-node/src/p2p/relay_addresses.rs`).
 One dial tries the one where the relay last connected, then the other. A
-device dials both from one socket, unless `listen_addr` names an address.
+device that does not listen has a new UDP socket for each address that it
+dials (decision 2027-01-01).
 Where a dial fails and no relay is connected, it looks the names up again,
 once in 30 s at most. A relay whose name fails in a lookup keeps its last
 addresses. Of the relays due a dial, the one tried the longest ago is first

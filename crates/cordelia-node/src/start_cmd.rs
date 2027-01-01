@@ -3,6 +3,7 @@
 
 use super::*;
 
+use cordelia_network::connection::Sockets;
 use cordelia_node::api_socket::{self, NotListening};
 
 /// The name of the file in a node's data directory that the node holds a
@@ -349,13 +350,22 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
 
         // ── P2P transport ──────────────────────────────────────────
         let accepts_inbound = config.network.accepts_inbound();
-        let endpoint = p2p_endpoint(&identity_arc, &config.network, p2p_port)?;
-        let p2p_local = endpoint.local_addr()?;
-        if accepts_inbound {
-            tracing::info!(%p2p_local, "P2P endpoint listening");
-        } else {
-            tracing::info!(%p2p_local, "P2P endpoint dials out only; nothing listens");
-        }
+        let sockets = p2p_sockets(&identity_arc, &config.network, p2p_port)?;
+        let dials_ipv6 = match &sockets {
+            Sockets::Listens(endpoint) => {
+                let p2p_local = endpoint.local_addr()?;
+                tracing::info!(%p2p_local, "P2P endpoint listening");
+                p2p_local.is_ipv6()
+            }
+            Sockets::Dials(dialler) => {
+                let ipv6 = dialler.dials_ipv6();
+                tracing::info!(
+                    ipv6,
+                    "P2P endpoint dials out only, from a new socket each time; nothing listens"
+                );
+                ipv6
+            }
+        };
         // The port others can dial, sent in the handshake: none if this
         // node does not listen.
         let advertised_port = if accepts_inbound { p2p_port as u16 } else { 0 };
@@ -365,7 +375,7 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
         let allow_private = config.network.allow_private_addresses;
         let conn_mgr = cordelia_network::connection::ConnectionManager::new(
             identity_arc.clone(),
-            endpoint,
+            sockets,
             roles,
             advertised_port,
         );
@@ -428,10 +438,10 @@ fn start_node(config_path: &str, log_is_json: &mut bool) -> anyhow::Result<()> {
                     cordelia_node::device_entries::Clock::system(),
                 )
             });
-        // A device whose socket takes IPv4 and IPv6 dials a relay at both
+        // A device that dials IPv4 and IPv6 dials a relay at both
         // (decision 2026-12-31, rules 1 and 6). A relay's own dials have one
         // address for each name.
-        let both = config.network.role == "personal" && p2p_local.is_ipv6();
+        let both = config.network.role == "personal" && dials_ipv6;
         if !relays.is_empty() {
             tokio::spawn(p2p::keep_relays_resolved(
                 relays,
@@ -650,27 +660,28 @@ pub(crate) async fn run_until_stopped<S, P>(
     }
 }
 
-/// The endpoint of a node's P2P (QUIC) socket, as `[network]` has it.
+/// The P2P (QUIC) sockets of a node, as `[network]` has them.
 ///
 /// A personal node only dials out (decision 2026-09-30 §4.6): it has no
-/// listener, and whichever port the system gives it. **Where `listen_addr`
+/// listener, and a new socket for each address that it dials, at whichever
+/// port the system gives (decision 2027-01-01, rule 1). **Where `listen_addr`
 /// names no address, `0.0.0.0` as `init` writes it or `[::]`, it dials IPv4
-/// and IPv6** (decision 2026-12-31, rule 5): a network can have either one
+/// and IPv6** (decision 2027-01-01, rule 3): a network can have either one
 /// alone. An address that it names is kept. A node that listens has the socket
 /// that its configuration says: on `[::]` a personal node would be open to
 /// IPv6, where no home router hides it.
-pub(crate) fn p2p_endpoint(
+pub(crate) fn p2p_sockets(
     identity: &NodeIdentity,
     network: &config::NetworkConfig,
     p2p_port: u16,
-) -> anyhow::Result<quinn::Endpoint> {
-    use cordelia_network::transport;
+) -> anyhow::Result<Sockets> {
+    use cordelia_network::transport::{self, Dialler};
     let bind = p2p_bind_addr(&network.listen_addr, p2p_port)?;
     let dials_as_a_device = network.role == "personal" && bind.ip().is_unspecified();
     match (network.accepts_inbound(), dials_as_a_device) {
-        (true, _) => transport::create_endpoint(identity, bind),
-        (false, true) => transport::create_client_endpoint_for_both(identity),
-        (false, false) => transport::create_client_endpoint(identity, bind.ip()),
+        (true, _) => transport::create_endpoint(identity, bind).map(Sockets::from),
+        (false, true) => Dialler::anywhere(identity).map(Sockets::from),
+        (false, false) => Dialler::at(identity, bind.ip()).map(Sockets::from),
     }
     .map_err(|e| anyhow::anyhow!("P2P transport: {e}"))
 }

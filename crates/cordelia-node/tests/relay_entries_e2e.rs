@@ -1202,7 +1202,7 @@ async fn a_connection_that_moves_is_closed_and_keeps_no_allowance_of_either_addr
 
     // It moves: its end of the connection is at 127.0.0.2 from now on.
     let moved = std::net::UdpSocket::bind("127.0.0.2:0").unwrap();
-    client.manager.endpoint().rebind(moved).unwrap();
+    client.manager.listener().unwrap().rebind(moved).unwrap();
     // The relay closes the connection at a tick of its governor, once it
     // has heard from the new address. What is asked of it until then is
     // counted where it was.
@@ -2338,9 +2338,12 @@ async fn a_relay_checkpoints_its_store_on_its_timer_and_at_a_clean_stop() {
 async fn first_flights(n: usize) -> Vec<Vec<Vec<u8>>> {
     let identity = NodeIdentity::generate().unwrap();
     let here = "127.0.0.1".parse().unwrap();
-    let client = transport::create_client_endpoint(&identity, here).unwrap();
     let taken = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let at = taken.local_addr().unwrap();
+    let client = transport::Dialler::at(&identity, here)
+        .unwrap()
+        .endpoint_to(at)
+        .unwrap();
     let _opening: Vec<_> = (0..n)
         .map(|_| client.connect(at, "cordelia").unwrap())
         .collect();
@@ -2428,8 +2431,10 @@ async fn holds_a_handshake(relay: &Node, from: &str, asks: bool) -> Option<Holds
     back.connect(("127.0.0.1", relay.p2p)).await.unwrap();
     let here = front.local_addr().unwrap();
     let identity = NodeIdentity::generate().unwrap();
-    let endpoint =
-        transport::create_client_endpoint(&identity, "127.0.0.1".parse().unwrap()).unwrap();
+    let endpoint = transport::Dialler::at(&identity, "127.0.0.1".parse().unwrap())
+        .unwrap()
+        .endpoint_to(here)
+        .unwrap();
     let client = endpoint.local_addr().unwrap();
     {
         let (front, back) = (front.clone(), back.clone());

@@ -1159,6 +1159,79 @@ fn a_channel_larger_than_one_message_still_syncs() {
     });
 }
 
+/// **A relay whose packets the system holds back costs a device that relay
+/// alone** (decision 2027-01-01, rule 1, #495). What is held stays charged
+/// to the socket that sent it, until that socket can send nothing to any
+/// address. With one socket for all, both good relays were gone after half
+/// a minute.
+///
+/// It runs in a network namespace of its own, where twelve loopback
+/// addresses lead to a network that nobody is on: the system keeps what
+/// goes to them for as long as it asks who has the address. Nothing outside
+/// the namespace changes, and outside it those addresses are this machine.
+/// It needs no root, but on Ubuntu the one setting that TESTING.md names.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "it watches the two good relays for 75 seconds"]
+fn a_relay_whose_packets_are_held_costs_a_device_that_relay_alone() {
+    const NAME: &str = "a_relay_whose_packets_are_held_costs_a_device_that_relay_alone";
+    const INSIDE: &str = "TEST_IS_IN_A_NETWORK_OF_ITS_OWN";
+    const NETWORK: &str = "ip link set lo up \
+        && ip link add held type veth peer name nobody \
+        && ip addr add 10.77.0.1/24 dev held \
+        && ip link set held up && ip link set nobody up \
+        && ip ntable change name arp_cache dev held mcast_probes 100000 \
+        && ip route del local 127.0.0.0/8 dev lo table local \
+        && ip route add 127.77.0.0/24 dev held src 10.77.0.1 \
+        && exec \"$@\"";
+    if std::env::var_os(INSIDE).is_none() {
+        let ran = Command::new("unshare")
+            .args(["--user", "--map-root-user", "--net"])
+            .args(["/bin/sh", "-c", NETWORK, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--ignored", "--nocapture"])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "It failed in a network namespace of its own, or this machine forbids one. On \
+             Ubuntu, run\n  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0\n\
+             {said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        return;
+    }
+
+    let (one, two) = (relay_started(), relay_started());
+    let good = [&one, &two].map(|relay| format!("127.0.0.1:{}", relay.p2p));
+    let held = (10..22).map(|host| format!("127.77.0.{host}:9474"));
+    let relays: Vec<String> = good.into_iter().chain(held).collect();
+    let mut device = node_with_bootnodes("device", "personal", &relays);
+    device.start();
+    let logged = |words: &str| {
+        let log = std::fs::read_to_string(device.log()).unwrap();
+        log.lines().filter(|line| line.contains(words)).count()
+    };
+    wait_for("both good relays", &[&one, &two, &device], 30, || {
+        (logged("handshake complete (outbound)") == 2).then_some(())
+    });
+    // With a phrase, the device asks something of each relay every few
+    // seconds, and closes the connection of one that does not answer.
+    makes_a_phrase(&device, "device");
+    let until = Instant::now() + Duration::from_secs(75);
+    while Instant::now() < until {
+        let closed = logged("peer connection closed");
+        assert_eq!(closed, 0, "a good relay was lost: {}", device.log_tail());
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let now = state(&device);
+    let relays = now["peers"]["relays"].as_array().unwrap();
+    let connected = relays.iter().filter(|relay| relay["state"] == "connected");
+    assert_eq!((relays.len(), connected.count()), (14, 2), "{now}");
+}
+
 /// A personal node only dials out. It starts and reaches its relay while
 /// something else holds its configured P2P port, so it cannot be listening
 /// there; told to listen, the same node needs the port and cannot start.
@@ -4640,7 +4713,7 @@ async fn a_relay_that_drops_each_connection_at_ipv6_is_reached_at_ipv4() {
     let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = dropped.clone();
     tokio::spawn(async move {
-        while let Some(incoming) = drops.endpoint().accept().await {
+        while let Some(incoming) = drops.listener().unwrap().accept().await {
             if let Ok(made) = connection::inbound_accept(&drops.connect_context(), incoming).await {
                 // Once the device has the connection: before that, its dial
                 // would fail, and go on to IPv4 by itself.

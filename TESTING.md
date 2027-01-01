@@ -238,7 +238,9 @@ stands in its place, and asks for a token at the terminal as `bao` does.
 `secret_setup_e2e.rs`, `secret_set_e2e.rs` and `secret_kept_e2e.rs` have no chip. They
 put a stand-in in the place of systemd's service that has a chip keep a seed
 (`common/chip.rs`), in a mount namespace of its own, so nothing outside the test
-changes. Linux lets an ordinary user do that. Ubuntu 24.04 forbids it, and then the
+changes. One ignored test of `devices_e2e.rs` has a network namespace of its own in the
+same way: `a_relay_whose_packets_are_held_costs_a_device_that_relay_alone`. Linux lets an
+ordinary user do that. Ubuntu 24.04 forbids it, and then the
 tests fail and name the setting. They do not pass without running. CI sets it. To
 allow it on your machine until its next start:
 

@@ -897,14 +897,15 @@ mod tests {
         assert!(p2p_bind_addr("no-such-host.invalid:9474", 9474).is_err());
     }
 
-    /// **A device dials IPv4 and IPv6 on one socket, whatever address `init`
-    /// wrote** (decision 2026-12-31, rule 5): `0.0.0.0` and `[::]` name none.
+    /// **A device dials IPv4 and IPv6, whatever address `init` wrote**
+    /// (decision 2027-01-01, rule 3): `0.0.0.0` and `[::]` name none.
     /// An address that `listen_addr` names is kept, and so is the socket of a
     /// personal node that listens, and of a relay.
     #[tokio::test]
     async fn a_device_dials_ipv4_and_ipv6_unless_it_names_an_address() {
         let identity = NodeIdentity::generate().unwrap();
-        // Where an endpoint of `[network]` so is bound, given a free port.
+        // Where a socket of `[network]` so is bound, given a free port, and
+        // whether it dials IPv6.
         let at = |role: &str, listen: Option<bool>, addr: &str| {
             let free = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
             let port = free.local_addr().unwrap().port();
@@ -915,24 +916,24 @@ mod tests {
                 listen_addr: addr.into(),
                 ..Config::default().network
             };
-            let endpoint = p2p_endpoint(&identity, &network, port).unwrap();
-            (endpoint.local_addr().unwrap(), port)
+            use cordelia_network::connection::Sockets;
+            let to = (std::net::Ipv4Addr::LOCALHOST, 1).into();
+            let (bound, ipv6) = match p2p_sockets(&identity, &network, port).unwrap() {
+                Sockets::Listens(endpoint) => (endpoint, false),
+                Sockets::Dials(dialler) => (dialler.endpoint_to(to).unwrap(), dialler.dials_ipv6()),
+            };
+            (bound.local_addr().unwrap(), port, ipv6)
         };
         for none_named in ["0.0.0.0:9474", "[::]:9474", ":9474"] {
-            let (at, _) = at("personal", None, none_named);
-            assert!(
-                at.is_ipv6() && at.ip().is_unspecified(),
-                "{none_named}: {at}"
-            );
+            let (at, _, ipv6) = at("personal", None, none_named);
+            assert!(ipv6 && at.ip().is_unspecified(), "{none_named}: {at}");
         }
         for (role, listen) in [("personal", None), ("relay", Some(false))] {
-            assert_eq!(
-                at(role, listen, "127.0.0.1:9474").0.ip().to_string(),
-                "127.0.0.1"
-            );
+            let (at, _, ipv6) = at(role, listen, "127.0.0.1:9474");
+            assert_eq!((at.ip().to_string().as_str(), ipv6), ("127.0.0.1", false));
         }
         for (role, listen) in [("personal", Some(true)), ("relay", None)] {
-            let (at, port) = at(role, listen, "0.0.0.0:9474");
+            let (at, port, _) = at(role, listen, "0.0.0.0:9474");
             assert_eq!(at.to_string(), format!("0.0.0.0:{port}"), "{role}");
         }
     }

@@ -413,56 +413,75 @@ pub fn create_endpoint(
     Ok(endpoint)
 }
 
-/// Create a QUIC endpoint that only dials out. It has no server
-/// configuration, so it accepts no connection, and it binds whichever port
-/// the system gives it on `bind_ip`.
-pub fn create_client_endpoint(
-    identity: &NodeIdentity,
-    bind_ip: std::net::IpAddr,
-) -> Result<Endpoint, TransportError> {
-    let socket = dialling_socket(SocketAddr::new(bind_ip, 0))?;
-    let mut endpoint = endpoint_on(socket, None)?;
-    endpoint.set_default_client_config(client_config(identity)?);
-    Ok(endpoint)
+/// What a node that does not listen makes its connections with: **a UDP
+/// socket for each address that it dials** (decision 2027-01-01, rule 1).
+///
+/// A packet that the system holds back stays charged to the socket that
+/// sent it. Once they fill the socket's send buffer, nothing goes out on
+/// that socket to any address. With a socket for each dial, that costs the
+/// device the one relay, and its next dial begins with another socket.
+#[derive(Clone)]
+pub struct Dialler {
+    client: ClientConfig,
+    /// The address that it dials from, where the configuration names one.
+    from: Option<std::net::IpAddr>,
+    dials_ipv6: bool,
 }
 
-/// [`create_client_endpoint`], bound to no address: it dials IPv4 and IPv6
-/// peers on one socket ([`socket_for_both`]). Where the system refuses that,
-/// it dials IPv4 alone (decision 2026-12-31, rule 5). Its own address says
-/// which: `[::]` where it is for both.
-pub fn create_client_endpoint_for_both(
-    identity: &NodeIdentity,
-) -> Result<Endpoint, TransportError> {
-    let mut endpoint = for_both_or_ipv4(socket_for_both)?;
-    endpoint.set_default_client_config(client_config(identity)?);
-    Ok(endpoint)
-}
-
-/// An endpoint on the socket that `both` opens, or where the system refuses
-/// that, on one for IPv4 alone.
-fn for_both_or_ipv4(
-    both: impl FnOnce() -> std::io::Result<std::net::UdpSocket>,
-) -> Result<Endpoint, TransportError> {
-    let made = both().map_err(TransportError::from);
-    made.and_then(|socket| endpoint_on(socket, None))
-        .or_else(|e| {
-            tracing::info!(error = %e, "no socket for IPv4 and IPv6 here: this node dials IPv4 alone");
-            endpoint_on(
-                dialling_socket((std::net::Ipv4Addr::UNSPECIFIED, 0).into())?,
-                None,
-            )
+impl Dialler {
+    /// It dials from `ip`, at whichever port the system gives. It is an
+    /// error where the system has no such address.
+    pub fn at(identity: &NodeIdentity, ip: std::net::IpAddr) -> Result<Self, TransportError> {
+        dialling_socket(SocketAddr::new(ip, 0))?;
+        Ok(Self {
+            client: client_config(identity)?,
+            from: Some(ip),
+            dials_ipv6: ip.is_ipv6(),
         })
-}
+    }
 
-/// One socket for IPv4 and IPv6, at a port that the system gives. It is an
-/// error where the system has no IPv6, and where it gives an IPv6 socket
-/// that takes no IPv4: IPv4 is what most networks have.
-fn socket_for_both() -> std::io::Result<std::net::UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_only_v6(false)?;
-    socket.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)).into())?;
-    Ok(socket.into())
+    /// It is bound to no address: it dials an IPv4 address from an IPv4
+    /// socket, and an IPv6 one from an IPv6 socket. Where the system opens
+    /// no IPv6 socket, it dials IPv4 alone (decision 2027-01-01, rule 3).
+    pub fn anywhere(identity: &NodeIdentity) -> Result<Self, TransportError> {
+        let opened = dialling_socket((std::net::Ipv6Addr::UNSPECIFIED, 0).into());
+        Self::by_what_opened(identity, opened)
+    }
+
+    /// [`Dialler::anywhere`], where `opened` is what the system said to an
+    /// IPv6 socket.
+    fn by_what_opened(
+        identity: &NodeIdentity,
+        opened: std::io::Result<std::net::UdpSocket>,
+    ) -> Result<Self, TransportError> {
+        if let Err(e) = &opened {
+            tracing::info!(error = %e, "no IPv6 socket here: this node dials IPv4 alone");
+        }
+        Ok(Self {
+            client: client_config(identity)?,
+            from: None,
+            dials_ipv6: opened.is_ok(),
+        })
+    }
+
+    /// Whether it dials IPv6 addresses, as the system said at the start.
+    pub fn dials_ipv6(&self) -> bool {
+        self.dials_ipv6
+    }
+
+    /// An endpoint on a new socket, to dial `addr` from. It has no server
+    /// configuration, so it accepts no connection. quinn keeps it until the
+    /// connection made on it is gone, and then closes the socket.
+    pub fn endpoint_to(&self, addr: SocketAddr) -> Result<Endpoint, TransportError> {
+        let none: std::net::IpAddr = match addr {
+            SocketAddr::V4(_) => std::net::Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let socket = dialling_socket(SocketAddr::new(self.from.unwrap_or(none), 0))?;
+        let mut endpoint = endpoint_on(socket, None)?;
+        endpoint.set_default_client_config(self.client.clone());
+        Ok(endpoint)
+    }
 }
 
 /// The socket of an endpoint that only dials, bound to `addr` as quinn's
@@ -930,7 +949,10 @@ mod tests {
             ));
             let host = Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
             let at = host.local_addr().unwrap();
-            let client = create_client_endpoint(&device, "127.0.0.1".parse().unwrap()).unwrap();
+            let client = Dialler::at(&device, "127.0.0.1".parse().unwrap())
+                .unwrap()
+                .endpoint_to(at)
+                .unwrap();
             let configs = listed_configs(&device).unwrap();
 
             let relay = [9u8; 32];
@@ -979,7 +1001,10 @@ mod tests {
         // The client's end and the server's, of a connection from the
         // node with `identity`.
         let connect = |identity: &NodeIdentity| {
-            let client = create_client_endpoint(identity, "127.0.0.1".parse().unwrap()).unwrap();
+            let client = Dialler::at(identity, "127.0.0.1".parse().unwrap())
+                .unwrap()
+                .endpoint_to(server_addr)
+                .unwrap();
             let server = server.clone();
             async move {
                 let accepting =
@@ -1048,7 +1073,10 @@ mod tests {
         let server_id = NodeIdentity::generate().unwrap();
         let client_id = NodeIdentity::generate().unwrap();
         let server = create_endpoint(&server_id, "127.0.0.1:0".parse().unwrap()).unwrap();
-        let client = create_client_endpoint(&client_id, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = Dialler::at(&client_id, "127.0.0.1".parse().unwrap())
+            .unwrap()
+            .endpoint_to(server.local_addr().unwrap())
+            .unwrap();
         let server_addr = server.local_addr().unwrap();
         let accepting = {
             let server = server.clone();
@@ -1692,7 +1720,10 @@ mod tests {
             }
         });
 
-        let client = create_client_endpoint(&client_id, "127.0.0.1".parse().unwrap()).unwrap();
+        let client = Dialler::at(&client_id, "127.0.0.1".parse().unwrap())
+            .unwrap()
+            .endpoint_to(server_addr)
+            .unwrap();
         let result = client.connect(server_addr, "cordelia").unwrap().await;
         assert!(
             result.is_err(),
@@ -1770,7 +1801,7 @@ mod tests {
 
     /// Decision 2026-10-22, memory across connections, rule 10. A node's socket takes no batches of
     /// datagrams: `UDP_GRO` reads as off on the socket of an endpoint as
-    /// `create_endpoint` and `create_client_endpoint` make it. An endpoint
+    /// `create_endpoint` and a [`Dialler`] make it. An endpoint
     /// that quinn makes by itself has it on, so the option is read from
     /// the right socket, and it is turned off after quinn wraps the
     /// socket, not before.
@@ -1797,7 +1828,10 @@ mod tests {
             "a node's endpoint takes datagrams in batches"
         );
 
-        let dialler = create_client_endpoint(&id, "127.0.0.1".parse().unwrap()).unwrap();
+        let dialler = Dialler::at(&id, "127.0.0.1".parse().unwrap())
+            .unwrap()
+            .endpoint_to(loopback)
+            .unwrap();
         assert_eq!(
             receive_batching_at(dialler.local_addr().unwrap()),
             Some(0),
@@ -1923,18 +1957,24 @@ mod tests {
         assert_eq!(a_node_id, pk_a);
     }
 
-    /// **A device dials IPv4 and IPv6 on one socket** (decision 2026-12-31,
-    /// rule 5): each of two endpoints, one at 127.0.0.1 and one at `[::1]`,
-    /// is reached from it. This machine must have an IPv6 loopback.
+    /// **A device dials an IPv4 and an IPv6 address, each from a new socket
+    /// of its kind** (decision 2027-01-01, rules 1 and 3): an endpoint at
+    /// 127.0.0.1 and one at `[::1]` are reached, and two dials have two
+    /// ports. This machine must have an IPv6 loopback.
     #[tokio::test]
-    async fn one_socket_dials_ipv4_and_ipv6() {
+    async fn a_device_dials_each_address_from_a_socket_of_its_own() {
         let device = NodeIdentity::generate().unwrap();
-        let client = create_client_endpoint_for_both(&device).unwrap();
-        assert!(client.local_addr().unwrap().is_ipv6());
+        let dialler = Dialler::anywhere(&device).unwrap();
+        assert!(dialler.dials_ipv6());
         for here in ["127.0.0.1:0", "[::1]:0"] {
             let relay = NodeIdentity::generate().unwrap();
             let relay = create_endpoint(&relay, here.parse().unwrap()).unwrap();
             let at = relay.local_addr().unwrap();
+            let client = dialler.endpoint_to(at).unwrap();
+            let from = client.local_addr().unwrap();
+            assert_eq!(from.is_ipv6(), at.is_ipv6(), "{at} was dialled from {from}");
+            let other = dialler.endpoint_to(at).unwrap().local_addr().unwrap();
+            assert_ne!(from.port(), other.port(), "two dials had one socket");
             let accepted = tokio::spawn(async move {
                 let conn = relay.accept().await.unwrap().await.unwrap();
                 conn.closed().await;
@@ -1948,16 +1988,29 @@ mod tests {
         }
     }
 
-    /// Where the system refuses a socket for both, a device's socket is the
-    /// IPv4 one (decision 2026-12-31, rule 5).
+    /// Where the system opens no IPv6 socket, a device starts, and dials
+    /// IPv4 alone (decision 2027-01-01, rule 3).
     #[tokio::test]
-    async fn with_no_socket_for_both_a_device_has_the_ipv4_one() {
-        let refused = || Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
-        let endpoint = for_both_or_ipv4(refused).unwrap();
-        let at = endpoint.local_addr().unwrap();
-        assert!(at.is_ipv4() && at.ip().is_unspecified(), "{at}");
-        let both = socket_for_both().unwrap();
-        assert!(!socket2::SockRef::from(&both).only_v6().unwrap());
+    async fn where_the_system_has_no_ipv6_a_device_dials_ipv4_alone() {
+        let device = NodeIdentity::generate().unwrap();
+        let refused = Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+        let dialler = Dialler::by_what_opened(&device, refused).unwrap();
+        assert!(!dialler.dials_ipv6());
+        let client = dialler.endpoint_to("127.0.0.1:1".parse().unwrap());
+        assert!(client.unwrap().local_addr().unwrap().is_ipv4());
+    }
+
+    /// An address that the configuration names is the one that it dials
+    /// from, and one that the system does not have is an error at the start.
+    #[tokio::test]
+    async fn a_device_dials_from_the_address_that_it_names() {
+        let device = NodeIdentity::generate().unwrap();
+        let here: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let dialler = Dialler::at(&device, here).unwrap();
+        assert!(!dialler.dials_ipv6());
+        let client = dialler.endpoint_to((here, 1).into()).unwrap();
+        assert_eq!(client.local_addr().unwrap().ip(), here);
+        assert!(Dialler::at(&device, "192.0.2.1".parse().unwrap()).is_err());
     }
 
     /// An endpoint that only dials out reaches a listening one, which sees
@@ -1968,7 +2021,10 @@ mod tests {
         let id_server = NodeIdentity::generate().unwrap();
         let localhost: std::net::IpAddr = "127.0.0.1".parse().unwrap();
 
-        let client = create_client_endpoint(&id_client, localhost).unwrap();
+        let client = Dialler::at(&id_client, localhost)
+            .unwrap()
+            .endpoint_to((localhost, 1).into())
+            .unwrap();
         let server = create_endpoint(&id_server, "127.0.0.1:0".parse().unwrap()).unwrap();
         let client_addr = client.local_addr().unwrap();
         let server_addr = server.local_addr().unwrap();

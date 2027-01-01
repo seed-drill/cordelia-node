@@ -8,7 +8,7 @@
 use crate::handshake::{self, HANDSHAKE_TIMEOUT_SECS, HandshakeResult};
 use crate::keepalive::KeepAliveState;
 use crate::rate_limit::counted_under;
-use crate::transport::{TransportError, extract_peer_node_id};
+use crate::transport::{Dialler, TransportError, extract_peer_node_id};
 use cordelia_core::NodeId;
 use cordelia_core::load::ConnectionCounts;
 use cordelia_crypto::identity::NodeIdentity;
@@ -184,6 +184,9 @@ pub struct PeerConnection {
     /// connections, rule 12): dialled as one, or accepted from a listed
     /// relay's address with its key.
     pub listed_settings: bool,
+    /// The endpoint of the socket that is this connection's own, to wait
+    /// for at the node's end; none where the connections share one.
+    own_socket: Option<Endpoint>,
     /// When a packet last came in on the connection, as the node last
     /// looked ([`ConnectionManager::note_received`], #41).
     pub received: Received,
@@ -224,10 +227,50 @@ impl Received {
     }
 }
 
+/// The UDP sockets of a node (decision 2027-01-01).
+#[derive(Clone)]
+pub enum Sockets {
+    /// One, where others find the node: it accepts there, and dials from it.
+    Listens(Endpoint),
+    /// None to accept at, and a new one for each address that it dials.
+    Dials(Dialler),
+}
+
+impl From<Endpoint> for Sockets {
+    fn from(endpoint: Endpoint) -> Self {
+        Self::Listens(endpoint)
+    }
+}
+
+impl From<Dialler> for Sockets {
+    fn from(dialler: Dialler) -> Self {
+        Self::Dials(dialler)
+    }
+}
+
+impl Sockets {
+    /// Where the node accepts connections; none where it only dials.
+    pub fn listener(&self) -> Option<&Endpoint> {
+        match self {
+            Self::Listens(endpoint) => Some(endpoint),
+            Self::Dials(_) => None,
+        }
+    }
+
+    /// The endpoint to dial `addr` from, and whether its socket is that
+    /// dial's own. A socket that the system refuses is a dial that failed.
+    fn to_dial(&self, addr: SocketAddr) -> Result<(Endpoint, bool), TransportError> {
+        match self {
+            Self::Listens(endpoint) => Ok((endpoint.clone(), false)),
+            Self::Dials(dialler) => Ok((dialler.endpoint_to(addr)?, true)),
+        }
+    }
+}
+
 /// Data needed by spawned connect/accept tasks. All fields Clone.
 #[derive(Clone)]
 pub struct ConnectContext {
-    pub endpoint: Endpoint,
+    pub sockets: Sockets,
     pub public_key: [u8; 32],
     pub roles: Vec<String>,
     pub p2p_port: u16,
@@ -247,6 +290,9 @@ pub struct ConnectOutcome {
     pub direction: Direction,
     /// Whether this end made it with the settings of a relay listed by key.
     pub listed_settings: bool,
+    /// The endpoint of the socket that is this connection's own
+    /// ([`Sockets::Dials`]); none where the connections share one.
+    pub own_socket: Option<Endpoint>,
 }
 
 /// Direction of a connection attempt.
@@ -260,8 +306,8 @@ pub enum Direction {
 pub struct ConnectionManager {
     /// Our node identity.
     identity: Arc<NodeIdentity>,
-    /// QUIC endpoint.
-    endpoint: Endpoint,
+    /// The sockets that its connections are made on.
+    sockets: Sockets,
     /// Active connections by NodeId.
     connections: HashMap<NodeId, PeerConnection>,
     /// Our advertised roles.
@@ -278,7 +324,7 @@ pub struct ConnectionManager {
 impl ConnectionManager {
     pub fn new(
         identity: Arc<NodeIdentity>,
-        endpoint: Endpoint,
+        sockets: impl Into<Sockets>,
         roles: Vec<String>,
         p2p_port: u16,
     ) -> Self {
@@ -291,7 +337,7 @@ impl ConnectionManager {
         };
         Self {
             identity,
-            endpoint,
+            sockets: sockets.into(),
             connections: HashMap::new(),
             roles,
             p2p_port,
@@ -378,7 +424,7 @@ impl ConnectionManager {
     /// Clone the context needed for spawned connect/accept tasks.
     pub fn connect_context(&self) -> ConnectContext {
         ConnectContext {
-            endpoint: self.endpoint.clone(),
+            sockets: self.sockets.clone(),
             public_key: self.identity.public_key(),
             roles: self.roles.clone(),
             p2p_port: self.p2p_port,
@@ -386,9 +432,10 @@ impl ConnectionManager {
         }
     }
 
-    /// Clone the endpoint for use in the select loop's accept arm.
-    pub fn endpoint(&self) -> Endpoint {
-        self.endpoint.clone()
+    /// Where the node accepts connections, for the select loop's accept
+    /// arm; none where it only dials.
+    pub fn listener(&self) -> Option<Endpoint> {
+        self.sockets.listener().cloned()
     }
 
     /// Register a pre-handshaked connection.
@@ -434,6 +481,7 @@ impl ConnectionManager {
             direction: outcome.direction,
             addr: plain(outcome.addr),
             listed_settings: outcome.listed_settings,
+            own_socket: outcome.own_socket,
         };
 
         self.connections.insert(node_id.clone(), peer_conn);
@@ -444,8 +492,8 @@ impl ConnectionManager {
     /// Connect to a peer at the given address, perform handshake.
     pub async fn connect_to(&mut self, addr: SocketAddr) -> Result<NodeId, ConnectionError> {
         // Establish QUIC connection
-        let conn = self
-            .endpoint
+        let (endpoint, own) = self.sockets.to_dial(addr)?;
+        let conn = endpoint
             .connect(addr, "cordelia")
             .map_err(|e| ConnectionError::Quinn(e.to_string()))?
             .await
@@ -490,6 +538,7 @@ impl ConnectionManager {
             direction: Direction::Outbound,
             addr: plain(addr),
             listed_settings: false,
+            own_socket: own.then_some(endpoint),
         };
 
         self.connections.insert(node_id.clone(), peer_conn);
@@ -610,7 +659,7 @@ impl ConnectionManager {
             .collect()
     }
 
-    /// Close all connections and the endpoint.
+    /// Close all connections, and the endpoint of a node that listens.
     pub fn shutdown(&mut self) {
         let gone: Vec<NodeId> = self.connections.keys().cloned().collect();
         for (id, peer) in self.connections.drain() {
@@ -620,20 +669,31 @@ impl ConnectionManager {
         for id in &gone {
             self.gone(id);
         }
-        self.endpoint.close(0u32.into(), b"shutdown");
+        if let Some(listener) = self.sockets.listener() {
+            listener.close(0u32.into(), b"shutdown");
+        }
     }
 
-    /// Shutdown and wait for the endpoint to become idle (all connections closed).
-    /// This ensures the UDP socket is released before the process exits.
+    /// Shutdown, and wait for each endpoint to become idle (all connections
+    /// closed): the peers are told, and the UDP sockets are released, before
+    /// the process exits. Every connection is closed before the first wait,
+    /// so they end side by side.
     pub async fn shutdown_and_wait(&mut self) {
+        let own = self
+            .connections
+            .values()
+            .filter_map(|peer| peer.own_socket.clone());
+        let endpoints: Vec<Endpoint> = own.chain(self.listener()).collect();
         self.shutdown();
-        self.endpoint.wait_idle().await;
+        for endpoint in &endpoints {
+            endpoint.wait_idle().await;
+        }
         tracing::info!("endpoint idle, socket released");
     }
 
-    /// Get the local endpoint address.
-    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.endpoint.local_addr()
+    /// The address that the node listens at; none where it only dials.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.sockets.listener()?.local_addr().ok()
     }
 }
 
@@ -655,11 +715,13 @@ pub async fn outbound_connect(
     ctx: &ConnectContext,
     addr: SocketAddr,
 ) -> Result<ConnectOutcome, ConnectionError> {
-    let connecting = ctx
-        .endpoint
+    let (endpoint, own) = ctx.sockets.to_dial(addr)?;
+    let connecting = endpoint
         .connect(addr, "cordelia")
         .map_err(|e| ConnectionError::Quinn(e.to_string()))?;
-    outbound_on(ctx, connecting, addr, false, None).await
+    let mut made = outbound_on(ctx, connecting, addr, false, None).await?;
+    made.own_socket = own.then_some(endpoint);
+    Ok(made)
 }
 
 /// Outbound connect to a relay configured by key, as [`outbound_connect`],
@@ -682,13 +744,18 @@ pub async fn outbound_connect_to_listed(
     keys: Option<&[[u8; 32]]>,
 ) -> Result<ConnectOutcome, ConnectionError> {
     let quinn = |e: quinn::ConnectError| ConnectionError::Quinn(e.to_string());
+    let (endpoint, own) = ctx.sockets.to_dial(addr)?;
+    let with_its_socket = |made: ConnectOutcome| ConnectOutcome {
+        own_socket: own.then(|| endpoint.clone()),
+        ..made
+    };
     let Some(listed) = &ctx.listed else {
-        let connecting = ctx.endpoint.connect(addr, "cordelia").map_err(quinn)?;
-        return outbound_on(ctx, connecting, addr, false, keys).await;
+        let connecting = endpoint.connect(addr, "cordelia").map_err(quinn)?;
+        let ended = outbound_on(ctx, connecting, addr, false, keys).await;
+        return ended.map(with_its_socket);
     };
     let (config, refused) = listed.client_for(keys)?;
-    let connecting = ctx
-        .endpoint
+    let connecting = endpoint
         .connect_with(config, addr, "cordelia")
         .map_err(quinn)?;
     let ended = outbound_on(ctx, connecting, addr, true, keys).await;
@@ -698,7 +765,7 @@ pub async fn outbound_connect_to_listed(
             tracing::warn!(peer = %answered, %addr, "refused another key at the address of a configured relay");
             Err(ConnectionError::NotTheRelay(answered))
         }
-        None => ended,
+        None => ended.map(with_its_socket),
     }
 }
 
@@ -763,6 +830,7 @@ async fn outbound_on(
         addr,
         direction: Direction::Outbound,
         listed_settings,
+        own_socket: None,
     })
 }
 
@@ -915,6 +983,7 @@ async fn inbound_on(
         addr: remote,
         direction: Direction::Inbound,
         listed_settings: keys.is_some() && ctx.listed.is_some(),
+        own_socket: None,
     })
 }
 
@@ -1098,7 +1167,7 @@ mod tests {
         let (id_a, id_b) = (make_test_identity(), make_test_identity());
         let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
         let b_addr = mgr_b.local_addr().unwrap();
-        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let (ep_b, ctx_b) = (mgr_b.listener().unwrap(), mgr_b.connect_context());
         let ep_a = make_endpoint(&id_a);
 
         let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -1147,7 +1216,7 @@ mod tests {
         let (id_a, id_b) = (make_test_identity(), make_test_identity());
         let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
         let b_addr = mgr_b.local_addr().unwrap();
-        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let (ep_b, ctx_b) = (mgr_b.listener().unwrap(), mgr_b.connect_context());
         let ep_a = make_endpoint(&id_a);
         let later = cordelia_core::protocol::PROTOCOL_VERSION + 1;
         let propose = WireMessage::HandshakePropose(HandshakePropose {
@@ -1247,7 +1316,7 @@ mod tests {
         let (id_a, id_b) = (make_test_identity(), make_test_identity());
         let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
         let b_addr = mgr_b.local_addr().unwrap();
-        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let (ep_b, ctx_b) = (mgr_b.listener().unwrap(), mgr_b.connect_context());
         let ep_a = make_endpoint(&id_a);
         let connects = tokio::spawn(async move {
             let conn = ep_a.connect(b_addr, "cordelia").unwrap().await.unwrap();
@@ -1287,7 +1356,7 @@ mod tests {
         let (id_a, id_b) = (make_test_identity(), make_test_identity());
         let mgr_b = ConnectionManager::new(id_b.clone(), make_endpoint(&id_b), vec![], 0);
         let b_addr = mgr_b.local_addr().unwrap();
-        let (ep_b, ctx_b) = (mgr_b.endpoint(), mgr_b.connect_context());
+        let (ep_b, ctx_b) = (mgr_b.listener().unwrap(), mgr_b.connect_context());
         let accepts = tokio::spawn(async move {
             let (mut asked, mut accepted) = (0, Vec::new());
             while accepted.len() < 3 {
@@ -1330,7 +1399,7 @@ mod tests {
         let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec!["personal".into()], 9474);
 
         let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
-        let ep_b_clone = mgr_b.endpoint();
+        let ep_b_clone = mgr_b.listener().unwrap();
         let ctx_b = mgr_b.connect_context();
 
         // B accepts in background
@@ -1374,7 +1443,7 @@ mod tests {
 
         let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec![], 9474);
         let mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec![], 9474);
-        let ep_b_clone = mgr_b.endpoint();
+        let ep_b_clone = mgr_b.listener().unwrap();
         let ctx_b = mgr_b.connect_context();
 
         let accept_task = tokio::spawn(async move {
@@ -1404,7 +1473,7 @@ mod tests {
 
         let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec![], 9474);
         let mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec![], 9474);
-        let ep_b_clone = mgr_b.endpoint();
+        let ep_b_clone = mgr_b.listener().unwrap();
         let ctx_b = mgr_b.connect_context();
 
         // B accepts two connections sequentially
@@ -1445,7 +1514,7 @@ mod tests {
         let ctx_a = mgr_a.connect_context();
 
         let mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
-        let ep_b_clone = mgr_b.endpoint();
+        let ep_b_clone = mgr_b.listener().unwrap();
         let ctx_b = mgr_b.connect_context();
 
         let accept_task = tokio::spawn(async move {
@@ -1596,6 +1665,97 @@ mod tests {
         mgr_a.shutdown();
         mgr_b.shutdown();
     }
+
+    /// Waits until nothing holds the UDP port `at`, which a socket did.
+    async fn is_let_go(at: SocketAddr) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while let Err(e) = std::net::UdpSocket::bind(at) {
+            assert!(Instant::now() < until, "the socket at {at} is open: {e}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A node that only dials, from a new socket at 127.0.0.1 each time.
+    fn a_dialler() -> ConnectionManager {
+        let id = make_test_identity();
+        let dialler = Dialler::at(&id, "127.0.0.1".parse().unwrap()).unwrap();
+        ConnectionManager::new(id, dialler, vec!["personal".into()], 0)
+    }
+
+    /// **The socket of a dial goes with the dial** (decision 2027-01-01,
+    /// rule 2): where nothing answers, it is closed soon after the dial
+    /// ended, and the next dial has another.
+    #[tokio::test]
+    async fn a_dial_that_ended_leaves_no_socket_open() {
+        let dialler = a_dialler();
+        assert!(dialler.listener().is_none() && dialler.local_addr().is_none());
+        let ctx = dialler.connect_context();
+        let mut came_from = Vec::new();
+        for _ in 0..2 {
+            let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let dial = outbound_connect(&ctx, silent.local_addr().unwrap());
+            let dial = tokio::time::timeout(Duration::from_millis(300), dial);
+            let mut packet = [0; 2048];
+            let (ended, came) = tokio::join!(dial, silent.recv_from(&mut packet));
+            assert!(ended.is_err(), "a socket that is silent answered a dial");
+            came_from.push(came.unwrap().1);
+        }
+        assert_ne!(came_from[0], came_from[1], "two dials had one socket");
+        for at in came_from {
+            is_let_go(at).await;
+        }
+    }
+
+    /// **A node that only dials tells each peer that it ends, and waits
+    /// until that is sent** (decision 2027-01-01, rule 4), as one with a
+    /// socket for all does: each of two relays hears it, and both sockets
+    /// are closed.
+    #[tokio::test]
+    async fn a_node_that_only_dials_tells_each_relay_that_it_ends() {
+        let mut dialler = a_dialler();
+        let ctx = dialler.connect_context();
+        let (mut relays, mut sockets) = (Vec::new(), Vec::new());
+        for _ in 0..2 {
+            let id = make_test_identity();
+            let relay = ConnectionManager::new(id.clone(), make_endpoint(&id), vec![], 9474);
+            let (listener, as_relay) = (relay.listener().unwrap(), relay.connect_context());
+            let accepts = tokio::spawn(async move {
+                let incoming = listener.accept().await.unwrap();
+                inbound_accept(&as_relay, incoming).await.unwrap()
+            });
+            let made = outbound_connect(&ctx, relay.local_addr().unwrap()).await;
+            let made = made.unwrap();
+            let own = made
+                .own_socket
+                .as_ref()
+                .expect("it has a socket of its own");
+            sockets.push((own.local_addr().unwrap(), own.clone()));
+            dialler.register(made).unwrap();
+            relays.push((relay, accepts.await.unwrap()));
+        }
+        assert_ne!(
+            sockets[0].0, sockets[1].0,
+            "two connections have one socket"
+        );
+
+        let ends = tokio::time::timeout(Duration::from_secs(5), dialler.shutdown_and_wait());
+        ends.await.expect("its end took too long");
+        // Nothing is awaited between its end and this: what it did not wait
+        // for would still be open.
+        for (at, own) in &sockets {
+            assert_eq!(own.open_connections(), 0, "it did not wait for {at}");
+        }
+        for (_, accepted) in &relays {
+            let closed = tokio::time::timeout(Duration::from_secs(5), accepted.conn.closed());
+            let why = what_ended(&closed.await.expect("a relay was not told"));
+            assert_eq!(why, "closed by peer: shutdown (code 0)");
+        }
+        for (at, own) in sockets {
+            drop(own);
+            is_let_go(at).await;
+        }
+    }
+
     /// The connections open are a gauge set as each is made and each goes,
     /// and each that goes is counted, as a closure of a relay's link
     /// where its peer is a relay that is counted (decision 2026-10-22
@@ -1612,7 +1772,7 @@ mod tests {
             let id = make_test_identity();
             let mgr = ConnectionManager::new(id.clone(), make_endpoint(&id), vec![], 9474);
             let (endpoint, ctx, addr) = (
-                mgr.endpoint(),
+                mgr.listener().unwrap(),
                 mgr.connect_context(),
                 mgr.local_addr().unwrap(),
             );

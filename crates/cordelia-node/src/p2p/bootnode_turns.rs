@@ -116,7 +116,7 @@ pub(super) fn peer_share(turn: PeerShare) -> Ended {
         peer_share_last_request.insert(target.clone(), now);
         if let Some(conn) = conn_mgr.get_connection(&target) {
             let conn = conn.clone();
-            let own_addr = conn_mgr.local_addr().ok();
+            let own_addr = conn_mgr.local_addr();
             let dtx = discovery_tx.clone();
             let allow_private = allow_private_addresses;
             tokio::spawn(async move {

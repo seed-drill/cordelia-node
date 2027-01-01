@@ -12,9 +12,9 @@
 > A personal node does not listen, and `p2p_port` is unused unless `listen`
 > is set (§2.3). It dials out from a port that the system picks. Where
 > `listen_addr` names no address (`0.0.0.0`, as `init` writes it, or `[::]`),
-> it dials IPv4 and IPv6 from one socket. Where the system has no such
-> socket, it dials IPv4 alone. An address that `listen_addr` names is kept
-> (decision 2026-12-31, rule 5).
+> it dials IPv4 and IPv6. Where the system has no IPv6, it dials IPv4
+> alone. An address that `listen_addr` names is the one that it dials from
+> (decision 2027-01-01, rule 3).
 > The sync adapter's settings are not in this file: `cordelia sync claude`
 > and `cordelia sync map` store them in the node's database. The `[memory]`
 > and `[search]` sections (§2.7, §2.8) belong to archived specs
