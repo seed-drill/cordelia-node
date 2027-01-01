@@ -5040,7 +5040,9 @@ release build on a machine with 16 cores took 0.24 seconds to read what `cordeli
 or a run asks for, 0.26 for `cordelia secret list`, and 0.25 for the line of a session. The
 node's lock is held for it. A machine that is ten times as slow holds it for some two and a
 half seconds at each. (`how_long_the_node_takes_where_a_thief_filled_the_device`,
-in cordelia-api, measures it.)
+in cordelia-api, measures it.) What a change of devices takes of them goes by every time that
+a name was set: 0.26 seconds where each of 1,784 names was set once, and 2.1 where each was
+set eight times. A removal pays that twice, before its yes and as it is made.
 
 #### SECRET_DATE_AHEAD_MAX_SECS = 86400
 
