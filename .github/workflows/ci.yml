@@ -449,6 +449,11 @@ jobs:
         with:
           name: nextest-archive
 
+      - name: Let a user make a network namespace
+        # One test of devices_e2e.rs has a network of its own, where the
+        # system holds back what goes to a relay. See the job "shards".
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: The tests of a relay out of reach, ignored for their length
         run: >-
           cargo nextest run --profile ci-out-of-reach

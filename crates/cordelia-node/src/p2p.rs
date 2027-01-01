@@ -957,7 +957,7 @@ pub async fn p2p_loop(
     // Non-blocking connect infrastructure (cordelia-node#8).
     // Spawned tasks send results back via channels; the select loop
     // registers connections and updates governor state inline.
-    let endpoint = conn_mgr.endpoint();
+    let listener = conn_mgr.listener();
     let connect_ctx = conn_mgr.connect_context();
     let (connect_tx, mut connect_rx) = tokio::sync::mpsc::unbounded_channel::<ConnectMsg>();
     let (discovery_tx, mut discovery_rx) =
@@ -997,7 +997,7 @@ pub async fn p2p_loop(
             }
 
             // ── Accept incoming connection (non-blocking) ─────────────
-            result = endpoint.accept() => {
+            result = accept_at(listener.as_ref()) => {
                 match result {
                     Some(incoming) => {
                         // Nothing is counted, kept or logged for a first
@@ -2827,6 +2827,15 @@ async fn dial_configured(
         }
     }
     Err(ended)
+}
+
+/// The next connection that arrives at `listener`. A node that only dials
+/// has none, and waits here for ever.
+async fn accept_at(listener: Option<&quinn::Endpoint>) -> Option<quinn::Incoming> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Dial a configured relay at `at` (decision 2026-10-22 (memory), rule 12): one
@@ -4826,7 +4835,7 @@ mod tests {
             vec!["relay".into()],
             node_addr.port(),
         );
-        let (accepts, as_node) = (node_mgr.endpoint(), node_mgr.connect_context());
+        let (accepts, as_node) = (node_mgr.listener().unwrap(), node_mgr.connect_context());
 
         // Every permit held, from four other subnets.
         let permits = std::sync::Arc::new(LargePermits::new(
@@ -5107,7 +5116,7 @@ mod tests {
             vec!["relay".into()],
             node_addr.port(),
         );
-        let (accepts, as_node) = (node_mgr.endpoint(), node_mgr.connect_context());
+        let (accepts, as_node) = (node_mgr.listener().unwrap(), node_mgr.connect_context());
 
         // The relay lists the client by key iff `listed`.
         let relays = if listed {
@@ -5343,7 +5352,7 @@ mod tests {
                     vec!["relay".into()],
                     node_addr.port(),
                 );
-                let (accepts, as_node) = (node_mgr.endpoint(), node_mgr.connect_context());
+                let (accepts, as_node) = (node_mgr.listener().unwrap(), node_mgr.connect_context());
 
                 // One permit, held from another subnet, so the push must wait.
                 let permits = std::sync::Arc::new(LargePermits::new(1));
@@ -6535,16 +6544,18 @@ mod tests {
                 let end = |seed: u8, at: &str| {
                     let id = cordelia_crypto::identity::NodeIdentity::from_seed([seed; 32]);
                     let id = std::sync::Arc::new(id.unwrap());
-                    let end = match at {
-                        "" => transport::create_client_endpoint_for_both(&id).unwrap(),
-                        at => transport::create_endpoint(&id, at.parse().unwrap()).unwrap(),
+                    let end: connection::Sockets = match at {
+                        "" => transport::Dialler::anywhere(&id).unwrap().into(),
+                        at => transport::create_endpoint(&id, at.parse().unwrap())
+                            .unwrap()
+                            .into(),
                     };
                     connection::ConnectionManager::new(id, end, vec![], 9474)
                 };
                 let node = end(41, "");
                 let (relay, stranger) = (end(42, "[::1]:0"), end(43, "127.0.0.1:0"));
                 let accepts = |end: &connection::ConnectionManager| {
-                    let (endpoint, ctx) = (end.endpoint(), end.connect_context());
+                    let (endpoint, ctx) = (end.listener().unwrap(), end.connect_context());
                     tokio::spawn(async move {
                         let mut kept = Vec::new();
                         while let Some(incoming) = endpoint.accept().await {
@@ -6556,7 +6567,7 @@ mod tests {
                 let configured = |key: [u8; 32]| RelayAddr {
                     host: "relay.test:9474".into(),
                     addr: stranger.local_addr().unwrap(),
-                    other: relay.local_addr().ok(),
+                    other: relay.local_addr(),
                     key: Some(key),
                 };
                 let key_of = |end: &connection::ConnectionManager| end.connect_context().public_key;
@@ -7256,13 +7267,11 @@ mod tests {
         };
         let (device, relay) = (identity(1), identity(2));
         for device_dials in [true, false] {
-            // One end has the socket for both, and the other an IPv4 one: the
-            // one for both is the end that is asked.
+            // One end has the socket for both, as a node that listens on
+            // `[::]` has, and the other an IPv4 one: the one for both is the
+            // end that is asked.
             let four = transport::create_endpoint(&relay, "127.0.0.1:0".parse().unwrap()).unwrap();
-            let both = match device_dials {
-                true => transport::create_client_endpoint_for_both(&device).unwrap(),
-                false => transport::create_endpoint(&device, "[::]:0".parse().unwrap()).unwrap(),
-            };
+            let both = transport::create_endpoint(&device, "[::]:0".parse().unwrap()).unwrap();
             let mut asked = connection::ConnectionManager::new(device.clone(), both, vec![], 9474);
             let mut other = connection::ConnectionManager::new(relay.clone(), four, vec![], 9474);
             let port = asked.local_addr().unwrap().port();
@@ -7271,7 +7280,7 @@ mod tests {
                 true => (&mut asked, &mut other, at_other),
                 false => (&mut other, &mut asked, ([127, 0, 0, 1], port).into()),
             };
-            let (endpoint, ctx) = (accepts.endpoint(), accepts.connect_context());
+            let (endpoint, ctx) = (accepts.listener().unwrap(), accepts.connect_context());
             let accepted = tokio::spawn(async move {
                 let incoming = endpoint.accept().await.unwrap();
                 connection::inbound_accept(&ctx, incoming).await.unwrap()
@@ -7489,7 +7498,7 @@ mod tests {
                 ] {
                     // It takes QUIC and TLS, and then holds the connection silent.
                     let host = manager(answers);
-                    let host_end = host.endpoint();
+                    let host_end = host.listener().unwrap();
                     let (says, was_connected) = tokio::sync::oneshot::channel();
                     let held = tokio::spawn(async move {
                         let incoming = host_end.accept().await.unwrap();
@@ -7720,7 +7729,7 @@ mod tests {
         let relay_end = transport::create_endpoint(&relay, here).unwrap();
         let relay_addr = relay_end.local_addr().unwrap();
         let relay_mgr = connection::ConnectionManager::new(relay.clone(), relay_end, vec![], 9474);
-        let (accepts, as_relay) = (relay_mgr.endpoint(), relay_mgr.connect_context());
+        let (accepts, as_relay) = (relay_mgr.listener().unwrap(), relay_mgr.connect_context());
         let accepted = tokio::spawn(async move {
             let incoming = accepts.accept().await.unwrap();
             connection::inbound_accept(&as_relay, incoming)
@@ -7882,7 +7891,7 @@ mod tests {
         let relay_end = transport::create_endpoint(&relay, here).unwrap();
         let relay_addr = relay_end.local_addr().unwrap();
         let relay_mgr = connection::ConnectionManager::new(relay.clone(), relay_end, roles, 9474);
-        let (accepts, as_relay) = (relay_mgr.endpoint(), relay_mgr.connect_context());
+        let (accepts, as_relay) = (relay_mgr.listener().unwrap(), relay_mgr.connect_context());
         let accepted = tokio::spawn(async move {
             let incoming = accepts.accept().await.unwrap();
             connection::inbound_accept(&as_relay, incoming)
@@ -8840,7 +8849,7 @@ mod tests {
             let addr = end.local_addr().unwrap();
             let roles = vec!["relay".to_string()];
             let mgr = connection::ConnectionManager::new(relay.clone(), end, roles, addr.port());
-            let (accepts, as_relay) = (mgr.endpoint(), mgr.connect_context());
+            let (accepts, as_relay) = (mgr.listener().unwrap(), mgr.connect_context());
             let accepted = tokio::spawn(async move {
                 let incoming = accepts.accept().await.unwrap();
                 connection::inbound_accept(&as_relay, incoming)
@@ -9065,17 +9074,17 @@ mod tests {
         let (node_key, relay_key, other_key, impostor_key) = (id(21), id(22), id(23), id(24));
         let node = manager(&node_key);
         let node_addr = node.local_addr().unwrap();
-        let (node_end, node_ctx) = (node.endpoint(), node.connect_context());
+        let (node_end, node_ctx) = (node.listener().unwrap(), node.connect_context());
         // The relay sends with today's send window, so that only what the
         // node lets it send holds it back.
         let relay = manager(&relay_key);
         let relay_addr = relay.local_addr().unwrap();
-        let (relay_end, mut relay_ctx) = (relay.endpoint(), relay.connect_context());
+        let (relay_end, mut relay_ctx) = (relay.listener().unwrap(), relay.connect_context());
         let listed = transport::listed_configs(&relay_key).unwrap();
         relay_end.set_server_config(Some((*listed.server).clone()));
-        relay_ctx
-            .endpoint
-            .set_default_client_config(listed.client_for(None).unwrap().0);
+        let mut dials = relay_end.clone();
+        dials.set_default_client_config(listed.client_for(None).unwrap().0);
+        relay_ctx.sockets = dials.into();
         let relays: RelayAddrs = std::sync::Arc::new(std::sync::RwLock::new(vec![RelayAddr {
             host: "relay.test:9474".into(),
             addr: relay_addr,
@@ -9242,7 +9251,8 @@ mod tests {
                 let at_b = listing(a.local_addr().unwrap(), a_key.public_key());
 
                 let accepting = tokio::spawn({
-                    let (end, ctx, relays) = (a.endpoint(), a.connect_context(), at_a.clone());
+                    let (end, ctx, relays) =
+                        (a.listener().unwrap(), a.connect_context(), at_a.clone());
                     async move {
                         let incoming = end.accept().await.unwrap();
                         accept_incoming(&ctx, incoming, &relays).await

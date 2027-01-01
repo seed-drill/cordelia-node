@@ -1,7 +1,7 @@
 # Decision: a relay has an IPv4 and an IPv6 address
 
 **Date**: 2026-12-31
-**Status**: Accepted, and built with this record.
+**Status**: Accepted, and built with this record. Rules 5 and 6 are amended by decision 2027-01-01: a device has a new socket for each address that it dials, and no socket for both.
 **Cited as**: "decision 2026-12-31, rule 2".
 **Amends**: decision 2026-10-17 §1 (which address of a relay is meant). The rules of decision 2026-10-24 (removal), section 8, do not change. A dial that they count can take twice as long (section 2).
 **Issue**: #485.
@@ -80,9 +80,9 @@ Some networks have IPv6 only. They reach an IPv4 host through NAT64: the network
 - **Rule 3** (`p2p.rs`): `an_address_where_another_relay_is_connected_is_left_out_of_the_dial`, `a_relay_given_no_key_that_shares_an_address_with_a_keyed_one_is_passed_over`, `a_relay_is_busy_where_either_of_its_addresses_is_dialled`, `the_turns_go_by_the_last_try_with_one_dial_at_an_address`, and `a_shared_address_is_not_held_by_one_relay_through_a_wake`. Also `a_connected_relay_is_listed_though_its_name_never_resolved` (`relay_addresses.rs`).
 - **Rule 3, with real processes** (`devices_e2e.rs`): `a_wrong_key_at_a_shared_address_is_said_beside_an_address_of_its_own` and `a_relay_given_no_key_is_passed_over_at_each_address_of_a_keyed_one`.
 - **Rule 4:** `the_names_are_looked_up_again_once_in_half_a_minute` (`p2p.rs`), and the last test with real processes.
-- **Rules 5 and 6:** `one_socket_dials_ipv4_and_ipv6` and `with_no_socket_for_both_a_device_has_the_ipv4_one` (`transport.rs`), and `a_device_dials_ipv4_and_ipv6_unless_it_names_an_address` (`main.rs`). Rule 6 is in the first test of rule 1.
+- **Rules 5 and 6:** see decision 2027-01-01, rule 3. Rule 6 is in the first test of rule 1.
 - **Rule 7:** `a_relay_given_no_key_is_connected_on_a_socket_for_both` (`p2p.rs`), and `the_address_of_a_connection_is_read_where_it_was_kept` (`outbound.rs`), which reads the source of each crate.
 - **Rule 8** (`p2p.rs`): `a_lookup_leaves_a_connected_relays_address_alone`, and `a_relay_whose_name_failed_in_a_lookup_is_dialled_in_a_wake`.
 - **Rule 9:** `a_relays_status_says_the_gravest_of_its_addresses_and_names_each` (`p2p.rs`), and `the_plain_status_says_one_line_for_each_area_when_all_is_well` (`main.rs`).
 
-**What no test shows.** No test ran on a network with NAT64, and none on a Mac. On a socket for both, a Mac does not set "do not fragment" for IPv4, and does not read ECN there (read in `quinn-udp`). No harm of that is known.
+**What no test shows.** No test ran on a network with NAT64, and none on a Mac.

@@ -40,7 +40,7 @@ async fn test_two_node_connect_and_handshake() {
     let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, roles, 9474);
 
     // B accepts in background
-    let ep_b_accept = mgr_b.endpoint();
+    let ep_b_accept = mgr_b.listener().unwrap();
     let ctx_b = mgr_b.connect_context();
     let accept_task = tokio::spawn(async move {
         let incoming = ep_b_accept.accept().await.unwrap();
@@ -154,7 +154,7 @@ async fn test_two_node_reconnect_after_disconnect() {
     let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec!["personal".into()], 9474);
     let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
 
-    let ep_b_accept = mgr_b.endpoint();
+    let ep_b_accept = mgr_b.listener().unwrap();
     let ctx_b = mgr_b.connect_context();
 
     // First connection
@@ -205,7 +205,7 @@ async fn test_two_node_full_lifecycle() {
     let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec!["personal".into()], 9474);
     let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
 
-    let ep_b_accept = mgr_b.endpoint();
+    let ep_b_accept = mgr_b.listener().unwrap();
     let ctx_b = mgr_b.connect_context();
     let accept_task = tokio::spawn(async move {
         let incoming = ep_b_accept.accept().await.unwrap();
@@ -272,7 +272,7 @@ async fn test_chaos_disconnect_during_handshake() {
 
     // B starts accepting -- construct a ConnectContext manually (no mgr needed for error case)
     let ctx_b = connection::ConnectContext {
-        endpoint: ep_b.clone(),
+        sockets: ep_b.clone().into(),
         public_key: id_b.public_key(),
         roles: vec!["personal".into()],
         p2p_port: 9474,
@@ -318,7 +318,7 @@ async fn test_chaos_disconnect_during_sync() {
     let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec!["personal".into()], 9474);
     let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
 
-    let ep_b_accept = mgr_b.endpoint();
+    let ep_b_accept = mgr_b.listener().unwrap();
     let ctx_b = mgr_b.connect_context();
     let accept_task = tokio::spawn(async move {
         let incoming = ep_b_accept.accept().await.unwrap();
@@ -391,7 +391,7 @@ async fn test_stress_concurrent_streams() {
     let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec!["personal".into()], 9474);
     let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
 
-    let ep_b_accept = mgr_b.endpoint();
+    let ep_b_accept = mgr_b.listener().unwrap();
     let ctx_b = mgr_b.connect_context();
     let accept_task = tokio::spawn(async move {
         let incoming = ep_b_accept.accept().await.unwrap();
@@ -476,7 +476,7 @@ async fn test_incoming_handshake_timeout() {
     let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec!["personal".into()], 9474);
     let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
 
-    let ep_b_accept = mgr_b.endpoint();
+    let ep_b_accept = mgr_b.listener().unwrap();
     let ctx_b = mgr_b.connect_context();
 
     // A connects normally (QUIC + app handshake)
@@ -575,7 +575,7 @@ async fn test_shutdown_and_wait() {
     let mut mgr_a = ConnectionManager::new(id_a.clone(), ep_a, vec!["personal".into()], 9474);
     let mut mgr_b = ConnectionManager::new(id_b.clone(), ep_b, vec!["personal".into()], 9474);
 
-    let ep_b_accept = mgr_b.endpoint();
+    let ep_b_accept = mgr_b.listener().unwrap();
     let ctx_b = mgr_b.connect_context();
     let accept_task = tokio::spawn(async move {
         let incoming = ep_b_accept.accept().await.unwrap();
