@@ -284,7 +284,13 @@ mod tests {
         for file in &files {
             let source = std::fs::read_to_string(file).unwrap();
             let named = file.strip_prefix(crates).unwrap().display().to_string();
-            for (n, line) in lines_calling(&source, &["remote_address("]) {
+            // By its name alone: it can be handed on as a function, with no
+            // bracket. `remote_address_validated` is another.
+            for (n, line) in lines_calling(&source, &["remote_address"]) {
+                let line = line.replace("remote_address_validated", "");
+                if !line.contains("remote_address") {
+                    continue;
+                }
                 let arrives = line.contains("incoming.remote_address()");
                 read.push((named.clone(), within(&source, n), arrives));
             }

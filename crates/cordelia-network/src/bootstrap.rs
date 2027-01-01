@@ -49,6 +49,11 @@ impl RelayAddr {
     pub fn is_at(&self, addr: SocketAddr) -> bool {
         self.addresses().any(|at| at == addr)
     }
+
+    /// Whether any address of its own is one of `other`'s.
+    pub fn shares_an_address(&self, other: &RelayAddr) -> bool {
+        self.addresses().any(|at| other.is_at(at))
+    }
 }
 
 /// The key of a default relay, by the name it is dialled at.
@@ -199,15 +204,10 @@ pub fn sharing_an_address(resolved: &[RelayAddr]) -> Vec<(&str, &str)> {
         .iter()
         .enumerate()
         .filter_map(|(at, relay)| {
-            let first = resolved[..at].iter().find(|r| share_an_address(r, relay))?;
+            let first = resolved[..at].iter().find(|r| r.shares_an_address(relay))?;
             Some((relay.host.as_str(), first.host.as_str()))
         })
         .collect()
-}
-
-/// Whether any address of one is an address of the other.
-fn share_an_address(one: &RelayAddr, other: &RelayAddr) -> bool {
-    one.addresses().any(|at| other.is_at(at))
 }
 
 /// The relays among `resolved` given no key with an address that is that of a
@@ -221,7 +221,7 @@ pub fn keyless_at_keyed(resolved: &[RelayAddr]) -> Vec<(&str, &str)> {
         .filter_map(|relay| {
             let keyed = resolved
                 .iter()
-                .find(|r| r.key.is_some() && share_an_address(r, relay))?;
+                .find(|r| r.key.is_some() && r.shares_an_address(relay))?;
             Some((relay.host.as_str(), keyed.host.as_str()))
         })
         .collect()

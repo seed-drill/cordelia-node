@@ -15,7 +15,7 @@ use cordelia_core::protocol::BOOTNODE_RESOLVE_RETRY_SECS;
 use cordelia_network::bootstrap::RelayAddr;
 use cordelia_network::connection::{ConnectionError, ConnectionManager};
 
-use super::{DialEnd, TriedRelay, key_at, keyed_relay_at, tried_relay};
+use super::{DialEnd, TriedRelay, keyed_relay_beside, tried_relay};
 
 /// The relays a node was configured with, resolved to addresses. The P2P
 /// loop dials each one that is not connected;
@@ -35,7 +35,8 @@ pub type RelayAddrs = std::sync::Arc<std::sync::RwLock<Addresses>>;
 ///   lookup leaves that address alone (rule 8).
 ///
 /// Whoever changes one of the three has the list worked out again, so a
-/// lookup merges what it found before it compares.
+/// lookup merges what it found before it compares. **A relay stays in the list
+/// where a lookup of its name fails** (rule 8), at the addresses that it had.
 #[derive(Debug, Default)]
 pub struct Addresses {
     list: Vec<RelayAddr>,
@@ -71,14 +72,18 @@ impl Addresses {
 
     /// Work the list out again. Returns whether it changed.
     fn work_out(&mut self) -> bool {
-        let found = self.found.iter().map(|relay| self.in_order(relay));
-        let mut list: Vec<RelayAddr> = found.collect();
-        // A relay that is connected keeps its address where a lookup of its
-        // name failed.
-        for relay in &self.list {
+        // A relay keeps its addresses where a lookup of its name failed. Names
+        // are looked up as a network comes back, when one can fail that
+        // resolves a moment later. Dropped, the relay would be dialled by
+        // nobody until the next lookup, five minutes on, and a wake would not
+        // wait for it. So the relays of the list stay, in their order, and
+        // those found for the first time come after them.
+        let mut list: Vec<RelayAddr> = Vec::with_capacity(self.list.len());
+        for relay in self.list.iter().chain(&self.found) {
             let id = tried_relay(relay);
-            if self.connected.contains(&id) && !list.iter().any(|kept| tried_relay(kept) == id) {
-                list.push(relay.clone());
+            if !list.iter().any(|kept| tried_relay(kept) == id) {
+                let found = self.found.iter().find(|found| tried_relay(found) == id);
+                list.push(self.in_order(found.unwrap_or(relay)));
             }
         }
         let changed = list != self.list;
@@ -165,9 +170,9 @@ impl Addresses {
 
 /// Tell `relay_addrs` where each relay of `set_up` is connected now
 /// ([`Addresses::connected`]): one given a key by that key, and one given none
-/// where a connection is open at one of its addresses and is not a keyed
-/// relay's ([`keyed_relay_at`]). A device does so at each tick of the dial
-/// loop, and when a connection is made.
+/// where a connection is open at one of its addresses, but for one that is at
+/// a keyed relay's place ([`keyed_relay_beside`]). A device does so at each
+/// tick of the dial loop, and when a connection is made.
 ///
 /// Not a relay: it has one address for each name, and a peer that dials it
 /// comes from one that no lookup need give.
@@ -180,8 +185,10 @@ pub(super) fn note_connections(
     addresses.connected(|relays, relay| match relay.key {
         Some(key) => conn_mgr.made_at(&cordelia_core::NodeId(key)),
         None => relay.addresses().find(|at| {
-            let key = key_at(conn_mgr, *at);
-            key.is_some() && keyed_relay_at(set_up, relays, *at, key).is_none()
+            let peer = conn_mgr.peer_at(*at);
+            peer.is_some_and(|peer| {
+                keyed_relay_beside(set_up, relays, relay, Some(peer.0)).is_none()
+            })
         }),
     });
 }
@@ -191,23 +198,28 @@ pub(super) fn note_connections(
 /// open** (rule 3). Only one key answers at an address. A relay is passed
 /// over where none is left.
 ///
-/// A relay given no key is not dialled at any address of a connected relay
-/// that was given one, wherever that one is connected: it is at that relay's
-/// place there (decision 2026-10-17 §1). A second connection to that relay
-/// would only take the place of the first.
+/// **A relay given no key that is beside a connected relay given one
+/// ([`is_beside`]) is dialled nowhere:** it is passed over. At the shared
+/// address, and mostly at its other one, that relay answers, and a second
+/// connection to it would take the place of the first.
 pub(super) fn to_dial(
     relays: &[RelayAddr],
     relay: &RelayAddr,
     connected: &dyn Fn(&RelayAddr) -> bool,
 ) -> Vec<SocketAddr> {
-    let taken = |at: SocketAddr| {
-        relays.iter().any(|other| {
-            let there =
-                other.addr == at || relay.key.is_none() && other.key.is_some() && other.is_at(at);
-            there && connected(other)
-        })
-    };
-    relay.addresses().filter(|at| !taken(*at)).collect()
+    let connected = || relays.iter().filter(|other| connected(other));
+    if connected().any(|other| is_beside(relay, other)) {
+        return Vec::new();
+    }
+    let taken = |at: &SocketAddr| connected().any(|other| other.addr == *at);
+    relay.addresses().filter(|at| !taken(at)).collect()
+}
+
+/// Whether `relay`, given no key, is at the place of `other`, given one
+/// (decision 2026-10-17 §1): **they share any address.** So the dial loop and
+/// the status judge it, and the log warns of it by the same.
+pub(super) fn is_beside(relay: &RelayAddr, other: &RelayAddr) -> bool {
+    relay.key.is_none() && other.key.is_some() && relay.shares_an_address(other)
 }
 
 /// How a dial at one address ended with no connection: the address, why as an
@@ -381,9 +393,9 @@ mod tests {
 
     /// **The address where a relay last connected is tried first** (decision
     /// 2026-12-31, rule 1). IPv4 is until then. A connection that did not last
-    /// puts the other one first. It is kept by the relay's name and key: a
-    /// lookup in which the name fails does not lose it, and neither does the
-    /// end of the connection.
+    /// puts the other one first. Neither the end of the connection loses it
+    /// nor a lookup in which the name fails: **the relay keeps its addresses
+    /// then** (rule 8), and a connection that did not last turns them still.
     #[test]
     fn the_address_where_a_relay_last_connected_is_first() {
         let both = found("a.example", &[FOUR, SIX]);
@@ -401,9 +413,13 @@ mod tests {
         // The connection ends, and the name fails once.
         connects(&mut addresses, None);
         assert_eq!(order(&addresses, "a.example"), [SIX, FOUR]);
-        assert!(addresses.found(vec![another.clone()]));
-        assert!(order(&addresses, "a.example").is_empty());
-        assert!(addresses.found(vec![both.clone(), another.clone()]));
+        addresses.found(vec![another.clone()]);
+        assert_eq!(order(&addresses, "a.example"), [SIX, FOUR]);
+        addresses.did_not_last(&id);
+        assert_eq!(order(&addresses, "a.example"), [FOUR, SIX]);
+        connects(&mut addresses, Some(SIX));
+        connects(&mut addresses, None);
+        addresses.found(vec![both.clone(), another.clone()]);
         assert_eq!(order(&addresses, "a.example"), [SIX, FOUR]);
         // One that did not last, and then one that did.
         addresses.did_not_last(&id);

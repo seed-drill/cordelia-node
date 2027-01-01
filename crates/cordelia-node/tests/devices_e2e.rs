@@ -4260,18 +4260,20 @@ async fn a_relay_given_no_key_at_another_relays_address_is_counted_as_its_own() 
     a_relay_given_no_key_is_its_own("localhost").await;
 }
 
-/// So it is where the one given none has an IPv6 address besides, where
-/// nothing answers (decision 2026-12-31, rule 3): it is dialled there, and what
-/// to do is said all the same.
+/// So it is where the name of the one given none has an IPv6 address besides,
+/// at which the same relay answers (decision 2026-12-31, rule 3). It is passed
+/// over there too: a second connection to the relay would have it close the
+/// first. The relay still took one connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_relay_given_no_key_is_counted_as_its_own_beside_an_address_of_its_own() {
+async fn a_relay_given_no_key_is_passed_over_at_each_address_of_a_keyed_one() {
     a_relay_given_no_key_is_its_own(name_of_both()).await;
 }
 
-/// A relay given its key, and at its address one given none, under the name
-/// `named`.
+/// A relay given its key, by its IPv4 address, and one given none under the
+/// name `named`. The relay answers at every address of this machine.
 async fn a_relay_given_no_key_is_its_own(named: &str) {
     let mut relay = node("relay", "relay", None);
+    relay.listens_at("[::]");
     relay.start();
     wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
     let keyed = format!("127.0.0.1:{}", relay.p2p);
@@ -4407,6 +4409,81 @@ fn a_device_reaches_a_relay_that_answers_by_ipv6_alone() {
         });
         assert_eq!(dialled(&four, &six), 1);
     }
+}
+
+/// **A relay whose name fails in a lookup keeps its addresses** (decision
+/// 2026-12-31, rule 8; the review of its build, finding 1). Both relays go
+/// away. A dial fails with no relay connected, so the device looks the names up
+/// again, and the name of the first fails: a network that is half back. Then
+/// both are up, and each is connected within seconds, though that name fails
+/// still. Left out of the list, the first would be dialled again only once the
+/// names are looked up next, five minutes later.
+#[test]
+fn a_relay_whose_name_fails_as_the_network_comes_back_is_connected_in_seconds() {
+    let Some(alias) = Alias::resolving() else {
+        return;
+    };
+    let (mut first, mut second) = (relay_started(), relay_started());
+    let at = |relay: &Node| format!("127.0.0.1:{}", relay.p2p);
+    let mut device = node_with_relays(
+        "laptop",
+        "personal",
+        &[
+            (at(&first), Some(key_of(&first))),
+            (at(&second), Some(key_of(&second))),
+        ],
+    );
+    let named = alias.names(&device, first.p2p);
+    alias.start(&mut device);
+    let both_up = |device: &Node| {
+        let listed = listed_relays(device);
+        let up = listed.len() == 2 && listed.iter().all(|(_, state)| state == "connected");
+        up.then_some(())
+    };
+    let all = [&first, &second, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    wait_for("both relays are connected", &all, 60, || both_up(&device));
+
+    alias.resolves(false);
+    first.stop();
+    second.stop();
+    wait_for("a lookup of the name failed", &[&device], 120, || {
+        let log = without_colour(&std::fs::read_to_string(device.log()).unwrap());
+        let failed = |line: &str| {
+            line.contains("relay name did not resolve") && line.contains(&format!("host={named} "))
+        };
+        log.lines().any(failed).then_some(())
+    });
+    first.start();
+    second.start();
+    let all = [&first, &second, &device];
+    wait_for("both relays are connected again", &all, 60, || {
+        both_up(&device)
+    });
+}
+
+/// **A relay's own dials keep one address for each name** (decision
+/// 2026-12-31, section 2), also where its socket takes IPv4 and IPv6: a relay
+/// that it lists by a name with both is dialled at the IPv4 one.
+#[test]
+fn a_relays_own_dials_keep_one_address() {
+    let first = relay_started();
+    let named = format!("{}:{}", name_of_both(), first.p2p);
+    let mut second = node_with_relays("relay2", "relay", &[(named.clone(), Some(key_of(&first)))]);
+    second.listens_at("[::]");
+    second.start();
+    let all = [&first, &second];
+    wait_for("the second relay is healthy", &all, 30, || healthy(&second));
+    wait_for("the relays are connected", &all, 60, || {
+        has_hot_peer(&second)
+    });
+    let log = without_colour(&std::fs::read_to_string(second.log()).unwrap());
+    let found: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("relay addresses updated addrs="))
+        .map(|(_, addrs)| addrs)
+        .collect();
+    assert_eq!(found, [format!("[\"{named}=127.0.0.1:{}\"]", first.p2p)]);
 }
 
 /// **An address that connects and drops at once is not kept** (decision

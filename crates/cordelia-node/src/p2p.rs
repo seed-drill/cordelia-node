@@ -17,7 +17,7 @@ mod relay_turns;
 pub use relay_addresses::RelayAddrs;
 use relay_addresses::{
     ANOTHER_KEY_THERE, CLOSED_THERE, Dial, Dialling, Ended, TIMED_OUT_THERE, each_address_says,
-    ended_by, keys_to_answer, note_connections, to_dial,
+    ended_by, is_beside, keys_to_answer, note_connections, to_dial,
 };
 
 /// Governor events sent from spawned tasks back to the p2p_loop.
@@ -781,8 +781,7 @@ pub async fn p2p_loop(
     // connections there are then.
     {
         let none: Vec<Option<NodeId>> = vec![None; relays_set_up.len()];
-        let addrs: Vec<Vec<std::net::SocketAddr>> = vec![Vec::new(); relays_set_up.len()];
-        let one = one_relay_each(&relays_set_up, &none, &addrs, &|_| None);
+        let one = one_relay_each(&relays_set_up, &none, &[], &|_| None);
         let counted = one
             .iter()
             .filter(|one| !matches!(one, OneRelay::SameAs(_)))
@@ -1232,11 +1231,7 @@ pub async fn p2p_loop(
                     note_connections(&relay_addrs, &relays_set_up, &conn_mgr);
                 }
                 let relays = relay_addrs.read().map(|r| r.to_vec()).unwrap_or_default();
-                let mut did_not_last = Vec::new();
                 let now = std::time::Instant::now();
-                let settled = std::time::Duration::from_secs(p2p_gov_tick_secs.max(1));
-                with_tick(&relays_set_up, &relays, &conn_mgr, |at| {
-                let any_connected = any_connected_as_itself(at);
                 // A relay that came to lack the change is dialled within
                 // BACKOFF_BASE_SECS, whatever wait was set (rule 3).
                 if let Some(reach) = &reach {
@@ -1251,45 +1246,28 @@ pub async fn p2p_loop(
                         wake_dials.woke(&relays, now);
                     }
                 }
-                for relay in &relays {
-                    wake_dials.cut(&mut relay_tries, relay, now);
-                    let tick = Tick {
-                        now,
-                        settled,
-                        secs: p2p_gov_tick_secs,
-                        any_connected,
-                        busy: is_busy(relay, &in_flight, &dialling),
-                    };
-                    let turn = relay_turn(
+                let turns = with_tick(&relays_set_up, &relays, &conn_mgr, |at| {
+                    relay_turns(
                         &mut relay_tries,
-                        &mut dialling,
-                        (at, relay),
-                        tick,
+                        (&mut dialling, &mut in_flight),
+                        &mut wake_dials,
+                        at,
+                        (now, p2p_gov_tick_secs),
                         reach.as_deref(),
-                    );
-                    let tried = match turn {
-                        Turn::Dials(tried) => tried,
-                        Turn::DidNotLast => {
-                            did_not_last.push(tried_relay(relay));
-                            continue;
-                        }
-                        Turn::Waits => continue,
-                    };
-                    wake_dials.dialled(relay);
-                    in_flight.extend(&tried);
+                    )
+                });
+                for (relay, tried) in turns.dials {
                     let ctx = connect_ctx.clone();
                     let tx = connect_tx.clone();
-                    let relay = relay.clone();
                     let keys = keys_to_answer(&relays, &relay);
                     tracing::debug!(relay = %relay.host, at = ?tried, "dialling relay");
                     tokio::spawn(async move {
                         let _ = tx.send(dial_configured(&ctx, &relay, &tried, keys.as_deref()).await);
                     });
                 }
-                });
-                if !did_not_last.is_empty() {
+                if !turns.did_not_last.is_empty() {
                     let mut addresses = relay_addrs.write().unwrap_or_else(|e| e.into_inner());
-                    for relay in &did_not_last {
+                    for relay in &turns.did_not_last {
                         addresses.did_not_last(relay);
                     }
                 }
@@ -1859,7 +1837,7 @@ fn addresses_found(
 ///   given another is shown with the wrong key.
 /// - A relay given no key at the address of one given a key: it is never
 ///   taken for that relay, and what to do.
-/// - Two relays given no key: they are two relays on one connection,
+/// - Two relays given no key: they can be two relays on one connection,
 ///   never counted as one, and what to do.
 fn address_warnings(resolved: &[cordelia_network::bootstrap::RelayAddr]) -> Vec<String> {
     use cordelia_network::bootstrap::{keyless_at_keyed, sharing_an_address};
@@ -1876,9 +1854,9 @@ fn address_warnings(resolved: &[cordelia_network::bootstrap::RelayAddr]) -> Vec<
                  a relay given another key is shown with the wrong key"
             )),
             (true, true) => said.push(format!(
-                "{relay} and {first} are given no key, and resolve to one address: they are two \
-                 relays on one connection, never counted as one, so this device never says that \
-                 it has sent what it carried. Give the one name only"
+                "{relay} and {first} are given no key, and resolve to one address: they can be \
+                 two relays on one connection, never counted as one, and then this device never \
+                 says that it has sent what it carried. Give the one name only"
             )),
             _ => {}
         }
@@ -2095,6 +2073,66 @@ struct AtTick<'a> {
     relays: &'a [cordelia_network::bootstrap::RelayAddr],
     connected: &'a dyn Fn(&cordelia_network::bootstrap::RelayAddr) -> bool,
     key_at: &'a dyn Fn(std::net::SocketAddr) -> Option<[u8; 32]>,
+}
+
+/// What came of the turns of a node's relays at a tick of the dial loop.
+#[derive(Debug, Default)]
+struct Turns {
+    /// The relays that are dialled now, each at these addresses in this order.
+    dials: Vec<(
+        cordelia_network::bootstrap::RelayAddr,
+        Vec<std::net::SocketAddr>,
+    )>,
+    /// Those whose connection did not last ([`Turn::DidNotLast`]).
+    did_not_last: Vec<TriedRelay>,
+}
+
+/// The turn of each relay of `at` at a tick of the dial loop, at `now`, with
+/// the governor's tick of `secs` seconds ([`relay_turn`]). A dial that begins
+/// is in `dialling`, its addresses are in `in_flight`, and the wake owes the
+/// relay nothing more.
+///
+/// **The relay that was tried the longest ago has its turn first,** and one
+/// that was never tried before all (decision 2026-12-31, rule 3). Two relays
+/// that share an address wait for each other, since there is one dial at an
+/// address at a time. In the order of the configuration, the first of them
+/// would hold the address at each turn: in a key's rotation, the entry with
+/// the old key would hold back the one with the new, through a wake too.
+fn relay_turns(
+    tries: &mut std::collections::HashMap<TriedRelay, RelayTry>,
+    (dialling, in_flight): (
+        &mut Dialling,
+        &mut std::collections::HashSet<std::net::SocketAddr>,
+    ),
+    wake: &mut WakeDials,
+    at: &AtTick,
+    (now, secs): (std::time::Instant, u64),
+    reach: Option<&cordelia_node::device_entries::Reach>,
+) -> Turns {
+    let any_connected = any_connected_as_itself(at);
+    let mut in_turn: Vec<_> = at.relays.iter().collect();
+    in_turn.sort_by_key(|relay| tries.get(&tried_relay(relay)).and_then(|t| t.last_tried));
+    let mut turns = Turns::default();
+    for relay in in_turn {
+        wake.cut(tries, relay, now);
+        let tick = Tick {
+            now,
+            settled: std::time::Duration::from_secs(secs.max(1)),
+            secs,
+            any_connected,
+            busy: is_busy(relay, in_flight, dialling),
+        };
+        match relay_turn(tries, dialling, (at, relay), tick, reach) {
+            Turn::Dials(tried) => {
+                wake.dialled(relay);
+                in_flight.extend(&tried);
+                turns.dials.push((relay.clone(), tried));
+            }
+            Turn::DidNotLast => turns.did_not_last.push(tried_relay(relay)),
+            Turn::Waits => {}
+        }
+    }
+    turns
 }
 
 /// The turn of `relay` at a tick of the dial loop. A relay connected in its
@@ -2359,7 +2397,7 @@ impl Failure {
 /// person must act on is not hidden by an address that only timed out.
 ///
 /// An address that was left out ([`to_dial`]) has a connection of another
-/// relay open: another key answers there.
+/// relay open: another key than the one that `relay` was given answers there.
 fn failure_of(
     (set_up, relays): (
         &[cordelia_network::bootstrap::Relay],
@@ -2395,10 +2433,7 @@ fn failure_of(
                     _ => error.clone(),
                 }
             }
-            None if relay.key.is_none() => match keyed_relay_at(set_up, relays, *at, None) {
-                Some(other) => return Failure::of_none(no_key_at(&set_up[other].host)),
-                None => continue,
-            },
+            None if relay.key.is_none() => continue,
             None => {
                 failure.wrong_key = true;
                 ANOTHER_KEY_THERE.to_string()
@@ -2595,7 +2630,7 @@ fn governor_for(
 ///   those given none, but for one at a keyed relay's place;
 /// - each that was given another key failed its own handshake, and is
 ///   shown with the wrong key;
-/// - each given no key at a keyed relay's place ([`keyed_relay_at`]) is
+/// - each given no key at a keyed relay's place ([`keyed_relay_beside`]) is
 ///   not reached by it, and is given with the name of that relay: the
 ///   connection is not its own.
 ///
@@ -2616,7 +2651,7 @@ fn answered_at(
         match relay.key {
             Some(key) if key == *answered => answers.push(relay.clone()),
             Some(_) => refused.push(relay.clone()),
-            None => match keyed_relay_at(set_up, relays, addr, Some(*answered)) {
+            None => match keyed_relay_beside(set_up, relays, relay, Some(*answered)) {
                 Some(other) => passed.push((relay.clone(), set_up[other].host.clone())),
                 None => answers.push(relay.clone()),
             },
@@ -2625,23 +2660,27 @@ fn answered_at(
     (answers, refused, passed)
 }
 
-/// The relay of `set_up` given a key at whose place a relay given no key
-/// at `addr` is (decision 2026-10-17 §1): the first whose name resolves
-/// to `addr`, among `resolved`, or whose key is `answered`, the key that
-/// answers on the connection at `addr`. A relay given no key is never
+/// The relay of `set_up` given a key at whose place `relay`, given no key,
+/// is (decision 2026-10-17 §1): the first whose name resolves to **any**
+/// address of `relay`'s, among `resolved` ([`is_beside`]), or whose key is
+/// `answered`, the key that answers on a connection at an address of
+/// `relay`'s. A relay given no key is never
 /// taken for such a relay. Only a relay given a key is one: two names
 /// given no key at one address are two relays on the one connection.
-fn keyed_relay_at(
+fn keyed_relay_beside(
     set_up: &[cordelia_network::bootstrap::Relay],
     resolved: &[cordelia_network::bootstrap::RelayAddr],
-    addr: std::net::SocketAddr,
+    relay: &cordelia_network::bootstrap::RelayAddr,
     answered: Option<[u8; 32]>,
 ) -> Option<usize> {
-    set_up.iter().position(|relay| {
-        relay.key.is_some_and(|key| {
+    if relay.key.is_some() {
+        return None;
+    }
+    set_up.iter().position(|keyed| {
+        keyed.key.is_some_and(|key| {
             answered == Some(key)
-                || resolved.iter().any(|resolved| {
-                    resolved.host == relay.host && resolved.key == relay.key && resolved.is_at(addr)
+                || resolved.iter().any(|other| {
+                    other.host == keyed.host && other.key == keyed.key && is_beside(relay, other)
                 })
         })
     })
@@ -2890,8 +2929,9 @@ enum OneRelay {
     /// key, or none. It is listed as that, and nothing else.
     SameAs(usize),
     /// A relay given no key at the place of the relay given a key at this
-    /// place, by each address of its own: its name resolves to that relay's
-    /// address, or that relay's key answers on the connection at its own. No
+    /// place, by any address of its own: its name resolves to an address of
+    /// that relay's, or that relay's key answers on the connection at its
+    /// own. No
     /// connection answers for it by its own name. It is listed as
     /// unreachable, never as connected, and counted as a relay out of reach
     /// is, with no connection.
@@ -2905,32 +2945,34 @@ enum OneRelay {
 /// Which of the relays in `set_up` are one relay (decision 2026-10-17
 /// §1). `peers` is, for each, the peer whose connection reaches it, where
 /// one does: by its key, or for a relay given none by its address.
-/// `addrs` is the addresses that its name resolves to, none where it does
-/// not, and `at` the address of a peer's connection.
+/// `resolved` is the relays whose names resolve, and `at` the address of a
+/// peer's connection.
 ///
 /// - A relay given the same key as one before it, or the same name and no
 ///   key twice, is the same relay as that one: the first in the
 ///   configuration is the one counted. Only the configuration makes two
 ///   relays one: a connection that answers for both does not.
-/// - A relay given no key, whose name resolves to the address of a relay
+/// - A relay given no key, whose name resolves to any address of a relay
 ///   of `set_up` given a key, or whose connection that relay's key
 ///   answers, is a relay of its own that no connection reaches
-///   ([`OneRelay::KeylessAt`]): one connection there cannot tell which
+///   ([`OneRelay::KeylessAt`], [`keyed_relay_beside`]): one connection
+///   there cannot tell which
 ///   name it answers for. Two names given no key at one address are two
 ///   relays on the one connection, whichever key answers there, but for a
 ///   key given to a relay.
-/// - A relay that no connection reaches, at the address of a connection
-///   that reaches another relay, is one that another key answers for
-///   there: only one key answers at an address.
-/// - Every other relay is a relay of its own, reached or not. **So is one with
-///   two addresses where one of them is its own** (decision 2026-12-31, rule
-///   3): it is dialled there.
+/// - A relay that no connection reaches, with another relay's connection
+///   open at each address of its own, is one that another key answers for
+///   there: only one key answers at an address. One with an address where
+///   none is open is dialled there (decision 2026-12-31, rule 3), and is no
+///   such relay.
+/// - Every other relay is a relay of its own, reached or not.
 fn one_relay_each(
     set_up: &[cordelia_network::bootstrap::Relay],
     peers: &[Option<NodeId>],
-    addrs: &[Vec<std::net::SocketAddr>],
+    resolved: &[cordelia_network::bootstrap::RelayAddr],
     at: &dyn Fn(&NodeId) -> Option<std::net::SocketAddr>,
 ) -> Vec<OneRelay> {
+    let listed = |i: usize| listed_as(resolved, &set_up[i]);
     let mut one = vec![OneRelay::Itself; set_up.len()];
     let named_alike = |i: usize, j: usize| set_up[i].host == set_up[j].host;
     for i in 0..set_up.len() {
@@ -2948,17 +2990,9 @@ fn one_relay_each(
         if one[i] != OneRelay::Itself || set_up[i].key.is_some() {
             continue;
         }
-        // The keyed relay whose place each address of its own is.
-        let place = |addr: &std::net::SocketAddr| {
-            (0..set_up.len()).find(|&j| {
-                set_up[j].key.is_some_and(|key| {
-                    let answers = peers[i].as_ref().filter(|peer| peer.0 == key);
-                    addrs[j].contains(addr) || answers.and_then(at) == Some(*addr)
-                })
-            })
-        };
-        let places: Option<Vec<usize>> = addrs[i].iter().map(place).collect();
-        if let Some(j) = places.and_then(|places| places.first().copied()) {
+        let answered = peers[i].as_ref().map(|peer| peer.0);
+        let beside = |relay| keyed_relay_beside(set_up, resolved, relay, answered);
+        if let Some(j) = listed(i).and_then(beside) {
             one[i] = OneRelay::KeylessAt(j);
         }
     }
@@ -2966,14 +3000,13 @@ fn one_relay_each(
         if one[i] != OneRelay::Itself || peers[i].is_some() {
             continue;
         }
-        let answered = |addr: &std::net::SocketAddr| {
+        let answered = |addr: std::net::SocketAddr| {
             (0..set_up.len()).find(|&j| {
-                j != i
-                    && one[j] == OneRelay::Itself
-                    && peers[j].as_ref().and_then(at) == Some(*addr)
+                j != i && one[j] == OneRelay::Itself && peers[j].as_ref().and_then(at) == Some(addr)
             })
         };
-        let answered: Option<Vec<usize>> = addrs[i].iter().map(answered).collect();
+        let addresses = listed(i).into_iter().flat_map(|relay| relay.addresses());
+        let answered: Option<Vec<usize>> = addresses.map(answered).collect();
         if let Some(j) = answered.and_then(|answered| answered.first().copied()) {
             one[i] = OneRelay::WrongKeyAt(j);
         }
@@ -2981,46 +3014,41 @@ fn one_relay_each(
     one
 }
 
+/// `relay` of the configuration among `resolved`, the relays whose names
+/// resolve: it is found by its name and its key.
+fn listed_as<'a>(
+    resolved: &'a [cordelia_network::bootstrap::RelayAddr],
+    relay: &cordelia_network::bootstrap::Relay,
+) -> Option<&'a cordelia_network::bootstrap::RelayAddr> {
+    resolved
+        .iter()
+        .find(|resolved| resolved.host == relay.host && resolved.key == relay.key)
+}
+
 /// [`one_relay_each`] now: for each relay in `set_up`, the peer whose
-/// connection reaches it, and what it is among the others. A relay is
-/// found among `resolved` by its name and its key.
+/// connection reaches it, and what it is among the others.
 fn one_relay_each_now(
     set_up: &[cordelia_network::bootstrap::Relay],
     resolved: &[cordelia_network::bootstrap::RelayAddr],
     conn_mgr: &cordelia_network::connection::ConnectionManager,
 ) -> (Vec<Option<NodeId>>, Vec<OneRelay>) {
-    let addrs: Vec<Vec<std::net::SocketAddr>> = set_up
-        .iter()
-        .map(|relay| {
-            let found = resolved
-                .iter()
-                .find(|resolved| resolved.host == relay.host && resolved.key == relay.key);
-            found.map_or(Vec::new(), |resolved| resolved.addresses().collect())
-        })
-        .collect();
     // A relay given no key is connected at its first address
     // ([`note_connections`]).
     let peers: Vec<Option<NodeId>> = set_up
         .iter()
-        .zip(&addrs)
-        .map(|(relay, addrs)| match relay.key {
+        .map(|relay| match relay.key {
             Some(key) => conn_mgr.get_connection(&NodeId(key)).map(|_| NodeId(key)),
-            None => addrs.first().and_then(|addr| conn_mgr.peer_at(*addr)),
+            None => listed_as(resolved, relay).and_then(|relay| conn_mgr.peer_at(relay.addr)),
         })
         .collect();
     let at = |peer: &NodeId| conn_mgr.made_at(peer);
-    let one = one_relay_each(set_up, &peers, &addrs, &at);
+    let one = one_relay_each(set_up, &peers, resolved, &at);
     // A relay given no key at another's address is reached by no
     // connection there.
-    let peers = set_up
-        .iter()
-        .zip(peers)
-        .map(|(relay, peer)| {
-            peer.filter(|peer| {
-                let theirs = || keyed_relay_at(set_up, resolved, at(peer)?, Some(peer.0));
-                relay.key.is_some() || theirs().is_none()
-            })
-        })
+    let peers = peers
+        .into_iter()
+        .zip(&one)
+        .map(|(peer, one)| peer.filter(|_| !matches!(one, OneRelay::KeylessAt(_))))
         .collect();
     (peers, one)
 }
@@ -3114,17 +3142,19 @@ fn any_connected_as_itself(at: &AtTick) -> bool {
 
 /// Whether `relay`, one of `at.relays`, is connected in its own right:
 /// a connection reaches it ([`relay_connected`]), and, for a relay given
-/// no key, it is not at a keyed relay's place ([`keyed_relay_at`]: that
-/// relay's name resolves to its address, or that relay's key answers on
-/// the connection there). Such a relay is not (decision 2026-10-17 §1):
+/// no key, it is not at a keyed relay's place ([`keyed_relay_beside`]: that
+/// relay's name resolves to an address of its own, or that relay's key
+/// answers on a connection there). Such a relay is not (decision 2026-10-17 §1):
 /// the connection is not known to answer for it by its own name. The
 /// dial loop passes it over while that connection is open
 /// ([`passed_over`]), each tick a failed attempt at it, so it comes to be
 /// out of reach (decision 2026-10-19 §1). Two names given no key at one
 /// address are each connected on the one connection.
 fn connected_as_itself(at: &AtTick, relay: &cordelia_network::bootstrap::RelayAddr) -> bool {
-    let at_a_keyed = relay.key.is_none()
-        && keyed_relay_at(at.set_up, at.relays, relay.addr, (at.key_at)(relay.addr)).is_some();
+    let beside = |answered| keyed_relay_beside(at.set_up, at.relays, relay, answered);
+    let at_a_keyed = relay
+        .addresses()
+        .any(|addr| beside((at.key_at)(addr)).is_some());
     !at_a_keyed && (at.connected)(relay)
 }
 
@@ -3242,10 +3272,7 @@ fn relay_snapshots(
                     connection: None,
                 };
             }
-            let found = resolved
-                .iter()
-                .find(|relay| relay.host == named.host && relay.key == named.key);
-            let Some(relay) = found else {
+            let Some(relay) = listed_as(resolved, named) else {
                 return cordelia_api::state::RelaySnapshot {
                     host: named.host.clone(),
                     key: key_of(named.key),
@@ -3269,11 +3296,7 @@ fn relay_snapshots(
             };
             let passed_over =
                 keyless_at.is_some() && to_dial(resolved, relay, connected).is_empty();
-            // So is one with an address of its own beside: the connection at
-            // the other is that relay's, and not its own.
-            let theirs =
-                relay.key.is_none() && keyed_relay_at(set_up, resolved, relay.addr, None).is_some();
-            let connected = !wrong_key_at && !theirs && keyless_at.is_none() && connected(relay);
+            let connected = !wrong_key_at && keyless_at.is_none() && connected(relay);
             let failing = tried.filter(|t| t.failures > 0 && !connected);
             let state = if connected {
                 "connected"
@@ -4076,9 +4099,8 @@ mod tests {
         // The connection is the second relay's, by its key; the third is
         // reached by it at its address.
         let peers = [None, Some(NodeId([8; 32])), Some(NodeId([8; 32])), None];
-        let addrs: Vec<_> = resolved.iter().map(|relay| vec![relay.addr]).collect();
         let at = |peer: &NodeId| (peer.0 == [8; 32]).then_some(shared);
-        let one = one_relay_each(&set_up, &peers, &addrs, &at);
+        let one = one_relay_each(&set_up, &peers, &resolved, &at);
         let listed = relay_snapshots(
             &set_up,
             &resolved,
@@ -4279,11 +4301,12 @@ mod tests {
             named("wrong.example:9474", Some([8; 32])),
             named("own.example:9474", Some([9; 32])),
         ];
-        let addrs = [shared, shared, elsewhere, shared, elsewhere].map(|addr| vec![addr]);
+        let addrs = [shared, shared, elsewhere, shared, elsewhere];
+        let listed = resolved_at(&set_up, &addrs);
         let at = |peer: &NodeId| (peer.0 == [7; 32]).then_some(shared);
         let reached = Some(NodeId([7; 32]));
         let peers = [reached.clone(), reached.clone(), reached, None, None];
-        let one = one_relay_each(&set_up, &peers, &addrs, &at);
+        let one = one_relay_each(&set_up, &peers, &listed, &at);
         assert_eq!(
             one,
             [
@@ -4297,7 +4320,7 @@ mod tests {
         // Unreached: the names given one key are still one relay, and
         // the others are relays of their own.
         let none = [None, None, None, None, None];
-        let one = one_relay_each(&set_up, &none, &addrs, &|_| None);
+        let one = one_relay_each(&set_up, &none, &listed, &|_| None);
         assert_eq!(
             one,
             [
@@ -4312,7 +4335,8 @@ mod tests {
         // of its own, and the one given none is still at its address.
         let first = [set_up[1].clone(), set_up[0].clone()];
         let peers = [Some(NodeId([7; 32])), Some(NodeId([7; 32]))];
-        let one = one_relay_each(&first, &peers, &[vec![shared], vec![shared]], &at);
+        let listed = resolved_at(&first, &[shared; 2]);
+        let one = one_relay_each(&first, &peers, &listed, &at);
         assert_eq!(one, [OneRelay::KeylessAt(1), OneRelay::Itself]);
         // Two names given no key at one address are two relays of their
         // own; one name given twice with none is one relay.
@@ -4321,7 +4345,8 @@ mod tests {
             named("other.example:9474", None),
             named("keyless.example:9474", None),
         ];
-        let one = one_relay_each(&two, &[None, None, None], &vec![vec![shared]; 3], &|_| None);
+        let listed = resolved_at(&two, &[shared; 3]);
+        let one = one_relay_each(&two, &[None, None, None], &listed, &|_| None);
         assert_eq!(
             one,
             [OneRelay::Itself, OneRelay::Itself, OneRelay::SameAs(0)]
@@ -4365,9 +4390,8 @@ mod tests {
         }
         assert_eq!(tries.len(), 2, "one try for each name and key");
         let peers = [Some(NodeId([7; 32])), None];
-        let addrs = [vec![shared], vec![shared]];
         let at = |peer: &NodeId| (peer.0 == [7; 32]).then_some(shared);
-        let one = one_relay_each(&set_up, &peers, &addrs, &at);
+        let one = one_relay_each(&set_up, &peers, &resolved, &at);
         // As the node tells: by the key that is connected.
         let connected = |relay: &RelayAddr| relay.key == Some([7; 32]);
         let listed = relay_snapshots(
@@ -6055,12 +6079,9 @@ mod tests {
             .collect();
         assert_eq!(itself, [true, true]);
         let peer = Some(NodeId([5; 32]));
-        let one = one_relay_each(
-            &set_up,
-            &[peer.clone(), peer, None],
-            &[vec![here], vec![here], Vec::new()],
-            &|_| Some(here),
-        );
+        let one = one_relay_each(&set_up, &[peer.clone(), peer, None], &relays, &|_| {
+            Some(here)
+        });
         assert_eq!(one, [OneRelay::Itself, OneRelay::Itself, OneRelay::Itself]);
         // The key given to the third answers there.
         let keyed = |_| Some([1; 32]);
@@ -6077,7 +6098,7 @@ mod tests {
         let one = one_relay_each(
             &set_up,
             &[peer.clone(), peer.clone(), peer],
-            &[vec![here], vec![here], Vec::new()],
+            &relays,
             &|_| Some(here),
         );
         assert_eq!(
@@ -6112,12 +6133,8 @@ mod tests {
         assert_eq!(set_up[0].key, default_relay_key(&default));
         assert!(set_up[0].key.is_some());
         let shared = std::net::SocketAddr::from(([127, 0, 0, 1], 9474));
-        let one = one_relay_each(
-            &set_up,
-            &[None, None, None],
-            &vec![vec![shared]; 3],
-            &|_| None,
-        );
+        let listed = resolved_at(&set_up, &[shared; 3]);
+        let one = one_relay_each(&set_up, &[None, None, None], &listed, &|_| None);
         assert_eq!(
             one,
             [
@@ -6126,6 +6143,21 @@ mod tests {
                 OneRelay::KeylessAt(0),
             ]
         );
+    }
+
+    /// The relays of `set_up`, whose names resolve to `at`, one address each.
+    fn resolved_at(
+        set_up: &[cordelia_network::bootstrap::Relay],
+        at: &[std::net::SocketAddr],
+    ) -> Vec<cordelia_network::bootstrap::RelayAddr> {
+        let listed = set_up.iter().zip(at);
+        let listed = listed.map(|(relay, addr)| cordelia_network::bootstrap::RelayAddr {
+            host: relay.host.clone(),
+            addr: *addr,
+            other: None,
+            key: relay.key,
+        });
+        listed.collect()
     }
 
     /// A configured relay at `addr`, with the key `key`.
@@ -6547,82 +6579,241 @@ mod tests {
         .await;
     }
 
-    /// **A relay that comes back at IPv4 while its dead IPv6 address is tried
-    /// is asked within the wake** (the review of decision 2026-12-31, its
-    /// finding 1; decision 2026-10-24 (removal), section 8). Second by
-    /// second: relay A has failed for long, and a dial of it is in flight as
-    /// the device wakes, whenever that dial began. No IPv6 works here. A is up
-    /// at its IPv4 address from the eighth second. A dial at an address sends
-    /// its last packet seven seconds after it began, and times out after ten.
-    #[test]
-    fn a_relay_that_comes_back_at_ipv4_is_asked_within_the_wake() {
+    /// A wake, second by second, with the dial loop's own turns
+    /// ([`relay_turns`]): at which second of the wake the relay that answers
+    /// with the key `[2; 32]` is asked, where it is. `relays` have failed for
+    /// long, and are all down as the device wakes, but for one more, which is
+    /// connected. A dial of the first of them is in flight, and began at
+    /// `began`, before the wake. No IPv6 works here. The relay is up at FOUR
+    /// from the eighth second. A dial at an address sends its last packet
+    /// seven seconds after it began, and times out after ten.
+    fn asked_in_a_wake(
+        relays: &[cordelia_network::bootstrap::RelayAddr],
+        began: i64,
+    ) -> Option<i64> {
         use cordelia_core::protocol::{STREAM_TIMEOUT_SECS, WAKE_WAIT_SECS};
         const UP_FROM: i64 = 8;
         const LAST_PACKET: i64 = 7;
-        let timeout = STREAM_TIMEOUT_SECS as i64;
-        let a = relay_at_both("a.example:9474", FOUR, SIX, 1);
-        let id = tried_relay(&a);
-        let relays = [a.clone()];
-        let base = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        for began in -(2 * timeout - 1)..=0 {
-            let mut tries: std::collections::HashMap<TriedRelay, RelayTry> = Default::default();
-            let mut dialling = Dialling::default();
-            let mut wake = WakeDials::default();
-            // What the dial in flight tries, from when: the one from before.
-            let mut in_flight = Some((a.addresses().collect::<Vec<_>>(), began));
-            dialling
-                .dials
-                .push(Dial::of(&relays, &a, a.addresses().collect()));
-            tries.entry(id.clone()).or_default().failures = 9;
-            wake.woke(&relays, base);
-            let asked = (0..WAKE_WAIT_SECS as i64).find(|second| {
-                if let Some((tried, from)) = in_flight.clone() {
-                    let up = |(n, at): (usize, &std::net::SocketAddr)| {
-                        let begins = from + n as i64 * timeout;
-                        let ends = begins + timeout;
-                        at.is_ipv4()
-                            && (begins..ends).contains(second)
-                            && (UP_FROM..=begins + LAST_PACKET).contains(second)
-                    };
-                    if tried.iter().enumerate().any(up) {
-                        return true;
+        let up = relay_at("up.example:9474", "192.0.2.9:9474", 9);
+        let (first, mut relays) = (relays[0].clone(), relays.to_vec());
+        relays.push(up);
+        let set_up: Vec<_> = relays.iter().map(named_as).collect();
+        // How a dial of `relay` goes that begins at `begins`: when it ends, and
+        // how each address did, or none where the relay is reached.
+        let goes = |relay: &cordelia_network::bootstrap::RelayAddr,
+                    tried: &[std::net::SocketAddr],
+                    mut begins: i64| {
+            let mut ended = Vec::new();
+            for at in tried {
+                let answers = begins.max(UP_FROM);
+                if at.is_ipv4() && answers <= begins + LAST_PACKET {
+                    begins = answers;
+                    if relay.key == Some([2; 32]) {
+                        return (begins, None);
                     }
-                    if *second >= from + tried.len() as i64 * timeout {
-                        in_flight = None;
-                        let ended = tried.iter().map(|at| {
-                            let why = "timed out".to_string();
-                            (*at, why, DialEnd::TimedOut)
-                        });
-                        dial_errored(
-                            &mut tries,
-                            &mut dialling,
-                            (&[named_as(&a)], &relays),
-                            ended.collect(),
-                            (10, true),
-                            None,
-                        );
-                    }
+                    ended.push((*at, String::new(), DialEnd::AnotherKey([2; 32])));
+                } else {
+                    begins += STREAM_TIMEOUT_SECS as i64;
+                    ended.push((*at, String::new(), DialEnd::TimedOut));
                 }
-                let now = base + std::time::Duration::from_secs(*second as u64);
-                wake.cut(&mut tries, &a, now);
-                let mut tick = tick_at(now, true);
-                tick.busy = in_flight.is_some();
-                let turn = relay_tick(
+            }
+            (begins, Some(ended))
+        };
+        // Past any wait that a failure sets but the longest.
+        let base = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let at_second = |second: i64| match u64::try_from(second) {
+            Ok(after) => base + std::time::Duration::from_secs(after),
+            Err(_) => base - std::time::Duration::from_secs(second.unsigned_abs()),
+        };
+        let mut tries: std::collections::HashMap<TriedRelay, RelayTry> = Default::default();
+        for relay in &relays {
+            let tried = tries.entry(tried_relay(relay)).or_default();
+            tried.failures = 9;
+            tried.next_try = Some(base + std::time::Duration::from_secs(900));
+            tried.last_tried = Some(at_second(-50));
+        }
+        tries.get_mut(&tried_relay(&first)).unwrap().last_tried = Some(at_second(began));
+        let both: Vec<_> = first.addresses().collect();
+        let mut dialling = Dialling::default();
+        dialling.dials.push(Dial::of(&relays, &first, both.clone()));
+        let mut in_flight: std::collections::HashSet<_> = both.iter().copied().collect();
+        let mut dials = vec![goes(&first, &both, began)];
+        let mut wake = WakeDials::default();
+        wake.woke(&relays, base);
+        let connected = |relay: &cordelia_network::bootstrap::RelayAddr| relay.key == Some([9; 32]);
+        let at = AtTick {
+            set_up: &set_up,
+            relays: &relays,
+            connected: &connected,
+            key_at: &|_| None,
+        };
+        for second in 0..WAKE_WAIT_SECS as i64 {
+            let (over, still): (Vec<_>, Vec<_>) =
+                dials.into_iter().partition(|(ends, _)| *ends <= second);
+            dials = still;
+            for (ends, ended) in over {
+                let Some(ended) = ended else {
+                    return Some(ends);
+                };
+                for (at, ..) in &ended {
+                    in_flight.remove(at);
+                }
+                dial_errored(
                     &mut tries,
                     &mut dialling,
-                    (&relays, &a),
-                    &|_| false,
-                    tick,
+                    (&set_up, &relays),
+                    ended,
+                    (10, true),
                     None,
                 );
-                if let Turn::Dials(tried) = turn {
-                    wake.dialled(&a);
-                    in_flight = Some((tried, *second));
-                }
-                false
-            });
+            }
+            let turns = relay_turns(
+                &mut tries,
+                (&mut dialling, &mut in_flight),
+                &mut wake,
+                &at,
+                (at_second(second), 10),
+                None,
+            );
+            let begun = turns.dials.iter();
+            dials.extend(begun.map(|(relay, tried)| goes(relay, tried, second)));
+        }
+        None
+    }
+
+    /// **A relay that comes back at IPv4 while its dead IPv6 address is tried
+    /// is asked within the wake** (the review of decision 2026-12-31, its
+    /// finding 1; decision 2026-10-24 (removal), section 8), whenever the dial
+    /// began that is in flight as the device wakes.
+    #[test]
+    fn a_relay_that_comes_back_at_ipv4_is_asked_within_the_wake() {
+        for began in -19..=0 {
+            let relay = relay_at_both("a.example:9474", FOUR, SIX, 2);
+            let asked = asked_in_a_wake(&[relay], began);
             assert!(asked.is_some(), "not asked, its dial began at {began} s");
         }
+    }
+
+    /// **The relay that was tried the longest ago has its turn first**
+    /// (decision 2026-12-31, rule 3). One relay is listed twice, as in a key's
+    /// rotation, with the old key first: the two entries share each address,
+    /// and wait for each other. As the device wakes, a dial of the old key is
+    /// in flight. In the order of the configuration the old key would be
+    /// dialled again when it ends, and hold the addresses to the end of the
+    /// wake. The new key is asked within it, whenever that dial began.
+    #[test]
+    fn an_old_key_does_not_hold_the_new_one_back_through_a_wake() {
+        for began in -19..=0 {
+            let old = relay_at_both("relay.example:9474", FOUR, SIX, 1);
+            let new = relay_at_both("relay.example:9474", FOUR, SIX, 2);
+            let asked = asked_in_a_wake(&[old, new], began);
+            assert!(asked.is_some(), "not asked, the old key's began at {began}");
+        }
+    }
+
+    /// The turns of a tick, in their order (decision 2026-12-31, rule 3): a
+    /// relay never tried first, then the one tried the longest ago. **There is
+    /// one dial at an address at a time:** of two relays that share one address
+    /// of their two, the first is dialled, and the other waits, though its
+    /// first address is its own.
+    #[test]
+    fn the_turns_go_by_the_last_try_with_one_dial_at_an_address() {
+        let named = |host: &str, last: u8, key: u8| {
+            let (four, six) = (
+                format!("192.0.2.{last}:9474"),
+                format!("[2001:db8::{last}]:9474"),
+            );
+            relay_at_both(host, &four, &six, key)
+        };
+        let (just, never, long) = (
+            named("just.example:9474", 1, 1),
+            named("never.example:9474", 2, 2),
+            named("long.example:9474", 3, 3),
+        );
+        // It shares its IPv6 address with the one that was never tried.
+        let shares = cordelia_network::bootstrap::RelayAddr {
+            other: never.other,
+            ..named("shares.example:9474", 4, 4)
+        };
+        let relays = [just.clone(), shares.clone(), never.clone(), long.clone()];
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+        let mut tries: std::collections::HashMap<TriedRelay, RelayTry> = Default::default();
+        for (relay, ago) in [(&just, 20), (&shares, 30), (&long, 40)] {
+            let last = now - std::time::Duration::from_secs(ago);
+            tries_entry(&mut tries, relay).last_tried = Some(last);
+        }
+        let set_up = relays.each_ref().map(named_as);
+        let at = AtTick {
+            set_up: &set_up,
+            relays: &relays,
+            connected: &|_| false,
+            key_at: &|_| None,
+        };
+        let (mut dialling, mut in_flight) = (Dialling::default(), Default::default());
+        let turns = relay_turns(
+            &mut tries,
+            (&mut dialling, &mut in_flight),
+            &mut WakeDials::default(),
+            &at,
+            (now, 10),
+            None,
+        );
+        let hosts: Vec<&str> = turns
+            .dials
+            .iter()
+            .map(|(relay, _)| relay.host.as_str())
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                "never.example:9474",
+                "long.example:9474",
+                "just.example:9474"
+            ]
+        );
+        assert_eq!((in_flight.len(), dialling.dials.len()), (6, 3));
+        assert_eq!(tries[&tried_relay(&never)].last_tried, Some(now));
+    }
+
+    /// **A relay whose name failed in a lookup is owed its dial in a wake**
+    /// (decision 2026-12-31, rule 8; the review of its build, finding 1). Both
+    /// relays were away, and the names were looked up as the network came
+    /// back: one failed. It is in the list still, at its last addresses, so
+    /// the wake has it dialled at once, whatever wait was set.
+    #[test]
+    fn a_relay_whose_name_failed_in_a_lookup_is_dialled_in_a_wake() {
+        let (a, b) = (
+            relay_at_both("a.example:9474", FOUR, SIX, 1),
+            relay_at("b.example:9474", "192.0.2.1:9474", 2),
+        );
+        let addrs = RelayAddrs::default();
+        assert!(addresses_found(&addrs, &[a.clone(), b.clone()]).is_some());
+        assert_eq!(addresses_found(&addrs, std::slice::from_ref(&b)), None);
+        let relays = addrs.read().unwrap().to_vec();
+        let now = std::time::Instant::now();
+        let mut tries: std::collections::HashMap<TriedRelay, RelayTry> = Default::default();
+        tries_entry(&mut tries, &a).failed("timed out".into(), false, 900, true);
+        let mut wake = WakeDials::default();
+        wake.woke(&relays, now);
+        // B is the relay that the device reached.
+        let connected = |relay: &cordelia_network::bootstrap::RelayAddr| relay.key == b.key;
+        let set_up = [named_as(&a), named_as(&b)];
+        let at = AtTick {
+            set_up: &set_up,
+            relays: &relays,
+            connected: &connected,
+            key_at: &|_| None,
+        };
+        let turns = relay_turns(
+            &mut tries,
+            (&mut Dialling::default(), &mut Default::default()),
+            &mut wake,
+            &at,
+            (now, 10),
+            None,
+        );
+        let both = a.addresses().collect();
+        assert_eq!(turns.dials, [(a, both)]);
     }
 
     /// **An address where another relay's connection is open is left out of
@@ -6630,7 +6821,8 @@ mod tests {
     /// finding 5). Relay A is connected at the address that B's name gives
     /// too. B is dialled at the other one, again and again as it fails, and is
     /// passed over never. The shared address has another key, which its status
-    /// says. Where A has both, B is passed over.
+    /// says. A relay that has the shared address alone is passed over. One with
+    /// both of A's, as with an old key, is dialled where nobody is connected.
     #[test]
     fn an_address_where_another_relay_is_connected_is_left_out_of_the_dial() {
         use cordelia_api::state::{Holds, Tried};
@@ -6668,8 +6860,7 @@ mod tests {
             );
         }
         let peers = [Some(NodeId([1; 32])), None];
-        let addrs = [vec![a.addr], b.addresses().collect()];
-        let one = one_relay_each(&set_up, &peers, &addrs, &|_| Some(a.addr));
+        let one = one_relay_each(&set_up, &peers, &relays, &|_| Some(a.addr));
         assert_eq!(one, [OneRelay::Itself, OneRelay::Itself]);
         let listed = relay_snapshots(&set_up, &relays, (&tries, &dialling), &one, &connected);
         assert_eq!(
@@ -6686,8 +6877,7 @@ mod tests {
         let relays = [a.clone(), c.clone()];
         assert!(passed_over(&relays, &c, &connected, None));
         let set_up = [named_as(&a), named_as(&c)];
-        let addrs = [vec![a.addr], vec![c.addr]];
-        let one = one_relay_each(&set_up, &peers, &addrs, &|_| Some(a.addr));
+        let one = one_relay_each(&set_up, &peers, &relays, &|_| Some(a.addr));
         assert_eq!(one, [OneRelay::Itself, OneRelay::WrongKeyAt(0)]);
         let none = (&Default::default(), &Dialling::default());
         let listed = relay_snapshots(&set_up, &relays, none, &one, &connected);
@@ -6696,71 +6886,79 @@ mod tests {
             (listed[1].error.as_deref(), listed[1].tried),
             (Some(said), Tried::NotDialled)
         );
+
+        // An old key beside the new one, whose relay is connected at IPv4.
+        let (new, old) = (
+            relay_at_both("new.example:9474", FOUR, SIX, 1),
+            relay_at_both("old.example:9474", FOUR, SIX, 2),
+        );
+        let relays = [new, old];
+        assert_eq!(to_dial(&relays, &relays[1], &connected), [b.other.unwrap()]);
     }
 
-    /// A relay given no key is dialled at no address of a connected relay that
-    /// was given one, wherever that one is connected (decision 2026-10-17
-    /// §1): it would reach that relay again, and the relay would close the
-    /// first connection. At an address of its own it is dialled, and is a
-    /// relay of its own.
+    /// **A relay given no key that shares any address with a relay given one is
+    /// at its place** (decision 2026-12-31, rule 3; decision 2026-10-17 §1).
+    /// While that relay is connected, at whichever of its addresses, the one
+    /// given none is dialled nowhere, each tick a failed attempt: at its other
+    /// address it would mostly reach that relay again, which would close its
+    /// first connection. The status judges it as the dial loop does, and says
+    /// what to do. While that relay is not connected, it is dialled, and no
+    /// connection is its own. One that shares no address is a relay of its own.
     #[test]
-    fn a_relay_given_no_key_is_dialled_at_no_address_of_a_connected_keyed_relay() {
+    fn a_relay_given_no_key_that_shares_an_address_with_a_keyed_one_is_passed_over() {
+        use cordelia_api::state::Tried;
         let keyed = relay_at_both("keyed.example:9474", FOUR, SIX, 1);
-        let own = "192.0.2.1:9474";
+        let (own, other_own) = ("192.0.2.1:9474", "[2001:db8::1]:9474");
         let keyless = |first: &str, other: &str| cordelia_network::bootstrap::RelayAddr {
             key: None,
             ..relay_at_both("keyless.example:9474", first, other, 0)
         };
-        // As the node tells: by its key, or where a connection is open at its
-        // first address.
-        let connected = |relay: &cordelia_network::bootstrap::RelayAddr| match relay.key {
-            Some(key) => key == [1; 32],
-            None => relay.addr == keyed.addr,
-        };
-        for (first, other, dialled, stands) in [
-            (FOUR, SIX, vec![], OneRelay::KeylessAt(0)),
-            (own, SIX, vec![own], OneRelay::Itself),
-            (FOUR, own, vec![own], OneRelay::Itself),
+        for (first, other, beside) in [
+            (FOUR, SIX, true),
+            (own, SIX, true),
+            (FOUR, other_own, true),
+            (own, other_own, false),
         ] {
             let relays = [keyed.clone(), keyless(first, other)];
-            let (mut tries, mut dialling) = (Default::default(), Dialling::default());
-            let at = dials(
-                &mut tries,
-                &mut dialling,
-                &relays,
-                &relays[1],
-                &connected,
-                None,
-            );
-            assert_eq!(at, dialled);
             let set_up = relays.each_ref().map(named_as);
-            let addrs = relays.each_ref().map(|relay| relay.addresses().collect());
-            let peers = [Some(NodeId([1; 32])), None];
-            let one = one_relay_each(&set_up, &peers, &addrs, &|_| Some(keyed.addr));
-            assert_eq!(one, [OneRelay::Itself, stands]);
-            // Dialled at its own address, it failed: what a person must act on
-            // is said, and not that the address timed out.
-            if !dialled.is_empty() {
-                let ended = vec![(own.parse().unwrap(), "timed out".into(), DialEnd::TimedOut)];
-                let listed_as = (&set_up[..], &relays[..]);
-                dial_errored(
-                    &mut tries,
-                    &mut dialling,
-                    listed_as,
-                    ended,
-                    (10, true),
-                    None,
+            for at in keyed.addresses() {
+                // As the node tells: by its key, or where a connection is open
+                // at its first address.
+                let connected = |relay: &cordelia_network::bootstrap::RelayAddr| match relay.key {
+                    Some(key) => key == [1; 32],
+                    None => relay.addr == at,
+                };
+                assert_eq!(passed_over(&relays, &relays[1], &connected, None), beside);
+                let key_at = |addr| (addr == at).then_some([1; 32]);
+                let tick = AtTick {
+                    set_up: &set_up,
+                    relays: &relays,
+                    connected: &connected,
+                    key_at: &key_at,
+                };
+                assert!(!connected_as_itself(&tick, &relays[1]));
+                // As `one_relay_each_now` finds the peers.
+                let reached = (relays[1].addr == at).then_some(NodeId([1; 32]));
+                let peers = [Some(NodeId([1; 32])), reached];
+                let one = one_relay_each(&set_up, &peers, &relays, &|_| Some(at));
+                let none = (&Default::default(), &Dialling::default());
+                let listed = relay_snapshots(&set_up, &relays, none, &one, &connected).remove(1);
+                let expected = match beside {
+                    true => ("unreachable", Some(no_key_at(&keyed.host)), Tried::NoKey),
+                    false => ("connecting", None, Tried::Dialled),
+                };
+                assert_eq!(
+                    (listed.state.as_str(), listed.error, listed.tried),
+                    expected,
+                    "{first} {other} {at}"
                 );
             }
-            let tried = (&tries, &dialling);
-            let listed = relay_snapshots(&set_up, &relays, tried, &one, &connected);
-            assert_eq!(
-                (listed[1].state.as_str(), listed[1].error.as_deref()),
-                (
-                    "unreachable",
-                    Some(no_key_at("keyed.example:9474").as_str())
-                )
-            );
+            // The keyed relay is not connected.
+            let both = relays[1].addresses().collect::<Vec<_>>();
+            assert_eq!(to_dial(&relays, &relays[1], &|_| false), both);
+            let (answers, _, passed) = answered_at(&set_up, &relays, both[0], &[9; 32]);
+            let is = |found: usize| found == 1;
+            assert_eq!((is(passed.len()), is(answers.len())), (beside, !beside));
         }
     }
 
@@ -7693,7 +7891,17 @@ mod tests {
             other: None,
             key: Some(key),
         };
-        for listed in [vec![keyless_only.clone()], vec![moved, keyless_only]] {
+        // So it is where it has an address of its own beside (decision
+        // 2026-12-31, rule 3), and its status does not say "connected".
+        let beside = RelayAddr {
+            other: Some("[::1]:1".parse().unwrap()),
+            ..keyless_only.clone()
+        };
+        for listed in [
+            vec![keyless_only.clone()],
+            vec![moved, keyless_only],
+            vec![beside],
+        ] {
             let addrs: RelayAddrs = std::sync::Arc::new(std::sync::RwLock::new(listed.into()));
             let relays = relays_with_links(&set_up, &addrs, &conn_mgr, &own);
             let linked: Vec<bool> = relays.iter().map(|relay| relay.link.is_some()).collect();
@@ -7701,6 +7909,10 @@ mod tests {
             assert_eq!(by_key(&relays, own.relays_set_up()), None);
             let (_, one) = one_relay_each_now(&set_up, &addrs.read().unwrap(), &conn_mgr);
             assert_eq!(one, [OneRelay::Itself, OneRelay::KeylessAt(0)]);
+            let none = (&Default::default(), &Dialling::default());
+            let stands = relays_now(&set_up, &addrs.read().unwrap(), none, &conn_mgr);
+            assert_ne!(stands[1].state, "connected");
+            assert_eq!(stands[1].connection, None);
         }
         conn_mgr.shutdown();
     }
@@ -7992,8 +8204,8 @@ mod tests {
                  answer there, and a relay given another key is shown with the wrong key"
                     .to_string(),
                 "127.0.0.3:9474 and localhost:9474 are given no key, and resolve to one address: \
-                 they are two relays on one connection, never counted as one, so this device \
-                 never says that it has sent what it carried. Give the one name only"
+                 they can be two relays on one connection, never counted as one, and then this \
+                 device never says that it has sent what it carried. Give the one name only"
                     .to_string(),
                 "keyless.example:9474 is given no key, and resolves to the address of \
                  keyed.example:9474: it is never taken for that relay, and is not reached. Give \
