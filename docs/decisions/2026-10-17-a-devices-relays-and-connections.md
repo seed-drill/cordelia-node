@@ -25,6 +25,7 @@ The node also says in its log which relays share an address.
 **A relay can have two addresses on a device,** an IPv4 and an IPv6 one ([decision 2026-12-31](2026-12-31-a-relays-two-addresses.md)). What this section says of "the address" is then read so:
 
 - Two relays share an address where either address of one is an address of the other.
+- One dial is for each relay given a key that has the same addresses and is not connected.
 - An address where another relay's connection is open is left out of the dial. A relay given another key is still dialled at its other address. It is passed over only where no address is left.
 - A relay given no key is at a keyed relay's place where the two share any address. It is then never connected by its own name, and it is passed over at each address of its own while that relay is connected.
 - A relay is connected at one address, which is its first for as long as the connection lasts.
