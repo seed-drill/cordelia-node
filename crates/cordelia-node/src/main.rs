@@ -4231,6 +4231,7 @@ mod tests {
                 "pub fn next_read_line(",
                 "pub fn not_read_line(",
                 "pub fn joined_line(",
+                "pub fn with_its_end(",
                 "pub(crate) fn few(",
                 "pub fn line_changed_line(",
                 "pub fn not_said_line(",
@@ -6288,7 +6289,8 @@ mod tests {
         amber["in_step"] = json!(false);
         amber["lines"] = json!([{
             "word": "joined", "amber": true, "line": null,
-            "says": "New on the list of team/project at 9f2c1a7b3d4e: bob-desktop",
+            "says": "New on the list of team/project at 9f2c1a7b3d4e: bob-desktop. To mark \
+                     that seen, run cordelia shared seen team/project",
         }]);
         let waits = live(&amber);
         let mut f = facts.clone();
@@ -6301,7 +6303,8 @@ mod tests {
                 &next,
                 "    Members: alice-laptop (in), bob-desktop (in).",
                 "    Unread: 0 by you, 0 by an agent.",
-                "    ◆ New on the list of team/project at 9f2c1a7b3d4e: bob-desktop",
+                "    ◆ New on the list of team/project at 9f2c1a7b3d4e: bob-desktop. To mark \
+                 that seen, run cordelia shared seen team/project",
             ]
         );
 

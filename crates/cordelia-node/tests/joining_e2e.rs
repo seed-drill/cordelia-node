@@ -798,7 +798,8 @@ fn two_people_join_by_a_merged_pull_request_alone() {
         "New on the list of {NAME} at {}: alice-laptop",
         short(&merged)
     );
-    shows(&all, &bob, "joined", &joined, true);
+    let ends = format!(". To mark that seen, run cordelia shared seen {NAME}");
+    shows(&all, &bob, "joined", &format!("{joined}{ends}"), true);
     let status = status_json(&bob);
     assert_eq!(status["level"], "amber", "{status}");
     assert!(
@@ -810,7 +811,7 @@ fn two_people_join_by_a_merged_pull_request_alone() {
         plain.contains(&format!("  Subscribed: {REPOSITORY}, for {NAME}")),
         "{plain}"
     );
-    assert!(plain.contains(&format!("    ◆ {joined}")), "{plain}");
+    assert!(plain.contains(&format!("    ◆ {joined}{ends}")), "{plain}");
     assert!(
         plain.contains("Members: bob-desktop (in), alice-laptop (in)."),
         "{plain}"
@@ -896,7 +897,8 @@ fn two_people_join_by_a_merged_pull_request_alone() {
     subscribes_in(&alice, &alice_clone, &[], "which you have");
     assert_eq!(view_of(&alice)["identity"], REPOSITORY);
     let bobs = format!(
-        "New on the list of {NAME} at {}: bob-desktop",
+        "New on the list of {NAME} at {}: bob-desktop. To mark that seen, run cordelia shared \
+         seen {NAME}",
         short(&merged)
     );
     shows(&all, &alice, "joined", &bobs, true);
@@ -973,7 +975,8 @@ fn a_device_that_follows_before_the_channel_is_named_waits_and_says_why() {
     });
     assert_eq!(taken["words"], words);
     let bobs = format!(
-        "New on the list of {NAME} at {}: bob-desktop",
+        "New on the list of {NAME} at {}: bob-desktop. To mark that seen, run cordelia shared \
+         seen {NAME}",
         short(&merged)
     );
     shows(&all, &alice, "joined", &bobs, true);
@@ -1451,7 +1454,8 @@ fn leaving_by_hand_and_coming_back_by_a_pull_request() {
     );
     // Carol is not shown, as before; the changed line is, until it is seen.
     let changed = format!(
-        "The list of {REPOSITORY} names a new channel for {NAME} at {}.",
+        "The list of {REPOSITORY} names a new channel for {NAME} at {}. To mark that seen, run \
+         cordelia shared seen {NAME}",
         short(&merged_new)
     );
     shows(&all, &bob, "line_changed", &changed, true);

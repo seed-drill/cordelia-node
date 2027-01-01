@@ -395,6 +395,22 @@ pub fn joined_line(name: &str, commit: &str, labels: &[&str], shown: usize) -> S
     )
 }
 
+/// Whether a person ends the amber line whose word is `word` by saying that
+/// they have seen it ([`seen`]).
+fn is_marked_seen(word: &str) -> bool {
+    matches!(word, "joined" | "line_changed")
+}
+
+/// Such a line, `says`, with the command that ends it. Without it a person
+/// sees what is new, and not what to do.
+pub fn with_its_end(says: &str, name: &str) -> String {
+    format!(
+        "{}. To mark that seen, run cordelia shared seen {}",
+        says.trim_end_matches('.'),
+        shell_word(name)
+    )
+}
+
 /// Labels as a line names them: the first `shown` of `labels`, and then
 /// how many more.
 pub(crate) fn few(labels: &[&str], shown: usize) -> String {
@@ -614,11 +630,12 @@ fn lines_of(
             Err(refusal) => said.push(Said::plain(refusal.word, refusal.line)),
         }
     }
-    said.extend(notices_said(
-        repository,
-        name,
-        &standing_notices(conn, identity, follow)?,
-    )?);
+    for mut one in notices_said(repository, name, &standing_notices(conn, identity, follow)?)? {
+        if is_marked_seen(&one.word) {
+            one.says = with_its_end(&one.says, name);
+        }
+        said.push(one);
+    }
     said.extend(of_made);
     Ok(said)
 }
