@@ -809,8 +809,9 @@ never held, comes in only under **a word that the phrase signed:**
       for seven days.
     - `set_aside`: a change made apart is set aside, for seven days.
     - `secrets_removed_device`: a device that the person removed here may have
-      used a vault, one hold for all such devices, until they say that all is done with
-      `cordelia secret removed` (decision 2026-12-22 (secrets), rule 9).
+      used a vault, or could open the secrets that Cordelia keeps itself. It is one hold for
+      all such devices, until they say that all is done with `cordelia secret removed`
+      (decision 2026-12-22 (secrets), rule 9, and (native lock), rule 6).
     - `shared_removed_device_holds`: a removed device still holds shared
       channels not made anew, for seven days (decision 2026-10-10 §9): one
       for each channel, which its words name (decision 2026-11-11 (plain

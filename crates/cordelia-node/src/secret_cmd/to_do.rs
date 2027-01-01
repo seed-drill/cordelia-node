@@ -1,6 +1,7 @@
 //! `cordelia secret removed`: what there is to do at your vaults for a device that
 //! is removed, and the person's word that it is done (decision 2026-12-22 (secrets),
-//! rule 9).
+//! rule 9). And under that, which of the secrets that Cordelia keeps itself are to be changed,
+//! where a removed device could open them (decision 2026-12-22 (native lock), rule 6).
 //!
 //! **What to do comes first, and holds whatever Cordelia knows:** end every login of
 //! that device, and change every value that its login could read. The logins and the
@@ -36,7 +37,8 @@ pub fn removed(config_path: &str) -> anyhow::Result<()> {
     }
     let answer = asks(config_path, "to-do", json!({}))?;
     let devices: Vec<&Value> = list(&answer, "devices").collect();
-    if devices.is_empty() {
+    let kept = &answer["kept"];
+    if devices.is_empty() && kept.is_null() {
         println!("{NOTHING_TO_DO}");
         return Ok(());
     }
@@ -71,11 +73,40 @@ pub fn removed(config_path: &str) -> anyhow::Result<()> {
         )?;
         println!("{MARKED}\n");
     }
+    match kept.is_null() {
+        true => Ok(()),
+        false => asks_of_the_kept(config_path, at.as_ref(), kept),
+    }
+}
+
+/// Show which of the secrets that Cordelia keeps itself are to be changed, and at a terminal ask
+/// whether that is done: one question for all of them.
+fn asks_of_the_kept(config_path: &str, at: Option<&Terminal>, kept: &Value) -> anyhow::Result<()> {
+    for line in to_change_lines(kept) {
+        println!("{line}");
+    }
+    if kept["is_reading"] == true {
+        println!("{STILL_READS}\n");
+        return Ok(());
+    }
+    let Some(at) = at else {
+        println!("{A_PERSON_SAYS_SO}\n");
+        return Ok(());
+    };
+    let them = it_or_them(list(kept, "devices").count());
+    let typed = at.answer(&format!("\n{}", are_they_changed(them)))?;
+    if typed.is_none_or(|typed| typed.trim() != "yes") {
+        println!("{STAYS}\n");
+        return Ok(());
+    }
+    asks(config_path, "done", json!({ "kept_since": kept["since"] }))?;
+    println!("{MARKED}\n");
     Ok(())
 }
 
-const NOTHING_TO_DO: &str = "This device knows of nothing to do. You removed no device, or you said \
-                             that all is done, or this device knows of no secret.";
+const NOTHING_TO_DO: &str = "This device knows of nothing to do. You removed no device here, or you \
+                             said that all is done, or this device knows of no secret.\nIf you \
+                             removed a device on another one, run this command there.";
 
 const ELSEWHERE: &str = "\nOnly the device where you removed it can remind you. If you did not do \
                          this yet, do it now.";
@@ -86,6 +117,70 @@ const A_PERSON_SAYS_SO: &str = "\nWhen all of it is done, a person says so at a 
 const STAYS: &str = "This device goes on reminding you. When all is done, run this again.";
 
 const MARKED: &str = "This device reminds you of it no more.";
+
+const STILL_READS: &str = "\nThis device still reads your secrets at the relays, so there can be more. \
+                           Run this command again in a minute.";
+
+fn it_or_them(devices: usize) -> &'static str {
+    if devices == 1 { "it" } else { "them" }
+}
+
+/// The question after the secrets that Cordelia keeps itself.
+fn are_they_changed(them: &str) -> String {
+    format!(
+        "Is each of these secrets changed, or can nobody else have {them}?\nType yes, or anything \
+         else to be reminded again: "
+    )
+}
+
+/// Which of the secrets that Cordelia keeps itself are to be changed, in lines. **Every name is
+/// shown, however many there are:** the person is to act on each.
+fn to_change_lines(kept: &Value) -> Vec<String> {
+    let devices = list(kept, "devices").map(|one| {
+        let day = one["removed_at"].as_i64();
+        let day = day.and_then(|at| chrono::DateTime::from_timestamp(at, 0));
+        let day = day.map(|day| format!(" on {}", day.format("%Y-%m-%d")));
+        format!(
+            "{} could open your secrets until you removed it{}.",
+            named(&one["device"]),
+            day.unwrap_or_default()
+        )
+    });
+    let mut lines: Vec<String> = devices.collect();
+    let them = it_or_them(lines.len());
+    let name = |one: &Value| one.as_str().unwrap_or_default().to_string();
+    let names: Vec<String> = list(kept, "names")
+        .map(|one| match one["is_here"] == true {
+            true => format!("     {}", name(&one["name"])),
+            false => format!("     {} (its value is not here now)", name(&one["name"])),
+        })
+        .collect();
+    if names.is_empty() {
+        lines.push("This device knows of no secret that is still to be changed.".into());
+    } else {
+        lines.push(format!(
+            "If somebody else can have {them}: change each of these where it is from. Then set the \
+             new value: cordelia secret set <name>"
+        ));
+        lines.extend(names);
+        lines.push("A secret is off this list once you set it again.".into());
+    }
+    let removed: Vec<String> = list(kept, "removed_there")
+        .map(|one| format!("     {}", name(one)))
+        .collect();
+    if !removed.is_empty() {
+        lines.push(format!(
+            "\nThese were removed on {}. If that was not you, change them too:",
+            if them == "it" {
+                "that device"
+            } else {
+                "one of those devices"
+            }
+        ));
+        lines.extend(removed);
+    }
+    lines
+}
 
 /// The question after the list of a device.
 fn is_it_done(device: &str) -> String {
@@ -359,6 +454,51 @@ mod tests {
         let lines = to_do_lines(&bare, false, &vaults);
         assert_eq!(lines[0], is[0].replace(" on 2026-12-30", ""));
         assert_eq!(lines[1..], is[1..5]);
+    }
+
+    /// What is to be changed of the secrets that Cordelia keeps: each removed device, what to do
+    /// if somebody else can have it, every name on a line, and under them those that it removed.
+    #[test]
+    fn what_a_removed_device_could_open_is_listed_name_by_name() {
+        let removed = |device: Value, at: i64| json!({ "device": device, "removed_at": at });
+        let kept = json!({
+            "since": 1_798_627_489, "devices": [removed(laptop(), 1_798_627_489)],
+            "names": [
+                { "name": "github-token", "is_here": true },
+                { "name": "npm-token", "is_here": false },
+            ],
+            "removed_there": ["old-token"],
+        });
+        assert_eq!(
+            to_change_lines(&kept),
+            [
+                "(a b c d) \"laptop\" could open your secrets until you removed it on 2026-12-30.",
+                "If somebody else can have it: change each of these where it is from. Then set the \
+                 new value: cordelia secret set <name>",
+                "     github-token",
+                "     npm-token (its value is not here now)",
+                "A secret is off this list once you set it again.",
+                "\nThese were removed on that device. If that was not you, change them too:",
+                "     old-token",
+            ]
+        );
+        assert!(are_they_changed("it").starts_with(
+            "Is each of these secrets changed, or can nobody else have it?\nType yes, "
+        ));
+        let phone = json!({ "key": "l", "label": "phone", "words": "e f g h" });
+        let two = json!({
+            "since": 9, "names": [], "removed_there": ["old-token"],
+            "devices": [removed(laptop(), 1_798_627_489), removed(phone, 1_798_627_489)],
+        });
+        assert_eq!(
+            to_change_lines(&two)[1..],
+            [
+                "(e f g h) \"phone\" could open your secrets until you removed it on 2026-12-30.",
+                "This device knows of no secret that is still to be changed.",
+                "\nThese were removed on one of those devices. If that was not you, change them too:",
+                "     old-token",
+            ]
+        );
     }
 
     /// **A command goes to the vault that it is for,** with its namespace: an address

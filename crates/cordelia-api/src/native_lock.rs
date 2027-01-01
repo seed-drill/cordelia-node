@@ -447,6 +447,19 @@ pub struct Takes {
     /// The values for which there is no place among the `SECRETS_MAX` that go along, and who set
     /// each. No name is in both.
     pub past: Vec<(SecretName, [u8; 32])>,
+    /// The openers of devices that count, and that the change does not list: they go with it.
+    pub openers: Vec<GoneOpener>,
+    /// Each name that one of those devices removed: it had the value too.
+    pub removed_there: Vec<SecretName>,
+}
+
+/// An opener that is gone with its device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoneOpener {
+    pub device: [u8; 32],
+    /// The opener's own key, which a value has a copy for. `None` where only a value says that
+    /// the device was one.
+    pub key: Option<[u8; 32]>,
 }
 
 /// What the cut of a removal takes back under one name ([`Lock::cut_of`]).
@@ -537,6 +550,12 @@ impl Lock<'_> {
             };
             cut.remove(&slot);
             let was = held.stands;
+            takes
+                .openers
+                .extend(self.goes_with_its_device(&held, statement));
+            if was.what == What::Removed && self.leaves(&was.by, statement) {
+                takes.removed_there.extend(secret_of(&held.version.name));
+            }
             let of_the_cut = self.cut_of(conn, (cuts, &this), &slot, was)?;
             let left = of_the_cut.left;
             if let Some(its) = of_the_cut.cut {
@@ -585,6 +604,40 @@ impl Lock<'_> {
         let past: BTreeSet<&SecretName> = takes.past.iter().map(|(name, _)| name).collect();
         takes.back.retain(|one| !past.contains(&one.name));
         Ok((goes.into_values().flatten().collect(), takes))
+    }
+
+    /// Whether the device whose key is `device` counts, and the change of `statement` does not list
+    /// it. **One that counted no more before is not said again:** what it was can come back here
+    /// from any device that still has it.
+    fn leaves(&self, device: &[u8; 32], statement: &Statement) -> bool {
+        self.counting.counts(device) && !statement.lists(device)
+    }
+
+    /// The opener that `held` is the record of, where that one goes with its device at the change
+    /// of `statement`.
+    fn goes_with_its_device(&self, held: &Held, statement: &Statement) -> Option<GoneOpener> {
+        let stands = &held.stands;
+        let goes = stands.what == What::Opener
+            && !stands.is_the_persons
+            && self.leaves(&stands.by, statement);
+        let record = held.version.value.bytes();
+        let read = || Opener::read(&self.phrase_key, &held.version.name, record);
+        goes.then(|| GoneOpener {
+            device: stands.by,
+            key: read().map(|opener| *opener.word().opener()),
+        })
+    }
+
+    /// Every one of those, for a change whose carry failed, which so says none
+    /// ([`Self::goes_along`]).
+    pub(crate) fn openers_that_go(
+        &self,
+        conn: &Connection,
+        statement: &Statement,
+    ) -> Result<Vec<GoneOpener>, PersonError> {
+        let all = self.all(conn)?;
+        let goes = |held: &Held| self.goes_with_its_device(held, statement);
+        Ok(all.iter().filter_map(goes).collect())
     }
 
     /// What the cut of a removal takes back in `slot`, where `counts` counts (decision
@@ -695,6 +748,31 @@ pub(crate) fn last_set(
     let mut seen = BTreeSet::new();
     all.retain(|one| seen.insert((one.version.name.clone(), one.stands.by, one.read_in)));
     Ok(all)
+}
+
+/// The openers of `devices`, by `read_there`, what the relays handed of the secrets in changes
+/// that were left: each that has a record by the phrase whose key is `phrase_key`. And each of
+/// `devices` that set or removed a value, which nobody but an opener can.
+pub(crate) fn openers_among(
+    phrase_key: &[u8; 32],
+    read_there: &[Generation],
+    devices: &[[u8; 32]],
+) -> Vec<GoneOpener> {
+    let mut all = BTreeSet::new();
+    for of in read_there {
+        for entry in &of.entries {
+            let Some((version, stands)) = read(phrase_key, &of.secret, of.number, entry) else {
+                continue;
+            };
+            if stands.what != What::Gone && devices.contains(&stands.by) {
+                let opener = Opener::read(phrase_key, &version.name, version.value.bytes());
+                all.insert((stands.by, opener.map(|opener| *opener.word().opener())));
+            }
+        }
+    }
+    let all = all.into_iter();
+    all.map(|(device, key)| GoneOpener { device, key })
+        .collect()
 }
 
 /// Judge `version`, which a carry read in the channel of `name`, in an earlier
@@ -951,6 +1029,7 @@ pub fn channel_secret(conn: &Connection) -> Result<[u8; 32], PersonError> {
 }
 
 pub mod setup;
+pub mod to_change;
 pub mod values;
 
 #[cfg(test)]

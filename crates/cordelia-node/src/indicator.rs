@@ -374,6 +374,9 @@ pub struct Devices {
     /// line names it ([`device_named`]), until they say that all is done (decision
     /// 2026-12-22 (secrets), rule 9).
     pub used_vaults: Vec<String>,
+    /// Each that could open the secrets that Cordelia keeps itself, by the same (decision
+    /// 2026-12-22 (native lock), rule 6).
+    pub could_open: Vec<String>,
 }
 
 /// What the node says of a shared channel, for a hold that the person ends.
@@ -622,8 +625,8 @@ pub fn removed_holds_shared_summary(held: &HeldShared) -> String {
 pub const SHARED_HOLD: &str = "shared_removed_device_holds";
 
 /// The hold of the removed devices that may have used a vault (decision 2026-12-22
-/// (secrets), rule 9), which the plain status says on a line of its own,
-/// `Secrets:`.
+/// (secrets), rule 9), or that could open the secrets that Cordelia keeps (the native lock's
+/// rule 6), which the plain status says on a line of its own, `Secrets:`.
 pub const USED_VAULTS_HOLD: &str = "secrets_removed_device";
 
 /// The command that shows what there is to do, and takes the yes.
@@ -639,6 +642,28 @@ pub fn used_vaults_says(devices: &[String]) -> String {
          {SHOWS_WHAT_TO_DO}.",
         named_few(devices, devices.len(), "a device", "devices")
     )
+}
+
+/// What a status says of the removed devices that could open the secrets that Cordelia keeps
+/// itself, and what a removal and a recovery end with.
+pub fn could_open_says(devices: &[String]) -> String {
+    let them = if devices.len() == 1 { "it" } else { "them" };
+    format!(
+        "{} could open your secrets until you removed {them}. To see which to change, run \
+         {SHOWS_WHAT_TO_DO}.",
+        named_few(devices, devices.len(), "a device", "devices")
+    )
+}
+
+/// The one line of the removed devices: of the vaults that they may have used, and else of the
+/// secrets that they could open. **The vaults come first,** since a login that nobody ended still
+/// works. The one command shows both.
+pub fn removed_devices_say(used_vaults: &[String], could_open: &[String]) -> Option<String> {
+    match (used_vaults.is_empty(), could_open.is_empty()) {
+        (false, _) => Some(used_vaults_says(used_vaults)),
+        (true, false) => Some(could_open_says(could_open)),
+        (true, true) => None,
+    }
 }
 
 /// What the plain status says on its line `Shared:`: the hold's words
@@ -1281,8 +1306,8 @@ pub fn holds(f: &Facts) -> Vec<Holds> {
         // device can read the vault (decision 2026-12-22 (secrets), rule 9). So it
         // stands until they say that it is done, with no number of days, and above
         // the shared channels.
-        if !d.used_vaults.is_empty() {
-            let says = format!("secrets: {}", used_vaults_says(&d.used_vaults));
+        if let Some(says) = removed_devices_say(&d.used_vaults, &d.could_open) {
+            let says = format!("secrets: {says}");
             out.push(Holds::amber(USED_VAULTS_HOLD, says).ended_by(SHOWS_WHAT_TO_DO));
         }
         // The one fact of a shared channel that sets a level (decision
@@ -2930,10 +2955,31 @@ mod tests {
             assert_eq!(what, [USED_VAULTS_HOLD, SHARED_HOLD]);
         }
         assert_eq!(
-            used_vaults_says(&[laptop, "the device (e f g h)".into()]),
+            used_vaults_says(&[laptop.clone(), "the device (e f g h)".into()]),
             "(a b c d) \"laptop\" and the device (e f g h) may have used your vaults before you \
              removed them. To see what to do, run cordelia secret removed."
         );
+        // One that could open the secrets that Cordelia keeps is on that line, where none may have
+        // used a vault.
+        let could_open = |f: &mut Facts| f.devices.could_open = vec!["(a b c d) \"laptop\"".into()];
+        let opened = with(&could_open);
+        assert_eq!(opened.level, Some(Level::Amber));
+        assert_eq!(
+            opened.summary,
+            "secrets: (a b c d) \"laptop\" could open your secrets until you removed it. To see \
+             which to change, run cordelia secret removed."
+        );
+        assert_eq!(opened.holds[0].what, USED_VAULTS_HOLD);
+        let both = with(&|f| {
+            could_open(f);
+            with_it(f);
+        });
+        assert!(
+            both.summary.contains("used your vaults"),
+            "{}",
+            both.summary
+        );
+        assert_eq!(both.holds.len(), 2);
         let none = with(&|f| f.stands = "no_phrase".into());
         assert!(
             none.holds

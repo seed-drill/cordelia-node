@@ -117,7 +117,7 @@ use crate::commands;
 use crate::error::ApiError;
 use crate::look::CarriedWordLook;
 use crate::names;
-use crate::native_lock;
+use crate::native_lock::{self, to_change};
 use crate::person::{self, NotCounted, PersonError, in_one};
 use crate::state::{AppState, AtRelays};
 use crate::take;
@@ -1551,6 +1551,18 @@ pub fn follow(
             if let Err(e) = noted {
                 tracing::error!(error = %e, "secrets: could not note of which devices to remind");
             }
+            // And of the values that Cordelia keeps itself, where a device that it removes could
+            // open them (decision 2026-12-22 (native lock), rule 6). The look says later which of
+            // them did not come in.
+            let noted = person::by_itself(conn, || {
+                let held = person::held(conn)?.ok_or(PersonError::FollowsNoPhrase)?;
+                let phrase_key = held.following.phrase_key;
+                let openers = native_lock::openers_among(&phrase_key, &read.secrets, &to_look.gone);
+                to_change::removed(conn, &openers, at)
+            })?;
+            if let Err(e) = noted {
+                tracing::error!(error = %e, "secrets: could not note what is to be changed");
+            }
             Ok((applied.number, before))
         });
         if applied.is_ok() {
@@ -2356,12 +2368,19 @@ fn looks_at_secrets(
     // another device set or removed later, which is there.
     let conn = db(state);
     let (mut left, mut older) = (Vec::new(), Vec::new());
+    let is_removed =
+        |(name, was): (&SecretName, &Stands)| (was.what == What::Removed).then(|| name.clone());
+    let removed_there: Vec<SecretName> = last.iter().filter_map(is_removed).collect();
     for (name, was) in last.into_iter().filter(|(_, it)| it.what == What::Value) {
         match native_lock::values::counts(&conn, &name).unwrap_or(None) {
             Some(is) if is.place >= was.place => {}
             Some(is) if is.what == What::Value => older.push(name),
             _ => left.push((name, was.by)),
         }
+    }
+    let gone = left.iter().map(|(name, _)| name.clone());
+    if let Err(e) = in_one(&conn, || to_change::left_out(&conn, gone, removed_there)) {
+        tracing::error!(error = %e, "secrets: could not note what did not come in");
     }
     OfSecrets {
         not_all: cut,
@@ -6036,6 +6055,37 @@ mod tests {
         assert_eq!(says("value/d").as_deref(), Some("later"));
         assert_eq!(says("value/again"), None);
         assert_eq!(says("value/again-lost").as_deref(), Some("its own"));
+        // Both devices are removed, and both could open the secrets: each that came in is to be
+        // changed, and each that did not. So is what the other one removed.
+        let to_change = to_change::list(&conn, &node.state.identity.public_key());
+        let to_change = to_change.unwrap().unwrap();
+        let of: Vec<[u8; 32]> = to_change.devices.iter().map(|(key, _)| *key).collect();
+        let mut both = [gone.s.key(0), gone.s.key(1)];
+        both.sort();
+        assert_eq!(of, both);
+        let names = to_change.names.iter().map(|(name, is_here)| match is_here {
+            true => name.to_string(),
+            false => format!("-{name}"),
+        });
+        let is = [
+            "a",
+            "-again",
+            "again-lost",
+            "b",
+            "back",
+            "c",
+            "d",
+            "-its",
+            "-over",
+            "through",
+        ];
+        assert_eq!(names.collect::<Vec<_>>(), is);
+        let removed: Vec<&str> = to_change
+            .removed_there
+            .iter()
+            .map(SecretName::as_str)
+            .collect();
+        assert_eq!(removed, ["gone", "wiped"]);
         // Nobody had a name in a vault: there is nothing to do at one.
         let reminds = cordelia_storage::secret_devices::waits(&conn).unwrap();
         assert!(reminds.is_empty(), "{reminds:?}");

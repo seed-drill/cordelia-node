@@ -3279,7 +3279,7 @@ fn after_the_recovery(
     };
     let (sync, seen) = status_then_holds(|| node.sync_status(), || node.look());
     let seen = seen?;
-    for line in crate::person_cmd::used_vaults_lines(&seen) {
+    for line in crate::person_cmd::removed_devices_lines(&seen) {
         say(line);
     }
     let to_come = match &sync {

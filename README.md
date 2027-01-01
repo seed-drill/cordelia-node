@@ -827,8 +827,10 @@ What to know:
   them before you say yes. After it, do steps 2 and 3 again.
 - **If a chip was cleared, or you have a new machine,** run `cordelia secret setup`
   there. Your recovery phrase opens every value that this device has.
-- **If you lose a device, remove it first.** Then change each value where it is
-  from, and set it again. Until you remove it, each new value has a copy for it.
+- **If you lose a device, remove it first.** Until you remove it, each new value has
+  a copy for it. Then run `cordelia secret removed` on the device where you removed
+  it. It lists each secret that the lost one could open. Change each one where it is
+  from, and set it again. The status there reminds you until you say that it is done.
 - **If you had only that device,** run `cordelia recover` on a new machine, and then
   `cordelia secret setup`. If the lost one can be in someone else's hands, what it
   set does not come back by itself. The recovery names those secrets, and says how

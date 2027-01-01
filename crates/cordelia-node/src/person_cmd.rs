@@ -2686,15 +2686,19 @@ fn access_says(handed: &Handed, signs: &Statement) -> Vec<String> {
 }
 
 /// What a removal and a recovery end with, where a removed device may have used a vault
-/// (decision 2026-12-22 (secrets), rule 9): which, and that it comes first. Nothing
-/// where none did, and nothing is asked.
-pub(crate) fn used_vaults_lines(seen: &Value) -> Vec<String> {
-    let devices = crate::status_cmd::used_vaults(seen);
-    if devices.is_empty() {
-        return Vec::new();
+/// (decision 2026-12-22 (secrets), rule 9), or could open the secrets that Cordelia keeps (the
+/// native lock's rule 6): which, and that a login comes first. Nothing where none did, and nothing
+/// is asked.
+pub(crate) fn removed_devices_lines(seen: &Value) -> Vec<String> {
+    let devices = |field| crate::status_cmd::removed_devices(seen, field);
+    let used_vaults = devices("secrets_to_do");
+    let says = crate::indicator::removed_devices_say(&used_vaults, &devices("secrets_to_change"));
+    let says = says.iter().map(|says| crate::history_cmd::printable(says));
+    let mut lines: Vec<String> = says.collect();
+    if !used_vaults.is_empty() {
+        lines.push(DO_THAT_FIRST.into());
     }
-    let says = crate::indicator::used_vaults_says(&devices);
-    vec![crate::history_cmd::printable(&says), DO_THAT_FIRST.into()]
+    lines
 }
 
 /// Said after them: a login that nobody ended is what is live.
@@ -3165,7 +3169,7 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                     // The change is made: a look that fails says nothing here,
                     // and the status holds the same.
                     let seen = look(config_path).unwrap_or_default();
-                    for line in used_vaults_lines(&seen) {
+                    for line in removed_devices_lines(&seen) {
                         println!("{line}");
                     }
                 }

@@ -701,6 +701,15 @@ fn list_said(
     if !used.is_empty() {
         answer["secrets_to_do"] = used.into();
     }
+    // And each that could open the secrets that Cordelia keeps itself (decision 2026-12-22
+    // (native lock), rule 6).
+    let could_open = crate::secrets::could_be_opened_by(&db(state)).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "secrets: could not read whether any are to be changed");
+        Vec::new()
+    });
+    if !could_open.is_empty() {
+        answer["secrets_to_change"] = could_open.into();
+    }
     answer["names"] = names;
     Ok(answer)
 }
