@@ -60,12 +60,13 @@ pub struct Holds {
     pub date: Option<u64>,
 }
 
-/// What this device holds, by one read of it.
-pub fn holds(conn: &Connection, when: When) -> Result<Holds, PersonError> {
+/// What the device whose key is `own` holds, by one read of it. The values are in the one order
+/// ([`super::is_behind`]): of more than `SECRETS_MAX` the first are sealed again.
+pub fn holds(conn: &Connection, own: &[u8; 32], when: When) -> Result<Holds, PersonError> {
     let standing = Standing::to_write(conn)?;
     let secret = standing.name_secret(conn, SECRETS_CHANNEL_NAME)?;
     let lock = Lock::of(&standing, &secret);
-    let all = lock.all(conn)?;
+    let all = lock.in_order(conn, own)?;
     let latest = all.iter().map(|one| one.stands.place.2).max();
     let agreed = when.agreed.and_then(|at| u64::try_from(at).ok());
     let date = agreed.map(|at| at.max(latest.map_or(0, |word| word.saturating_add(1))));
@@ -281,7 +282,7 @@ pub async fn held(
     blocking(state, move |state| {
         let own = state.identity.public_key();
         let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        let holds = holds(&db, When::of(state)).map_err(refused)?;
+        let holds = holds(&db, &own, When::of(state)).map_err(refused)?;
         let mut openers = Vec::new();
         for (named, whose) in &holds.openers {
             let is_another = *whose != own && *whose != holds.follows;
@@ -295,9 +296,18 @@ pub async fn held(
         }
         let of_the_lock = secret_names::sent_nowhere_of(&db, &state.identity, is_judged);
         let values = &holds.values;
+        // Of the others how many each device set, for a person: a thief can plant hundreds.
+        let mut more = Vec::new();
+        if !values.others.is_empty() {
+            let seen = super::values::seen(&db, &own).map_err(refused)?;
+            for (setter, count) in seen.iter().flat_map(|seen| seen.list().1) {
+                let set_by = super::values::who(&db, setter)?;
+                more.push(json!({ "set_by": set_by, "count": count }));
+            }
+        }
         let mut answer = json!({
             "device": hex::encode(own), "phrase": hex::encode(holds.follows),
-            "openers": openers, "count": values.first.len() + values.others.len(),
+            "openers": openers, "count": values.first.len() + values.others.len(), "more": more,
             "sent_nowhere": of_the_lock.map_err(refused)?,
         });
         if asked.values {
@@ -311,7 +321,7 @@ pub async fn held(
     .await
 }
 
-fn as_json((name, record): &Named) -> Json {
+pub(super) fn as_json((name, record): &Named) -> Json {
     json!({ "name": name, "record": BASE64.encode(record) })
 }
 

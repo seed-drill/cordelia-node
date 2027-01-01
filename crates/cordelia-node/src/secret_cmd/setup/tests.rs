@@ -111,8 +111,11 @@ fn each_refusal_of_the_chip_says_what_to_do() {
         ),
         (Refused::NoChip, "TPM, fTPM or PTT"),
         (Refused::NoChip, "This machine still carries your secrets"),
-        (Refused::Busy, "The chip is busy."),
-        (Refused::Busy, again),
+        (Refused::ChipNotUsed, "Then run the same command again."),
+        (
+            Refused::Busy,
+            "The chip is busy. Run the same command again.",
+        ),
         (Refused::Failed, "did not keep what opens"),
         (Refused::Failed, again),
         (Refused::Failed, "If it says so again, update Cordelia."),
@@ -145,20 +148,29 @@ fn what_it_does_and_what_it_did_is_said_by_name() {
     let left = [
         ("value/github-token".to_string(), left_says("later")),
         ("value/a\u{1b}[2J".to_string(), left_says("newer")),
-        ("value/db".to_string(), not_opened_says(Left::PastTheMost)),
+        (
+            "value/db".to_string(),
+            not_opened_says(NotOpened::DidNotOpen),
+        ),
         ("value/his".to_string(), left_says("ahead")),
         ("value/shut".to_string(), left_says("out_of_reach")),
     ];
-    let done = done_says(2, &left);
+    let more = ["! There are 1664 more".to_string()];
+    let done = done_says(2, &left, &more);
     assert!(
         done.contains("opens 2 secrets now.\nThese do not open here:\n  github-token: another")
     );
-    assert!(done.contains("db: you have more than 128 secrets"));
+    assert!(done.contains("db: your recovery phrase does not open it"));
+    assert!(done.ends_with("This device opens 128 secrets at most.\n! There are 1664 more"));
     assert!(done.contains("his: its date is more than a day after the clock"));
     assert!(done.contains("shut: ") && done.contains("a copy of the files of this device"));
     assert!(
         !done.contains('\u{1b}') && !done.contains("value/"),
         "{done:?}"
     );
-    assert!(!done_says(0, &[]).contains("do not open"));
+    let none = done_says(0, &[], &[]);
+    assert!(
+        !none.contains("do not open") && !none.contains("at most"),
+        "{none}"
+    );
 }

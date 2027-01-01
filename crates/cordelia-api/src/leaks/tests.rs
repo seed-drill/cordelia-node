@@ -28,6 +28,16 @@ fn whose(kept: &str) -> Whose {
     Whose::read(kept).unwrap()
 }
 
+/// A row that a run gives, of a value that is in a vault.
+fn gives(name: &str, value: &str, now: i64) -> Known {
+    Known {
+        whose: whose(name),
+        row: row(value),
+        ran_at: now,
+        in_memory_alone: false,
+    }
+}
+
 impl Node {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -47,11 +57,31 @@ impl Node {
         self.leaks.open(&conn, Some(key_of(7))).unwrap();
     }
 
-    fn ran_at(&self, name: &str, value: &str, now: i64) {
+    fn given(&self, known: Known) {
         let conn = self.db.lock().unwrap();
-        let rows = [(whose(name), row(value))];
-        let given = self.leaks.given(&conn, &key_of(7).id(), &rows, now);
+        let given = self.leaks.given(&conn, &key_of(7).id(), &[known]);
         assert_eq!(given.unwrap(), Given::Taken);
+    }
+
+    fn ran_at(&self, name: &str, value: &str, now: i64) {
+        self.given(gives(name, value, now));
+    }
+
+    /// `value` is given for `name`, as one that Cordelia keeps itself.
+    fn is_kept(&self, name: &str, value: &str) {
+        self.given(Known {
+            in_memory_alone: true,
+            ..gives(name, value, NOW)
+        });
+    }
+
+    /// How many rows, and how many hashes of one, the tables on disk have.
+    fn hashes_on_disk(&self) -> [i64; 3] {
+        let conn = self.db.lock().unwrap();
+        ["secret_rows", "secret_refused", "secret_cleared"].map(|table| {
+            let asked = format!("SELECT COUNT(hash) FROM {table}");
+            conn.query_row(&asked, [], |row| row.get(0)).unwrap()
+        })
     }
 
     fn ran(&self, name: &str, value: &str) {
@@ -387,16 +417,97 @@ fn rows_of_another_key_are_not_taken() {
     let node = Node::new();
     node.ran("one", TOKEN);
     let conn = node.db.lock().unwrap();
-    let rows = [(whose("one"), row(TOKEN))];
-    let given = node.leaks.given(&conn, &key_of(8).id(), &rows, NOW);
-    assert_eq!(given.unwrap(), Given::OfAnotherKey);
+    let given = |byte| {
+        let (key, rows) = (key_of(byte).id(), [gives("one", TOKEN, NOW)]);
+        node.leaks.given(&conn, &key, &rows).unwrap()
+    };
+    assert_eq!(given(8), Given::OfAnotherKey);
     node.leaks.open(&conn, Some(key_of(8))).unwrap();
     assert_eq!(kept::rows(&conn).unwrap(), []);
-    let given = node.leaks.given(&conn, &key_of(7).id(), &rows, NOW);
-    assert_eq!(given.unwrap(), Given::OfAnotherKey);
+    assert_eq!(given(7), Given::OfAnotherKey);
     node.leaks.open(&conn, None).unwrap();
-    let given = node.leaks.given(&conn, &key_of(8).id(), &rows, NOW);
-    assert_eq!(given.unwrap(), Given::OfAnotherKey);
+    assert_eq!(given(8), Given::OfAnotherKey);
+}
+
+/// **Nothing of a value that Cordelia keeps itself reaches the disk** (decision
+/// 2026-12-22 (native lock), rule 5), however long it is: not its row, and not its hash
+/// where it stops a file, or the copy of one, or where a person lets one go. It is looked
+/// for all the same. After a restart the node does not know it, and a file that it stopped
+/// waits for a person.
+#[test]
+fn a_value_that_cordelia_keeps_is_known_in_memory_alone() {
+    let node = Node::new();
+    node.is_kept("github", TOKEN);
+    node.is_kept("github", LATER);
+    for (name, value) in [("a.md", TOKEN), ("b.md", LATER), ("c.md", TOKEN)] {
+        assert_eq!(node.stops(name, value).as_deref(), Some("github"));
+    }
+    {
+        let conn = node.db.lock().unwrap();
+        node.leaks.copied(&conn, &node.at("c.md"), "d.md").unwrap();
+    }
+    assert!(node.clears("b.md"));
+    assert_eq!(node.stops("b.md", LATER), None);
+    // The value is out of this one: a check says so, since the row is known.
+    assert_eq!(node.stops("c.md", "ordinary"), None);
+    assert_eq!(node.hashes_on_disk(), [0; 3]);
+    let on_disk = node.on_disk();
+    for value in [TOKEN, LATER] {
+        let hash = row(value).hash;
+        assert!(!on_disk.windows(32).any(|bytes| bytes == hash));
+    }
+
+    node.starts();
+    assert_eq!(node.leaks.looks_for(), []);
+    assert!(node.is_forgotten("a.md"));
+    assert_eq!(node.stops("a.md", "ordinary").as_deref(), Some("github"));
+    assert_eq!(node.stops("e.md", TOKEN), None);
+}
+
+/// **Where a name was a vault's before, its old rows go from the disk** as Cordelia has a
+/// value of that name: the old value can be the very same. With them go their hashes, where
+/// they stop a file or a person let one go, and the copy of the database from before an
+/// upgrade, which has them too. In memory all of them are known until the node starts again,
+/// and another name's stay as they are.
+#[test]
+fn what_was_known_of_a_vaults_value_goes_from_the_disk() {
+    let node = Node::new();
+    let copy = node.dir.path().join("cordelia.db.before-9.9.9");
+    let (same, older) = (TOKEN, LATER);
+    for value in [same, older] {
+        node.ran("github", value);
+    }
+    node.ran("another", "a-value-of-another-name-in-a-vault");
+    assert_eq!(node.stops("a.md", same).as_deref(), Some("github"));
+    assert_eq!(node.stops("b.md", older).as_deref(), Some("github"));
+    assert!(node.clears("b.md"));
+    assert_eq!(node.hashes_on_disk(), [3, 1, 1]);
+
+    std::fs::write(&copy, "what it had").unwrap();
+    node.is_kept("github", same);
+    assert!(!copy.exists());
+    assert_eq!(node.hashes_on_disk(), [1, 0, 0]);
+    let kept_on_disk = || {
+        let conn = node.db.lock().unwrap();
+        let rows = kept::rows(&conn).unwrap().into_iter();
+        rows.map(|one| one.whose.kept()).collect::<Vec<_>>()
+    };
+    assert_eq!(kept_on_disk(), ["another"]);
+
+    // All of it is known still, and nothing of it is written again.
+    assert!(!node.is_forgotten("a.md"));
+    for (name, value) in [("c.md", same), ("d.md", older)] {
+        assert_eq!(node.stops(name, value).as_deref(), Some("github"));
+        assert!(node.clears(name));
+    }
+    assert_eq!(node.hashes_on_disk(), [1, 0, 0]);
+
+    // There is nothing of it on the disk now, so the copy stays.
+    std::fs::write(&copy, "what it had").unwrap();
+    node.is_kept("github", same);
+    assert!(copy.exists());
+    node.starts();
+    assert_eq!(node.leaks.looks_for(), [whose("another")]);
 }
 
 /// An unchanged text is not checked again, until a value is added: seen by
@@ -518,8 +629,8 @@ async fn asks(path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
         let db = state.db.lock().unwrap();
         let leaks = &state.secrets.leaks;
         leaks.open(&db, Some(key_of(7))).unwrap();
-        let rows = [(whose("github"), row(TOKEN))];
-        let given = leaks.given(&db, &key_of(7).id(), &rows, NOW);
+        let rows = [gives("github", TOKEN, NOW)];
+        let given = leaks.given(&db, &key_of(7).id(), &rows);
         assert_eq!(given.unwrap(), Given::Taken);
     }
     let app = App::new()

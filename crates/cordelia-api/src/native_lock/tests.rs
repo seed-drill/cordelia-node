@@ -19,6 +19,7 @@ use crate::several::{EACH_UNREADABLE, Machine, Node, Several, entry_by, no_versi
 use crate::take::{Taken, take};
 
 mod setup;
+mod values;
 
 const DAY: i64 = 24 * 60 * 60;
 const TOKEN: &str = "value/github-token";
@@ -1655,7 +1656,18 @@ fn after_a_removal(is_agreed: bool) -> AfterARemoval {
         by(1, 1, &of(1).0, of(1).1),
         by(1, 1, &of(2).0, of(2).1),
         by(0, 1, "value/theirs", b"junk".to_vec()),
+        // The laptop had removed this name before the tablet set it.
+        by(2, 1, "value/over", value(2, "value/over", at + 2, "since")),
+        // One that the tablet removed, and nobody has a value of.
+        by(
+            2,
+            1,
+            "value/wiped",
+            openers.removed(2, "value/wiped", at + 2),
+        ),
     ];
+    let removed = openers.removed(0, "value/over", at + 1);
+    assert_eq!(keeps(&mut s, 0, "value/over", removed), Kept::Yes);
     s.change(0, &[0, 1], &[2]);
     let keys = (0..3).map(|n| s.key(n)).collect();
     let node = Node::of(s.machines.remove(0));
@@ -1699,8 +1711,8 @@ async fn a_carry_by_command_brings_in_what_counts() {
     let done = carry_name(state, SECRETS_CHANNEL_NAME, false)
         .await
         .unwrap();
-    // Of the tablet's: under four names, and its opener.
-    assert_eq!((done.tally.carried, done.tally.cut), (5, 5), "{done:?}");
+    // Of the tablet's: under six names, and its opener.
+    assert_eq!((done.tally.carried, done.tally.cut), (5, 7), "{done:?}");
     assert_eq!(there.counts("value/through"), some(at, "it"));
     assert_eq!(there.counts("value/alone"), some(at, "it"));
     assert_eq!(there.counts(TOKEN), some(at + 5, "later"));
@@ -1712,6 +1724,7 @@ async fn a_carry_by_command_brings_in_what_counts() {
         "value/ahead",
         "value/its",
         "value/again",
+        "value/wiped",
     ] {
         assert_eq!(there.counts(name), None, "{name}");
     }
@@ -1732,7 +1745,8 @@ async fn a_carry_by_command_brings_in_what_counts() {
 
 /// **What a removed device set comes in with the phrase, and only where there is
 /// nothing** (section 7, item 1): what a person is shown, and then taken, is under
-/// each name the one that counts, and none that is dated ahead.
+/// each name the one that counts, and none that is dated ahead. A name that was removed
+/// before the value was set has nothing. That the device removed a name is not taken.
 #[actix_web::test]
 async fn what_a_removed_device_set_comes_in_with_the_phrase_where_there_is_none() {
     let there = after_a_removal(true);
@@ -1742,8 +1756,8 @@ async fn what_a_removed_device_set_comes_in_with_the_phrase_where_there_is_none(
         .await
         .unwrap();
     assert_eq!(
-        (&found["empty"], &found["above"][0]),
-        (&3.into(), &TOKEN.into()),
+        (&found["empty"], &found["above"], &found["deletes"]),
+        (&4.into(), &serde_json::json!([TOKEN]), &1.into()),
         "{found}"
     );
     let allows = Allows::From {
@@ -1754,7 +1768,9 @@ async fn what_a_removed_device_set_comes_in_with_the_phrase_where_there_is_none(
     let phrase = cordelia_crypto::phrase::Phrase::parse(crate::several::WORDS).unwrap();
     let word = there.node.word(&phrase, &allows);
     let done = take_from(state, &word).await.unwrap();
-    assert_eq!(done["carried"], 3, "{done}");
+    assert_eq!(done["carried"], 4, "{done}");
+    assert_eq!(there.counts("value/over"), some(at + 2, "since"));
+    assert_eq!(there.counts("value/wiped"), None);
     assert_eq!(there.counts("value/theirs"), some(at, "its last"));
     // The desktop alone signed the entry of this one.
     assert_eq!(there.counts("value/its"), some(at, "it"));

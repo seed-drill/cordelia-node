@@ -1582,6 +1582,7 @@ pub(crate) fn leave(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_lock::Takes;
     use crate::person::{first_statement, shown, who_counts};
     use crate::several::{
         Machine, OTHER_WORDS, Several, change_that_does_not_open_for, entry_by, listed_as,
@@ -1602,6 +1603,7 @@ mod tests {
             carried: 0,
             no_version: Vec::new(),
             not_carried: Vec::new(),
+            secrets: Some(Takes::default()),
         }
     }
 
@@ -4203,6 +4205,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!(s[1].secret(), s[0].secret());
@@ -4359,6 +4362,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
         let back = &s[2];
@@ -4423,6 +4427,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!((s[1].state(), s[1].secret()), (State::Applied, secret));

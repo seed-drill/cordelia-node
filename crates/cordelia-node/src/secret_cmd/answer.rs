@@ -27,6 +27,12 @@ use super::refusal::Refusal;
 pub struct SecretValue(Zeroizing<Vec<u8>>);
 
 impl SecretValue {
+    /// A value that Cordelia keeps itself, or that a person sets: whoever calls this has
+    /// bounded it.
+    pub fn of(value: Zeroizing<Vec<u8>>) -> Self {
+        Self(value)
+    }
+
     /// The value, for the run's program and for the cleaning of its output.
     pub fn bytes(&self) -> &[u8] {
         &self.0

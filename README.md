@@ -323,6 +323,8 @@ remove-device <key>` on one you still have. It shows what it will do, asks
 you to type yes, then asks for the phrase.
 
 - Keep the machine on until the command says you can close it.
+- If you run it on a new machine, and Cordelia keeps [secrets](#with-no-vault)
+  for you, wait ten minutes after you set that machine up.
 - Once a device has read the removal, the removed device can read nothing
   it writes, and it takes nothing from the removed device. A device that is
   off reads the removal when it next reaches a relay. `cordelia devices`
@@ -725,14 +727,125 @@ without someone.
 ## Secrets: a trial, off by default
 
 An agent can use a token or a password by its name, and not see its value by
-accident. The value stays in a vault of yours, an
-[OpenBao](https://openbao.org) server, version 2 of its KV store. Cordelia
-keeps the name, and where the value is.
+accident. The value can be in one of two places:
+
+- **Cordelia keeps it itself.** You need no vault. The chip of your machine opens
+  it: [With no vault](#with-no-vault).
+- **It is in a vault of yours,** an [OpenBao](https://openbao.org) server:
+  [With a vault](#with-a-vault).
 
 **This protects against accident, not against an agent that means to show a
 value, or that was told to.** The agent chooses the program that gets it. So
 never allow `cordelia secret run *` in an agent's permissions: allow each
 whole line, with its program.
+
+### With no vault
+
+This comes with the version after v0.2.0-beta.2.
+
+**First see if your machine can do it.** It needs Linux with systemd 256 or
+later, and a TPM, the chip that most PCs have. On Debian 13 the system uses the
+chip only with two more packages:
+`sudo apt install libtss2-esys-3.0.2-0t64 libtss2-rc0t64`. Then ask it:
+
+```bash
+systemctl --version         # the first line says which systemd you have
+systemd-analyze has-tpm2    # yes: it can use the chip. no: it cannot
+```
+
+If the second says `partial`, try it: step 2 says what is missing. It does not
+work:
+
+- on a Mac yet,
+- in WSL2, and in most containers,
+- on Ubuntu 24.04, which has systemd 255,
+- on a PC with no TPM, or with the TPM off in its firmware.
+
+There, use [a vault](#with-a-vault). Such a machine still carries your secrets
+for your other devices, and cannot open them.
+
+You also need a recovery phrase. If you have none yet, run `cordelia phrase`
+first.
+
+1. Turn secrets on in `~/.cordelia/config.toml`:
+   ```toml
+   [secrets]
+   enabled = true
+   ```
+   Then restart the node: `systemctl --user restart cordelia`.
+2. Set this device up. It asks the chip first, and says so if it cannot use it.
+   Then it reads your relays, for two minutes at most. Then it asks for your
+   recovery phrase.
+   ```bash
+   cordelia secret setup
+   ```
+3. Set a secret, and paste the value. Nothing that you type is shown.
+   ```bash
+   cordelia secret set github-token
+   ```
+   A value of several lines comes from a file. Take one that a program reads
+   from a variable, such as the key of a GitHub App:
+   `cordelia secret set app-key < app.private-key.pem`.
+4. See that it works:
+   ```bash
+   cordelia secret run --env GH_TOKEN=github-token -- gh auth status
+   ```
+5. Tell your agents the names, and allow the lines that they may run. This is for
+   Claude Code, in `~/.claude/settings.json`:
+   ```json
+   {
+     "hooks": {
+       "SessionStart": [{ "hooks": [{ "type": "command", "command": "~/.cordelia/bin/cordelia secret names --session" }] }]
+     },
+     "permissions": {
+       "allow": ["Bash(cordelia secret run --env GH_TOKEN=github-token -- gh pr list)"]
+     }
+   }
+   ```
+   If the file has a `SessionStart` already, add the command to that one.
+6. In its next session the agent knows the name. It runs the line that you allowed:
+   ```bash
+   cordelia secret run --env GH_TOKEN=github-token -- gh pr list
+   ```
+
+**On a second laptop,** do steps 1 and 2. Its `setup` gives it a copy of every
+secret that you have. From then on each `set` on one device reaches the others.
+Steps 5 and 6 are the same there.
+
+**If the new laptop takes the place of an old one,** set the new one up, wait ten
+minutes, and then remove the old one. A removal takes back what the old one sent
+in the last ten minutes, and a new laptop got everything in that time.
+`cordelia remove-device` names those secrets before you say yes.
+
+What to know:
+
+- **Cordelia has the only copy of a value.** Keep it where you got it from, too.
+  `cordelia secret rm` ends it on all your devices, and nobody can get it back.
+- **Whoever sets a value has seen it.** Set a secret yourself, so that your agent
+  does not see it.
+- **A new recovery phrase leaves your secrets behind.** `cordelia phrase` names
+  them before you say yes. After it, do steps 2 and 3 again.
+- **If a chip was cleared, or you have a new machine,** run `cordelia secret setup`
+  there. Your recovery phrase opens every value that this device has.
+- **If you lose a device, remove it first.** Then change each value where it is
+  from, and set it again. Until you remove it, each new value has a copy for it.
+- **If you had only that device,** run `cordelia recover` on a new machine, and then
+  `cordelia secret setup`. If the lost one can be in someone else's hands, what it
+  set does not come back by itself. The recovery names those secrets, and says how
+  to get them.
+- **Look who set a secret.** `cordelia secret list` says which device did, and when.
+  If you do not know the device, or the day is after you removed it, somebody else
+  set it. Then change the value where it is from, and set it again.
+- **A name can move from a vault to Cordelia.** Each device that used it there then
+  waits for your yes: `cordelia secret accept <name>`.
+- **Any program that you run can open your secrets,** as it can read all else of
+  yours. A copy of the disk without the chip opens none. Whoever takes the whole
+  machine can open them, unless its disk is encrypted.
+
+### With a vault
+
+The value stays in a vault of yours, an OpenBao server, version 2 of its KV
+store. Cordelia keeps the name, and where the value is.
 
 1. Turn it on in `~/.cordelia/config.toml`, then restart the node:
    ```toml
@@ -757,9 +870,7 @@ whole line, with its program.
    cordelia secret run --env GH_TOKEN=github-token -- gh pr list
    ```
 
-Where the program prints the value, the agent sees `[secret github-token]` in
-its place. `cordelia secret run --help` says what is not found. `cordelia
-secret login` shows the hook that tells your agents the names.
+`cordelia secret login` shows the hook that tells your agents the names.
 
 Your other devices get each name and where its value is, and never the value.
 On each, turn secrets on, name the same vault, and log in. If another device
@@ -768,31 +879,38 @@ secret until you say yes. `cordelia secret accept <name>` shows you both
 places. If you did not make the change, somebody else can have one of your
 devices.
 
-**A value that was used on a device does not go out from it in a memory file
-or a message.** Cordelia checks each before it leaves, for 30 days after the
-value was last used there. A value of fewer than 24 bytes it knows only until
-the node restarts. Then the value has to be used again. A memory file with a
-value in it stays as it is on that device, and your other devices keep its
-last version. The status shows red, and `cordelia sync status` names the file
-and the secret. Write the secret's name in the place of the value, and the
-file syncs again. Where Cordelia does not know the value any more, the status
-says to run `cordelia secret clear <file>` too. If the text only looks like
-the secret, that command lets the file go, on that device alone. If a secret
-is a common word that stops your messages, you can remove its name with
-`cordelia secret rm`. That removes it from all your devices, and this one then
-looks for its value no more. Each of the two asks you at a terminal, and an
-agent has to ask you. `cordelia secret clear --help` says what the check does
-not find.
+### What a value does not get into
 
-If you lose a device, remove it, and then run `cordelia secret removed`. It
-asks you to end every login of that device, and to change every value that its
-login could read. Do the logins first: until they are ended, whoever has the
-device can use them, and read the new values too. You need a login that may end
-others. To help you, it shows the logins, as commands to copy, and the names
-that it knows of. Your vault can have more, so look there too. The device where
-you removed it reminds you, until you say there that all is done. `cordelia
-secret logout` ends the login from the device itself. Where it did not see the
-login end, it says so, and what to run.
+Where the program prints the value, the agent sees `[secret github-token]` in
+its place. `cordelia secret run --help` says what is not found.
+
+**A value that was used on a device does not go out from it in a memory file or
+a message.** Cordelia checks each before it leaves, for 30 days after the value
+was last used there. A value of fewer than 24 bytes it knows only until the
+node restarts. So it is with every value that Cordelia keeps itself. Then the
+value has to be used again. A memory file with a value in it stays as it is on
+that device, and your other devices keep its last version. The status shows
+red, and `cordelia sync status` names the file and the secret. Write the
+secret's name in the place of the value, and the file syncs again. Where
+Cordelia does not know the value any more, the status says to run `cordelia
+secret clear <file>` too. If the text only looks like the secret, that command
+lets the file go, on that device alone. If a secret is a common word that stops
+your messages, you can remove its name with `cordelia secret rm`. That removes
+it from all your devices, and this one then looks for its value no more. Each
+of the two asks you at a terminal, and an agent has to ask you. `cordelia
+secret clear --help` says what the check does not find.
+
+### If you lose a device with a login to a vault
+
+Remove it, and then run `cordelia secret removed`. It asks you to end every
+login of that device, and to change every value that its login could read. Do
+the logins first: until they are ended, whoever has the device can use them,
+and read the new values too. You need a login that may end others. To help you,
+it shows the logins, as commands to copy, and the names that it knows of. Your
+vault can have more, so look there too. The device where you removed it reminds
+you, until you say there that all is done. `cordelia secret logout` ends the
+login from the device itself. Where it did not see the login end, it says so,
+and what to run.
 
 ## Relays
 

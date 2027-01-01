@@ -17,6 +17,9 @@ use cordelia_network::messages::{Protocol, WireMessage};
 use cordelia_node::api_socket::{self, Answered};
 
 pub mod chip;
+#[cfg(target_os = "linux")]
+pub mod lock;
+pub mod vault;
 
 /// The usual hold written into each node's configuration: how many messages
 /// between two agents, unread by a person, stop sending. The tests take
@@ -1764,16 +1767,16 @@ pub fn wait_for<T>(
 }
 
 /// What a node or a command is given, as `LD_PRELOAD`, to have the clock of a machine that is
-/// `secs` seconds behind: a library of the test's own, made in `dir`. Nothing else of the
+/// `secs` seconds behind, or ahead where that is less than nothing: a library of the test's own, made in `dir`. Nothing else of the
 /// machine changes. The clock that measures how long something takes is as it was.
 #[cfg(target_os = "linux")]
-pub fn clock_behind(dir: &std::path::Path, secs: u64) -> String {
+pub fn clock_behind(dir: &std::path::Path, secs: i64) -> String {
     let (source, library) = (dir.join("clock.c"), dir.join("clock.so"));
     let code = format!(
         "#define _GNU_SOURCE\n#include <sys/syscall.h>\n#include <time.h>\n#include <unistd.h>\n\
          int clock_gettime(clockid_t which, struct timespec *now) {{\n\
          int done = syscall(SYS_clock_gettime, which, now);\n\
-         if (done == 0 && which == CLOCK_REALTIME) now->tv_sec -= {secs};\nreturn done;\n}}\n"
+         if (done == 0 && which == CLOCK_REALTIME) now->tv_sec -= ({secs});\nreturn done;\n}}\n"
     );
     std::fs::write(&source, code).unwrap();
     let made = Command::new("cc")

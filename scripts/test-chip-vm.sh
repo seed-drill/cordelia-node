@@ -12,10 +12,11 @@
 #
 #   1. Debian as its image comes has a chip and no library for it: `setup` refuses. The
 #      library is put in by the command that `setup` says. Then, on both systems: `setup`,
-#      from end to end. The block opens for its user, and for no other. With the service
+#      `set` and a run, from end to end. The block opens for its user, and for no other. With the service
 #      stopped, and with none, `setup` refuses, each in its own words.
-#   2. After a restart the block opens. Another user clears the chip. The block opens
-#      no more, and `setup` makes another.
+#   2. After a restart the block opens, and a run of the laptop as it was gets its value.
+#      Another user clears the chip. The block opens no more, a run says that `setup` is
+#      needed, and `setup` makes another.
 #   3. The same disk with another chip: the block does not open. `setup` makes another
 #      there, so it is not that the service does not work.
 #   4. With no chip: `setup` refuses, and the block does not open.
@@ -124,7 +125,7 @@ case $boot in
         tail -5 /root/apt.log; says "FAILED: the command that it says puts the library in"
       fi
     fi
-    try alice keeps "the chip keeps the seed, and setup goes through"
+    try alice keeps "the chip keeps the seed, and setup, set and a run go through"
     try alice opens "the block opens for its user"
     try bob "does not open" "the block does not open for another user"
     systemctl stop systemd-creds.socket
@@ -134,8 +135,10 @@ case $boot in
     ;;
   2)
     try alice opens "the block opens after a restart"
+    try alice runs "a run after a restart gets the value"
     if clears; then says "ok: another user clears the chip"; else says "FAILED: another user clears the chip"; fi
     try alice "does not open" "a chip that was cleared opens nothing"
+    try alice "runs nothing" "a run with a chip that was cleared says what to do"
     try alice keeps "setup again makes another"
     try alice opens "the other opens"
     ;;
@@ -210,7 +213,7 @@ boots 4 none
 
 tr -d '\r' < <(cat "$work"/said-*.log) | grep '^CHIP ' > "$work/all"
 # The library, and what stands before it, are Debian's alone.
-case $system in debian) expected=16 ;; *) expected=14 ;; esac
+case $system in debian) expected=18 ;; *) expected=16 ;; esac
 passed=$(grep -c '^CHIP ok: ' "$work/all" || true)
 echo "$system: $passed of $expected steps passed, in $SECONDS seconds"
 ! grep '^CHIP FAILED' "$work/all" && [ "$passed" = "$expected" ]

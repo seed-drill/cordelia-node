@@ -150,21 +150,22 @@ impl ReadsKeys {
     /// other key is dropped as it is read: it is no part of what is
     /// typed next.
     fn waits(&self, long: Duration) -> anyhow::Result<()> {
-        self.drops_keys(long, false)
+        self.drops_keys(long, false).map(drop)
     }
 
     /// Wait until nothing has been typed for `quiet`, with nothing said:
     /// what is typed until then is dropped as it is read, and each key
     /// begins the wait again. So what a person goes on typing after a
     /// cross is no answer to the number that is asked again (decision
-    /// 2026-10-04 §16). Ctrl-C ends it at once, with [`INTERRUPTED`].
-    fn waits_for_quiet(&self, quiet: Duration) -> anyhow::Result<()> {
+    /// 2026-10-04 §16). Ctrl-C ends it at once, with [`INTERRUPTED`]. Whether
+    /// any key but Enter was dropped.
+    fn waits_for_quiet(&self, quiet: Duration) -> anyhow::Result<bool> {
         self.drops_keys(quiet, true)
     }
 
     /// [`Self::waits`], or, where `a_key_begins_it_again`,
     /// [`Self::waits_for_quiet`].
-    fn drops_keys(&self, long: Duration, a_key_begins_it_again: bool) -> anyhow::Result<()> {
+    fn drops_keys(&self, long: Duration, a_key_begins_it_again: bool) -> anyhow::Result<bool> {
         use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
         // How long one read waits for a key: a tenth of a second, which
         // is the terminal's own unit for it.
@@ -179,7 +180,7 @@ impl ReadsKeys {
             .map_err(|e| anyhow::anyhow!("could not set the terminal for a wait: {e}"))?;
         let mut until = Instant::now() + long;
         let mut key = Zeroizing::new([0u8; 1]);
-        let mut interrupted = false;
+        let (mut interrupted, mut another_than_enter) = (false, false);
         while !interrupted {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -188,6 +189,7 @@ impl ReadsKeys {
             let asked = Instant::now();
             if matches!(rustix::io::read(stdin, &mut *key), Ok(1..)) {
                 interrupted = INTERRUPT_KEYS.contains(&key[0]);
+                another_than_enter |= !matches!(key[0], b'\n' | b'\r');
                 if a_key_begins_it_again {
                     until = Instant::now() + long;
                 }
@@ -206,7 +208,7 @@ impl ReadsKeys {
         if interrupted {
             anyhow::bail!(INTERRUPTED);
         }
-        Ok(())
+        Ok(another_than_enter)
     }
 }
 
@@ -281,17 +283,8 @@ fn act(sequence: &'static str) -> anyhow::Result<()> {
 /// here but the caller's, which the caller overwrites.
 #[cfg(unix)]
 fn say_unbuffered(shown: &str) -> anyhow::Result<()> {
-    // What was said before it comes first.
-    out::flush()?;
-    let mut left = shown.as_bytes();
-    while !left.is_empty() {
-        match rustix::io::write(rustix::stdio::stdout(), left) {
-            Ok(written) => left = &left[written..],
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(e) => anyhow::bail!("could not write to the terminal: {e}"),
-        }
-    }
-    Ok(())
+    out::straight(shown.as_bytes())
+        .map_err(|e| anyhow::anyhow!("could not write to the terminal: {e}"))
 }
 
 #[cfg(not(unix))]
@@ -575,6 +568,58 @@ fn word_typed(word: &mut Zeroizing<String>, nothing_yet: bool) -> anyhow::Result
     }
 }
 
+/// Read the line of a secret's value from the terminal, each byte of it as it
+/// came, up to Enter: `None` where it has more than `most`. The terminal hands
+/// on each key as it is pressed ([`ReadsKeys`]), so a line is not cut, as a
+/// system cuts one of over 4,095 bytes that it hands on whole.
+///
+/// The keys that a terminal would have acted on are acted on here: the one that
+/// takes back a letter, which can be several bytes, and the ones that take back
+/// a word or the line. Ctrl-C is read as a key: this fails with [`INTERRUPTED`].
+/// Where the input ends before Enter, nothing is given.
+#[cfg(unix)]
+fn value_typed(most: usize) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+    // Never moved as it grows, so that no copy of it is left behind.
+    let mut value = Zeroizing::new(Vec::with_capacity(most));
+    let mut key = Zeroizing::new([0u8; 1]);
+    let mut is_longer = false;
+    loop {
+        match rustix::io::read(rustix::stdio::stdin(), &mut *key) {
+            Ok(0) => key[0] = END_OF_THE_INPUT,
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => anyhow::bail!("could not read from the terminal: {e}"),
+        }
+        match key[0] {
+            interrupt if INTERRUPT_KEYS.contains(&interrupt) => anyhow::bail!(INTERRUPTED),
+            b'\n' | b'\r' => break,
+            END_OF_THE_INPUT => {
+                value.zeroize();
+                break;
+            }
+            // Backspace, in either of its codes: a letter.
+            0x7f | 0x08 => while value.pop().is_some_and(|byte| byte & 0xc0 == 0x80) {},
+            // Ctrl-W: a word, and the space behind it.
+            0x17 => {
+                while value.pop_if(|byte| *byte == b' ').is_some() {}
+                while value.pop_if(|byte| *byte != b' ').is_some() {}
+            }
+            // Ctrl-U: the line.
+            0x15 => {
+                value.zeroize();
+                is_longer = false;
+            }
+            _ if value.len() == most => is_longer = true,
+            byte => value.push(byte),
+        }
+    }
+    Ok((!is_longer).then_some(value))
+}
+
+/// The key that Ctrl-D is.
+#[cfg(unix)]
+const END_OF_THE_INPUT: u8 = 0x04;
+
 /// What became of the typing back of the words that were shown
 /// ([`Terminal::phrase_back`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -733,6 +778,31 @@ impl Terminal {
             anyhow::anyhow!("could not set the terminal for what is typed: {e}. Nothing was read.")
         })?;
         Ok(Unseen(was))
+    }
+
+    /// Ask for a secret's value, on one line of at most `most` bytes (decision
+    /// 2026-12-22 (native lock), rule 5): nothing that is typed is shown, and
+    /// each byte is kept as it came. What was typed ahead is dropped.
+    ///
+    /// **`None` where the line is longer, or where more than Enter came behind
+    /// it,** as from a paste of several lines: then nothing is kept. Whatever
+    /// else was typed is dropped, until nothing came for a second, so that no
+    /// shell gets a line of a secret, runs it as a command and keeps it in its
+    /// history.
+    #[cfg(unix)]
+    pub fn value(&self, asks: &str, most: usize) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+        let hidden = ReadsKeys::set()?;
+        say(asks)?;
+        let value = value_typed(most);
+        say("\n")?;
+        let value = value?;
+        let more = hidden.waits_for_quiet(Duration::from_secs(PHRASE_QUIET_AFTER_CROSS_SECS))?;
+        Ok(value.filter(|_| !more))
+    }
+
+    #[cfg(not(unix))]
+    pub fn value(&self, _asks: &str, _most: usize) -> anyhow::Result<Option<Zeroizing<Vec<u8>>>> {
+        anyhow::bail!("this command asks at the terminal of a Unix system");
     }
 
     /// Ask for one answer on a line: what a person typed, without the space

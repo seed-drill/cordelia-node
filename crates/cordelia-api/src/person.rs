@@ -114,6 +114,8 @@ use cordelia_storage::meta;
 use cordelia_storage::person::{self as held_rows, Following, KeptAddition, Person, State};
 use cordelia_storage::sync_state;
 
+use crate::native_lock::{Lock, Takes};
+
 /// Why something was not done with what a device holds of its person.
 #[derive(Debug, thiserror::Error)]
 pub enum PersonError {
@@ -1619,6 +1621,9 @@ pub struct Applied {
     /// this device's own, or, where the channel has a version of that
     /// name, its text is kept beside it.
     pub not_carried: Vec<(String, String)>,
+    /// What it took of the secrets that Cordelia keeps itself. `None` where no secret came
+    /// along, since their carry failed.
+    pub secrets: Option<Takes>,
 }
 
 /// A head that a device sets aside, opened as the device opens it
@@ -2301,6 +2306,15 @@ pub(crate) fn note_change(
         }
         None => None,
     };
+    note_made(conn, made_at, statement)
+}
+
+/// [`note_change`], of a change that was made at `made_at`.
+fn note_made(
+    conn: &Connection,
+    made_at: Option<i64>,
+    statement: &Statement,
+) -> Result<bool, PersonError> {
     let link = statement.link()?;
     let chain: Vec<(u64, [u8; 16])> = statement
         .chain
@@ -3030,6 +3044,74 @@ pub(crate) fn apply_added(
     Ok(applied)
 }
 
+/// A device that comes from `before` to `statement`, whose change is noted, comes to know what
+/// the two remove. The keys are kept first (decision 2026-10-24 (removal), rule 2), and the
+/// change that it leaves is noted with its lists before: the cut of each key they remove is
+/// worked out from them (rules 2, 6 and 7).
+fn knows_its_removals(
+    conn: &Connection,
+    own: &[u8; 32],
+    before: Option<&Held>,
+    statement: &Statement,
+    now: i64,
+) -> Result<(), PersonError> {
+    if let Some(before) = before {
+        let followed = kept_followed(conn)?;
+        note_change(
+            conn,
+            followed.as_ref().map(|entry| entry.content.as_slice()),
+            &before.statement.statement,
+        )?;
+        know_removed(conn, &before.statement.statement, own, now, false)?;
+    }
+    know_removed(conn, statement, own, now, false)?;
+    // The records are judged again once at each carry, by every cut as it
+    // stands (rule 6): what is known of removals may have grown or moved
+    // since they were last judged. A key it removes that this change lists
+    // makes it not clear, here.
+    judge_records_by_their_cut(conn, own, now)?;
+    Ok(())
+}
+
+/// What the change of `statement` takes of the secrets that Cordelia keeps itself, were it made
+/// on this device at `now`: for the person who is asked about it, before they say yes.
+///
+/// **It is worked out as the change itself does it, and then undone.** So the two cannot come to
+/// say different things of a value that stands nowhere else.
+pub fn would_take(
+    conn: &Connection,
+    identity: &NodeIdentity,
+    statement: &Statement,
+    now: i64,
+) -> Result<Takes, PersonError> {
+    const UNDONE: &str = "undone, as it is to be";
+    let mut takes = Takes::default();
+    let done: Result<(), PersonError> = in_one(conn, || {
+        let held = held(conn)?.ok_or(PersonError::FollowsNoPhrase)?;
+        let (leaving, own) = (&held.statement.statement, identity.public_key());
+        note_made(conn, Some(now), statement)?;
+        knows_its_removals(conn, &own, Some(&held), statement, now)?;
+        let counting = Counting::of(leaving, &held_rows::additions(conn)?, &[]);
+        let cuts = crate::cut::Cuts::read(conn)?;
+        let secret = derive::own_secret(&applied_secret(conn, leaving)?, SECRETS_CHANNEL_NAME)?;
+        let lock = Lock {
+            phrase_key: statement.phrase_key,
+            secret: &secret,
+            number: leaving.number,
+            counting: &counting,
+        };
+        takes = lock
+            .goes_along(conn, &own, statement, &cuts, &mut BTreeMap::new())?
+            .1;
+        Err(PersonError::Held(UNDONE.into()))
+    });
+    // Any other error is said: what could not be undone among them.
+    match done {
+        Err(PersonError::Held(why)) if why == UNDONE => Ok(takes),
+        other => other.map(|()| takes),
+    }
+}
+
 /// The device comes to the generation of the change's statement: what
 /// [`apply_judged`] and [`apply_added`] do once rule 3 is answered. It
 /// stands applied under it afterwards, closed or not before.
@@ -3046,32 +3128,9 @@ fn come_to(
     }
     // Every apply seals under the change's own secret, here: its carry and
     // its word that it applied. So a change that is not clear is refused
-    // here, whoever calls (decision 2026-10-24 (removal), rule 4). The
-    // keys that the change it leaves and this one remove are kept first
-    // (rule 2), each change noted with its lists before: the cut of each key
-    // they remove is worked out from them (rules 2, 6 and 7).
+    // here, whoever calls (decision 2026-10-24 (removal), rule 4).
     note_time(conn, change.entry, statement)?;
-    if let Some(before) = before {
-        let followed = kept_followed(conn)?;
-        note_change(
-            conn,
-            followed.as_ref().map(|entry| entry.content.as_slice()),
-            &before.statement.statement,
-        )?;
-        know_removed(
-            conn,
-            &before.statement.statement,
-            &identity.public_key(),
-            now,
-            false,
-        )?;
-    }
-    know_removed(conn, statement, &identity.public_key(), now, false)?;
-    // The records are judged again once at each carry, by every cut as it
-    // stands (rule 6): what is known of removals may have grown or moved
-    // since they were last judged. A key it removes that this change lists
-    // makes it not clear, here.
-    judge_records_by_their_cut(conn, &identity.public_key(), now)?;
+    knows_its_removals(conn, &identity.public_key(), before, statement, now)?;
     if !is_clear(conn, statement, false)? {
         // Where this device's own key is among the removed, no change that
         // lists it is clear, and its way on is a new key: it says so, and
@@ -3095,6 +3154,7 @@ fn come_to(
         carried: 0,
         no_version: Vec::new(),
         not_carried: Vec::new(),
+        secrets: Some(Takes::default()),
     };
     if let Some(before) = before {
         let leaving = &before.statement.statement;
@@ -3197,7 +3257,8 @@ fn come_to(
             }
         }
         let to_come = (&to, statement);
-        secrets_come_along(conn, &carry, (&from, to_come), &counting, &removes, &cuts)?;
+        applied.secrets =
+            secrets_come_along(conn, &carry, (&from, to_come), &counting, &removes, &cuts)?;
         // Nothing of messages is carried (decision 2026-10-09 §9.1): what
         // the store holds of the messages channel that is left goes, as
         // every old channel's does, and what was kept of each relay for it.
@@ -3814,6 +3875,9 @@ pub(crate) fn by_itself<T>(
 /// put back to what it was. A status and `cordelia secret list` say so, and name
 /// the command that copies the names from the relays. A name that no relay had
 /// is lost then.
+///
+/// Returns what the change took of the values that Cordelia keeps itself, and `None` where the
+/// carry failed: then all of them stayed behind.
 fn secrets_come_along(
     conn: &Connection,
     carry: &Carry,
@@ -3821,7 +3885,7 @@ fn secrets_come_along(
     counting: &Counting,
     removes: &[[u8; 32]],
     cuts: &crate::cut::Cuts,
-) -> Result<(), PersonError> {
+) -> Result<Option<Takes>, PersonError> {
     let counts = |key: &[u8; 32]| counting.counts(key);
     let carried = by_itself(conn, || {
         let old = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
@@ -3829,21 +3893,23 @@ fn secrets_come_along(
         let own = carry.identity.public_key();
         let mut cut = crate::arrivals::cut_of_channel(conn, &own, &old, cuts)?;
         let goes = crate::secret_names::goes_along(removes);
-        let lock = crate::native_lock::Lock {
+        let lock = Lock {
             phrase_key: statement.phrase_key,
             secret: &old,
             number: carry.statement,
             counting,
         };
-        let of_the_lock = lock.goes_along(conn, statement, cuts, &mut cut)?;
+        let (of_the_lock, takes) = lock.goes_along(conn, &own, statement, cuts, &mut cut)?;
         let goes = |version: &Version| match is_judged(&version.name) {
             true => of_the_lock.contains(&version.name),
             false => goes(version),
         };
-        carry.channel(conn, &old, &new, counts, goes, Some(&cut))
+        carry.channel(conn, &old, &new, counts, goes, Some(&cut))?;
+        Ok(takes)
     })?;
-    let Err(why) = carried else {
-        return Ok(());
+    let why = match carried {
+        Ok(takes) => return Ok(Some(takes)),
+        Err(why) => why,
     };
     tracing::error!(
         error = %why,
@@ -3862,7 +3928,7 @@ fn secrets_come_along(
     if let Err(e) = noted {
         tracing::error!(error = %e, "secrets: could not note that the names were left behind");
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The entry that carries `version` into the channel whose secret is `to`
@@ -6262,6 +6328,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
 
@@ -6350,6 +6417,7 @@ mod tests {
                     carried: 4,
                     no_version: Vec::new(),
                     not_carried: Vec::new(),
+                    secrets: Some(Takes::default()),
                 }),
                 "{behind}"
             );
@@ -6806,6 +6874,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!(state(&conn), State::Applied);
@@ -7465,6 +7534,7 @@ mod tests {
                 carried: 6,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
     }
@@ -7876,6 +7946,7 @@ mod tests {
                 carried: 3,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
         let new = own(3, "team");
@@ -7946,6 +8017,7 @@ mod tests {
                 carried: 2,
                 no_version: vec!["both".to_string(), "team".to_string()],
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!(applied_number(&conn), 3);
@@ -8295,6 +8367,7 @@ mod tests {
                 carried: 4,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             })
         );
         let new = personal(3);
@@ -8621,6 +8694,7 @@ mod tests {
                 carried: 0,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             }
         );
         let counting = who_counts(&conn).unwrap();
@@ -8863,6 +8937,7 @@ mod tests {
                 carried: 0,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
+                secrets: Some(Takes::default()),
             }
         );
 

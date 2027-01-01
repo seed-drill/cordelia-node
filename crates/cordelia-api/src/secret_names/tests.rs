@@ -50,7 +50,7 @@ fn runs(s: &mut Several, n: usize, text: &str, path: &str) -> Done {
 
 /// The names of `on`, in the order in which it lists them.
 fn listed(on: &Machine) -> Vec<String> {
-    let listed = list(&on.conn).unwrap();
+    let listed = list(&on.conn, &Default::default()).unwrap();
     listed
         .secrets
         .iter()
@@ -283,7 +283,10 @@ fn a_name_that_is_no_secrets_is_passed_over_and_carried() {
         entries::store(&s[0].conn, &entry, s.now).unwrap();
     }
     assert_eq!(listed(&s[0]), ["github"]);
-    assert_eq!(list(&s[0].conn).unwrap().passed_over, 0);
+    assert_eq!(
+        list(&s[0].conn, &Default::default()).unwrap().passed_over,
+        0
+    );
     s.meet(&[0, 1]);
     s.change(1, &[0, 1], &[]);
     for other in others {
@@ -332,7 +335,7 @@ fn a_reader_takes_128_names_and_an_add_makes_no_more() {
         assert_eq!(more(&s[1], &format!("m{n}")), Done::Yes);
     }
     s.pass(1, 0);
-    let read = list(&s[0].conn).unwrap();
+    let read = list(&s[0].conn, &Default::default()).unwrap();
     assert_eq!((read.secrets.len(), read.passed_over), (SECRETS_MAX, 3));
     assert_eq!(read.secrets[0].name, name("ran"));
 }
@@ -552,7 +555,7 @@ fn what_goes_along_at_a_change_is_what_was_held_longest() {
     s.now += DAY;
     s.change(0, &[0, 1], &[]);
     assert_eq!(holds(&s[0]), SECRETS_MAX + SECRETS_OTHERS_CARRIED_MAX);
-    let names = list(&s[0].conn).unwrap();
+    let names = list(&s[0].conn, &Default::default()).unwrap();
     assert_eq!((names.secrets.len(), names.passed_over), (SECRETS_MAX, 0));
     assert_eq!(points(&s[0], "zoo"), Some((at("a"), false)));
     assert!(points(&s[0], "planted0126").is_some());

@@ -29,13 +29,14 @@
 //! here sends anything.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MAX, SECRETS_OTHERS_CARRIED_MAX,
+    SECRET_VALUE_PREFIX, SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MAX,
+    SECRETS_OTHERS_CARRIED_MAX,
 };
 use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
 use cordelia_crypto::derive;
@@ -223,8 +224,19 @@ impl Channel {
         &self,
         conn: &Connection,
     ) -> Result<BTreeMap<SecretName, InChannel>, PersonError> {
+        self.every_but(conn, &BTreeSet::new())
+    }
+
+    /// The same, with no read of the slots `but`, whose names the caller knows to be no
+    /// secret's.
+    fn every_but(
+        &self,
+        conn: &Connection,
+        but: &BTreeSet<[u8; 32]>,
+    ) -> Result<BTreeMap<SecretName, InChannel>, PersonError> {
         let mut every = BTreeMap::new();
-        for slot in entries::channel_slots(conn, &self.id)? {
+        let slots = entries::channel_slots(conn, &self.id)?.into_iter();
+        for slot in slots.filter(|slot| !but.contains(slot)) {
             if let Some(held) = self.read(conn, &slot)?
                 && let Ok(name) = SecretName::of(&held.version.name)
             {
@@ -260,12 +272,13 @@ fn of_apart(apart: kept::Apart, here: Option<Here>) -> Named {
     }
 }
 
-/// Every secret of the person, as this device holds them, in order of name.
-fn all(conn: &Connection) -> Result<Vec<Named>, PersonError> {
+/// Every secret of the person, as this device holds them, in order of name, with no read of
+/// the slots `but` ([`Channel::every_but`]).
+fn all(conn: &Connection, but: &BTreeSet<[u8; 32]>) -> Result<Vec<Named>, PersonError> {
     let mut known = kept::all_here(conn)?;
     let mut here = |name: &SecretName| known.remove(name.as_str());
     let in_channel = match Channel::of(conn)? {
-        Some(channel) => channel.every(conn)?,
+        Some(channel) => channel.every_but(conn, but)?,
         None => BTreeMap::new(),
     };
     let mut all: BTreeMap<SecretName, Named> = BTreeMap::new();
@@ -288,8 +301,11 @@ fn all(conn: &Connection) -> Result<Vec<Named>, PersonError> {
 /// The secrets that this device reads, at most `SECRETS_MAX` (rule 1): first
 /// those that ran here, the latest first, then those that were added here, and
 /// then the rest, the newest first.
-pub fn list(conn: &Connection) -> Result<Listed, PersonError> {
-    let mut secrets = all(conn)?;
+///
+/// `but` is the slots that the caller has read already and that hold none
+/// ([`crate::native_lock::values::Seen::slots`]): a thief can have filled some 1,800.
+pub fn list(conn: &Connection, but: &BTreeSet<[u8; 32]>) -> Result<Listed, PersonError> {
+    let mut secrets = all(conn, but)?;
     secrets.sort_by_key(|one| {
         let ran_at = one.here.as_ref().and_then(|here| here.ran_at);
         let place = match (ran_at, &one.here) {
@@ -388,7 +404,7 @@ pub fn add(
             Some(Ok(Kept::Newer(_))) => return Ok(Done::Newer),
             Some(Ok(Kept::Vault(kept))) if Some(&kept) != over => return Ok(Done::NotAsShown),
             None if over.is_some() => return Ok(Done::NotAsShown),
-            None if all(conn)?.len() >= SECRETS_MAX => return Ok(Done::NoRoom),
+            None if all(conn, &BTreeSet::new())?.len() >= SECRETS_MAX => return Ok(Done::NoRoom),
             // As it was shown; or damaged, which nothing could show.
             None | Some(_) => {}
         }
@@ -579,9 +595,12 @@ pub fn has_any(conn: &Connection, channel: &[u8; 32]) -> Result<bool, PersonErro
 
 /// How many names, and deletes of one, this device wrote in the channel that no
 /// relay was sent: none of the person's other devices has them. What a relay had
-/// no room for is among them. This device's word is not counted.
+/// no room for is among them, and so are the values that Cordelia keeps itself. This
+/// device's word is not counted, and nor is an opener's record.
 pub fn sent_nowhere(conn: &Connection, identity: &NodeIdentity) -> Result<usize, PersonError> {
-    sent_nowhere_of(conn, identity, |name| SecretName::of(name).is_ok())
+    sent_nowhere_of(conn, identity, |name| {
+        SecretName::of(name).is_ok() || name.starts_with(SECRET_VALUE_PREFIX)
+    })
 }
 
 /// [`sent_nowhere`], of the names that `counts` says.

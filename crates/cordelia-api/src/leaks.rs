@@ -4,7 +4,9 @@
 //! **The node has no value.** It has a row of each ([`cordelia_crypto::leak`]),
 //! which the run gives it that had the value ([`Leaks::given`]). A row of a
 //! value under `SECRET_ROW_DISK_MIN_BYTES` is in this process alone, and a
-//! restart forgets it until the next run.
+//! restart forgets it until the next run. So is that of a value that Cordelia
+//! keeps itself, whatever its length (decision 2026-12-22 (native lock), rule 5):
+//! [`Known::in_memory_alone`].
 //!
 //! **Where text is sealed, it was checked first,** with the database's lock
 //! let go: a check can take a second. There are three such places:
@@ -28,15 +30,15 @@
 //!
 //! **Where the row is forgotten, only the last two:** nobody can see then that
 //! the value is out of the file. A row is forgotten by a restart, where it is
-//! of a short value; 30 days after its value last ran; by a ninth value; and
-//! with the secret's name.
+//! of a short value, or of one that Cordelia keeps itself; 30 days after its value
+//! last ran; by a ninth value; and with the secret's name.
 //!
 //! What a device writes again that was sealed before is not checked, on
 //! purpose: a carry, a message sent again, a line of the index that is put
 //! back, and what a merge of the index takes from the channel's version. A
 //! check there could stop a removal's carry from finishing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -51,11 +53,12 @@ use cordelia_core::protocol::{
 };
 use cordelia_crypto::leak::{Check, CheckKey, Found};
 use cordelia_crypto::sha256;
-use cordelia_storage::leaks::{self as kept, Known};
+use cordelia_storage::before_step;
+use cordelia_storage::leaks as kept;
 use cordelia_storage::meta;
 
 pub use cordelia_crypto::leak::Row;
-pub use cordelia_storage::leaks::{File, Refused, Whose, Why};
+pub use cordelia_storage::leaks::{File, Known, Refused, Whose, Why};
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -151,34 +154,34 @@ impl Leaks {
         Ok(no_key && (stops || kept::any(conn)?))
     }
 
-    /// The values that `rows` are of run here at `now`: from now on no text
+    /// The values of `rows` run here, or a person sets them: from now on no text
     /// that holds one is sealed. `key` is the [`CheckKey::id`] of the key that
     /// they were made with.
     ///
     /// Each secret keeps `SECRET_ROWS_PER_NAME` values: a new one pushes out
     /// the one of the same secret that ran longest ago, and never another's.
+    ///
+    /// **Of a name whose value Cordelia keeps itself, nothing stays on the disk:**
+    /// also not what was known of it before, as a vault's. That can be the very
+    /// same value. It is still looked for, until the node starts again.
     pub fn given(
         &self,
         conn: &Connection,
         key: &[u8; 32],
-        rows: &[(Whose, Row)],
-        now: i64,
+        rows: &[Known],
     ) -> Result<Given, CordeliaError> {
         let mut inner = self.inner();
         if inner.key.as_ref().is_none_or(|ours| ours.id() != *key) {
             return Ok(Given::OfAnotherKey);
         }
-        for (whose, row) in rows {
-            let known = Known {
-                whose: whose.clone(),
-                row: row.clone(),
-                ran_at: now,
-            };
-            kept::keep(conn, &known)?;
-            let of_it = |one: &Known| one.whose == *whose;
-            let ran_before = |one: &&mut Known| of_it(one) && one.row == *row;
+        let alone = rows.iter().filter(|known| known.in_memory_alone);
+        inner.take_off_the_disk(conn, &alone.map(|known| &known.whose).collect())?;
+        for known in rows {
+            kept::keep(conn, known)?;
+            let of_it = |one: &Known| one.whose == known.whose;
+            let ran_before = |one: &&mut Known| of_it(one) && one.row == known.row;
             if let Some(before) = inner.known.iter_mut().find(ran_before) {
-                before.ran_at = now;
+                *before = known.clone();
                 continue;
             }
             let others: Vec<&Known> = inner.known.iter().filter(|one| of_it(one)).collect();
@@ -187,10 +190,18 @@ impl Leaks {
             {
                 inner.forget(conn, |one| of_it(one) && one.row == oldest.row)?;
             }
-            inner.known.push(known);
+            inner.known.push(known.clone());
             inner.change += 1;
         }
         Ok(Given::Taken)
+    }
+
+    /// Cordelia keeps a value of `whose` itself from now on: what is known of that name
+    /// is in memory alone, as [`Self::given`] says. It is so also where the value is too
+    /// short to have a row.
+    pub fn is_kept(&self, conn: &Connection, whose: &Whose) -> Result<(), CordeliaError> {
+        self.inner()
+            .take_off_the_disk(conn, &BTreeSet::from([whose]))
     }
 
     /// Whose value one of `texts` holds, or took too long to be checked for:
@@ -283,7 +294,7 @@ impl Leaks {
         if let Some(conn) = conn {
             match (&found, &came_to) {
                 (Some((known, why)), Some(refused)) => {
-                    kept::refuse(&conn, file, &known.whose, &known.row, *why)?;
+                    kept::refuse(&conn, file, known, *why)?;
                     inner.stopped.insert(file.clone(), refused.clone());
                 }
                 _ => {
@@ -356,15 +367,10 @@ impl Leaks {
             Why::Holds => Some(known.row.hash) == refused.hash,
             Why::TookTooLong => known.whose == refused.whose,
         };
-        let go: Vec<Row> = inner
-            .known
-            .iter()
-            .filter(goes)
-            .map(|one| one.row.clone())
-            .collect();
-        for row in go {
-            kept::clear(conn, &file, &row)?;
-            inner.cleared.insert((file.clone(), row.hash));
+        let go: Vec<Known> = inner.known.iter().filter(goes).cloned().collect();
+        for known in go {
+            kept::clear(conn, &file, &known)?;
+            inner.cleared.insert((file.clone(), known.row.hash));
         }
         kept::let_go(conn, &file)?;
         inner.stopped.remove(&file);
@@ -446,6 +452,29 @@ impl Leaks {
 }
 
 impl Inner {
+    /// Of each of `names`, whose values are known in memory alone from now on, take
+    /// every row off the disk, each with its hash. So does the copy of the database from
+    /// before an upgrade go, which has them too (decision 2026-12-24 (a copy before a
+    /// step), rule 3).
+    fn take_off_the_disk(
+        &mut self,
+        conn: &Connection,
+        names: &BTreeSet<&Whose>,
+    ) -> Result<(), CordeliaError> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let is_alone = |one: &Known| names.contains(&one.whose);
+        if kept::rows(conn)?.iter().any(is_alone) {
+            before_step::taken_away(conn);
+            kept::forget(conn, is_alone)?;
+        }
+        for known in self.known.iter_mut().filter(|one| is_alone(one)) {
+            known.in_memory_alone = true;
+        }
+        Ok(())
+    }
+
     /// The values that are looked for in `file`.
     fn not_cleared_in<'a>(&'a self, file: &'a File) -> impl Iterator<Item = &'a Known> {
         self.known

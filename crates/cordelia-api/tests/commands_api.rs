@@ -458,6 +458,7 @@ fn routes() -> Vec<(&'static str, Value)> {
             json!({ "entry": "00", "statement_key": "00", "from": "no_phrase" }),
         ),
         ("/api/v1/change/prepare", json!({})),
+        ("/api/v1/change/secrets", json!({ "statement": "00" })),
         (
             "/api/v1/change/make",
             json!({ "entry": "00", "over": "00" }),

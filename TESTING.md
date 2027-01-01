@@ -235,11 +235,12 @@ GitHub's own machines alone, which are thrown away after, and says so
 anywhere else. `secrets_e2e.rs` needs no OpenBao: a program of the test's own
 stands in its place, and asks for a token at the terminal as `bao` does.
 
-`secret_setup_e2e.rs` has no chip. It puts a stand-in in the place of systemd's
-service that has a chip keep a seed (`common/chip.rs`), in a mount namespace of its
-own, so nothing outside the test changes. Linux lets an ordinary user do that. Ubuntu
-24.04 forbids it, and then the tests fail and name the setting. They do not pass
-without running. CI sets it. To allow it on your machine until its next start:
+`secret_setup_e2e.rs`, `secret_set_e2e.rs` and `secret_kept_e2e.rs` have no chip. They
+put a stand-in in the place of systemd's service that has a chip keep a seed
+(`common/chip.rs`), in a mount namespace of its own, so nothing outside the test
+changes. Linux lets an ordinary user do that. Ubuntu 24.04 forbids it, and then the
+tests fail and name the setting. They do not pass without running. CI sets it. To
+allow it on your machine until its next start:
 
 ```bash
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

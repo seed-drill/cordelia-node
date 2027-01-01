@@ -11,7 +11,8 @@
 //! refused.
 //!
 //! Only the short process that has a seed asks here ([`super::seed`]). It has one
-//! alarm for all that it does, so nothing here has a time of its own.
+//! alarm for all that it does, so nothing here has a time of its own. And where the
+//! service cuts a connection, that process asks again.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -23,15 +24,14 @@ use cordelia_core::protocol::{
     SECRET_CHIP_BLOCK_MAX_BYTES, SECRET_CHIP_KIND_ON_THE_DISK, SECRET_CHIP_KINDS, SECRET_CHIP_NAME,
     SECRET_CHIP_SOCKET, SECRET_KEEPER_TPM,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 /// What keeps a seed here, as the phrase's word for an opener says it.
 pub const KEEPER: u8 = SECRET_KEEPER_TPM;
 
 /// Why no chip keeps a seed, or gives one back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
     /// This version keeps no seed on this system: on a Mac.
     NotOnThisSystem,
@@ -50,6 +50,22 @@ pub enum Refused {
     /// known here. Or nobody listens at its socket, as where it was stopped. Or the chip did
     /// not give back the seed that it was given.
     Failed,
+    /// The chip works, and does not open what this device keeps: it was cleared, or is
+    /// another one, or the block was damaged.
+    DoesNotOpen,
+}
+
+impl Refused {
+    /// Each of them, by its place: so the short process says which one it is.
+    pub const ALL: [Self; 7] = [
+        Self::NotOnThisSystem,
+        Self::NoService,
+        Self::ChipNotUsed,
+        Self::NoChip,
+        Self::Busy,
+        Self::Failed,
+        Self::DoesNotOpen,
+    ];
 }
 
 /// The chip of this machine, by the service that has it.

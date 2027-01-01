@@ -19,12 +19,15 @@ on:
   pull_request:
     branches: [main, 'feat/**']
     paths:
+      - 'crates/cordelia-node/src/secret_cmd.rs'
       - 'crates/cordelia-node/src/secret_cmd/chip**'
+      - 'crates/cordelia-node/src/secret_cmd/kept**'
       - 'crates/cordelia-node/src/secret_cmd/seed**'
       - 'crates/cordelia-node/src/secret_cmd/setup**'
       - 'crates/cordelia-node/src/secret_cmd/signals.rs'
       - 'crates/cordelia-node/src/terminal.rs'
       - 'crates/cordelia-node/tests/common/chip.rs'
+      - 'crates/cordelia-node/tests/common/lock.rs'
       - 'crates/cordelia-node/tests/secret_setup_e2e.rs'
       - 'crates/cordelia-api/src/native_lock**'
       - 'crates/cordelia-crypto/src/native_lock**'
