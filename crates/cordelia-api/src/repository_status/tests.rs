@@ -779,7 +779,8 @@ fn a_joiners_lines_say_the_wait_or_why_it_takes_nothing() {
             (
                 "joined".to_string(),
                 format!(
-                    "New on the list of team/project at {}: m1 and m2",
+                    "New on the list of team/project at {}: m1 and m2. To mark that seen, run \
+                     cordelia shared seen team/project",
                     short_of('d')
                 ),
                 true
@@ -1024,7 +1025,8 @@ fn the_notices_are_amber_and_seen_clears_the_new_keys_and_the_changed_line_alone
     assert_eq!(
         ambers(&view_of(&s, elsewhere, now + READ)),
         [format!(
-            "New on the list of design at {}: dave-laptop",
+            "New on the list of design at {}: dave-laptop. To mark that seen, run cordelia \
+             shared seen design",
             short_of('e')
         )]
     );
@@ -1038,7 +1040,8 @@ fn the_notices_are_amber_and_seen_clears_the_new_keys_and_the_changed_line_alone
         ambers(&view),
         [
             format!(
-                "New on the list of review at {}: dave-laptop",
+                "New on the list of review at {}: dave-laptop. To mark that seen, run cordelia \
+                 shared seen review",
                 short_of('b')
             ),
             "carol-laptop is no longer on the list of review, but can still read new messages \
@@ -1066,7 +1069,8 @@ fn the_notices_are_amber_and_seen_clears_the_new_keys_and_the_changed_line_alone
     assert_eq!(
         ambers(&view)[2],
         format!(
-            "The list of {REPOSITORY} names a new channel for notes at {}.",
+            "The list of {REPOSITORY} names a new channel for notes at {}. To mark that seen, \
+             run cordelia shared seen notes",
             short_of('c')
         )
     );
@@ -1123,7 +1127,8 @@ fn the_keys_new_at_a_commit_are_one_line_by_label() {
         short_of('b')
     );
     let view = view_now(&s, now + 1);
-    assert_eq!(ambers(&view), std::slice::from_ref(&eight));
+    let shown = |line: &str| with_its_end(line, "review");
+    assert_eq!(ambers(&view), [shown(&eight)]);
     let line = view["lines"]
         .as_array()
         .unwrap()
@@ -1158,7 +1163,7 @@ fn the_keys_new_at_a_commit_are_one_line_by_label() {
     let ten = list_with(Some((&channel.id, &[])), &devices);
     reads(&s, &ten, &commit('c'), now + 2);
     let one = format!("New on the list of review at {}: m10", short_of('c'));
-    assert_eq!(ambers(&view_now(&s, now + 2)), [eight.clone(), one.clone()]);
+    assert_eq!(ambers(&view_now(&s, now + 2)), [shown(&eight), shown(&one)]);
 
     // `shared seen <name> <label>` clears rule 5's amber of a key alone,
     // and none of these.
@@ -1166,7 +1171,7 @@ fn the_keys_new_at_a_commit_are_one_line_by_label() {
         seen_key(&s, "review", "m2"),
         ["Nothing to mark seen for m2 in review on this device."]
     );
-    assert_eq!(ambers(&view_now(&s, now + 2)), [eight.clone(), one.clone()]);
+    assert_eq!(ambers(&view_now(&s, now + 2)), [shown(&eight), shown(&one)]);
     assert_eq!(
         seen_on(&s, "review").unwrap(),
         [
@@ -1332,10 +1337,8 @@ fn a_making_anew_here_shows_its_line_and_then_each_key_left_out_the_line_does_no
     let new_on =
         |c: char, label: &str| format!("New on the list of review at {}: {label}", short_of(c));
     let view = view_now(&s, now + 8);
-    assert_eq!(
-        ambers(&view),
-        [new_on('c', "dave-laptop").as_str(), gone_amiss]
-    );
+    let shown = with_its_end(&new_on('c', "dave-laptop"), "review");
+    assert_eq!(ambers(&view), [shown.as_str(), gone_amiss]);
     assert_eq!(words(&view), ["handing", "joined", "not_said"]);
     // Carol listed again, and not after `without`: amber too. The line
     // that names her after `without` again ends hers.

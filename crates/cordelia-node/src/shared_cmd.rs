@@ -703,8 +703,9 @@ pub fn repository_lines(repository: &Value, verbose: bool, every: bool, now: i64
             .collect();
         let says = match (every, line["commit"].as_str()) {
             (true, Some(commit)) if line["word"] == "joined" => {
+                use cordelia_api::repository_status::{joined_line, with_its_end};
                 let name = text(repository, "name");
-                cordelia_api::repository_status::joined_line(name, commit, &labels, labels.len())
+                with_its_end(&joined_line(name, commit, &labels, labels.len()), name)
             }
             _ => text(line, "says").to_string(),
         };
@@ -1427,7 +1428,7 @@ mod tests {
         assert_eq!(
             repository_lines(&many, false, true, NOW)[3],
             "  ◆ New on the list of team/project at cccccccccccc: m1, m2, m3, m4, m5, m6, m7 and \
-             m8"
+             m8. To mark that seen, run cordelia shared seen team/project"
         );
 
         // In step (issue #338): the plain status says one line, with what
