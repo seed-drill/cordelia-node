@@ -115,11 +115,9 @@ pub(super) fn door(
             let peer = to_make_again(peer, &relay, &relays, &|peer| conn_mgr.is_connected(peer));
             if let Some(peer) = &peer {
                 tracing::info!(%relay, "the connection to a relay is made again: it has no room left for a proof");
-                let addr = conn_mgr
-                    .get_connection(peer)
-                    .map(|conn| conn.remote_address());
+                let addr = conn_mgr.made_at(peer);
                 conn_mgr.disconnect(peer);
-                let resolved = relay_addrs.read().map(|r| r.clone()).unwrap_or_default();
+                let resolved = relay_addrs.read().map(|r| r.to_vec()).unwrap_or_default();
                 forget_tries(relay_tries, &resolved, peer, addr);
             }
             let _ = answer.send(peer.is_some());

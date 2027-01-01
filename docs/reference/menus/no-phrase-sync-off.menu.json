@@ -39,7 +39,7 @@
         },
         {
           "title": "relay2.example.net:9474",
-          "detail": "Unreachable. QUIC connection error: timed out"
+          "detail": "Unreachable. 203.0.113.8:9474 timed out, [2001:db8::8]:9474 timed out"
         }
       ]
     },

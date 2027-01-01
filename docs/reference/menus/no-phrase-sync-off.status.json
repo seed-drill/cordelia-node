@@ -33,7 +33,7 @@
         "unreachable_secs": null
       },
       {
-        "error": "QUIC connection error: timed out",
+        "error": "203.0.113.8:9474 timed out, [2001:db8::8]:9474 timed out",
         "host": "relay2.example.net:9474",
         "key": "cordelia_pk1phh5amnqskyvnucf673fackeq3necwpvjqnkdekxn98zamvwp2vs8var44",
         "last_tried_secs": 10,

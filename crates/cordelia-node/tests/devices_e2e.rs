@@ -1227,7 +1227,13 @@ fn a_test_node_that_is_given_no_relay_dials_none_of_the_public_ones() {
 /// does `localhost`.
 #[test]
 fn the_harness_takes_an_address_of_this_machine() {
-    for addr in ["127.0.0.1:9", "127.0.0.2:9474", "[::1]:9474", "localhost:9"] {
+    for addr in [
+        "127.0.0.1:9",
+        "127.0.0.2:9474",
+        "[::1]:9474",
+        "[::ffff:127.0.0.1]:9474",
+        "localhost:9",
+    ] {
         assert_on_this_machine("here", addr);
     }
 }
@@ -4113,6 +4119,20 @@ async fn a_device_keeps_every_relay_it_is_set_up_with_through_churn() {
 /// in place of the first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_relays_at_one_address_are_each_kept_and_the_wrong_key_is_its_own() {
+    the_wrong_key_is_its_own("localhost").await;
+}
+
+/// So it is where the one with the wrong key has an IPv6 address besides,
+/// where nothing answers (decision 2026-12-31, rules 3 and 9): it is dialled
+/// there, and stays listed with the wrong key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wrong_key_at_a_shared_address_is_said_beside_an_address_of_its_own() {
+    the_wrong_key_is_its_own(name_of_both()).await;
+}
+
+/// Two relays at one address, the one with the wrong key under the name
+/// `named`.
+async fn the_wrong_key_is_its_own(named: &str) {
     const WAITED_SECS: u64 = 12;
     let mut relay = node("relay", "relay", None);
     relay.start();
@@ -4120,7 +4140,7 @@ async fn two_relays_at_one_address_are_each_kept_and_the_wrong_key_is_its_own() 
     let identity = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
     let another = cordelia_crypto::bech32::encode_public_key(&identity.public_key()).unwrap();
     // The one with the wrong key first: it is the one dialled first.
-    let wrong = format!("localhost:{}", relay.p2p);
+    let wrong = format!("{named}:{}", relay.p2p);
     let right = format!("127.0.0.1:{}", relay.p2p);
     let mut laptop = node_with_relays(
         "laptop",
@@ -4237,11 +4257,27 @@ fn listed_relays(n: &Node) -> Vec<(String, String)> {
 /// relay took one connection from the device.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_given_no_key_at_another_relays_address_is_counted_as_its_own() {
+    a_relay_given_no_key_is_its_own("localhost").await;
+}
+
+/// So it is where the name of the one given none has an IPv6 address besides,
+/// at which the same relay answers (decision 2026-12-31, rule 3). It is passed
+/// over there too: a second connection to the relay would have it close the
+/// first. The relay still took one connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_given_no_key_is_passed_over_at_each_address_of_a_keyed_one() {
+    a_relay_given_no_key_is_its_own(name_of_both()).await;
+}
+
+/// A relay given its key, by its IPv4 address, and one given none under the
+/// name `named`. The relay answers at every address of this machine.
+async fn a_relay_given_no_key_is_its_own(named: &str) {
     let mut relay = node("relay", "relay", None);
+    relay.listens_at("[::]");
     relay.start();
     wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
     let keyed = format!("127.0.0.1:{}", relay.p2p);
-    let keyless = format!("localhost:{}", relay.p2p);
+    let keyless = format!("{named}:{}", relay.p2p);
     let mut laptop = node_with_relays(
         "laptop",
         "personal",
@@ -4299,6 +4335,345 @@ async fn a_relay_given_no_key_at_another_relays_address_is_counted_as_its_own() 
     assert_eq!(holds(&laptop), Some(expected_holds));
     assert_eq!(listed_relays(&laptop), expected);
     assert_eq!(inbound_connections(&relay), 1);
+}
+
+// ── A relay with an IPv4 and an IPv6 address (decision 2026-12-31) ───
+
+/// A relay that answers at `[::1]` alone, started, and the address that a
+/// device is given for it: a name that has 127.0.0.1 too, where nothing
+/// answers.
+fn relay_at_ipv6_alone() -> (Node, String) {
+    let mut relay = node("relay", "relay", None);
+    relay.listens_at("[::1]");
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let named = format!("{}:{}", name_of_both(), relay.p2p);
+    (relay, named)
+}
+
+/// The addresses of the peers that `node` is connected to, as `cordelia
+/// peers` says them.
+fn peers_at(node: &Node) -> Vec<String> {
+    let said: serde_json::Value =
+        serde_json::from_str(&node.cli(&["peers", "--json"])).unwrap_or_default();
+    let peers = said["peers"].as_array().cloned().unwrap_or_default();
+    let at = |peer: &serde_json::Value| peer["address"].as_str().map(String::from);
+    peers.iter().filter_map(at).collect()
+}
+
+/// **A device whose IPv4 does not work reaches its relay by IPv6** (decision
+/// 2026-12-31, issue #485): with the configuration that `init` writes, so
+/// `listen_addr` says `0.0.0.0`, and a relay whose name has both addresses
+/// and that answers at the IPv6 one alone. So it is for a relay that it
+/// knows by its key, and for one that is given none. The address where it
+/// connected is the first that it tries once the relay was away (rule 1).
+#[test]
+fn a_device_reaches_a_relay_that_answers_by_ipv6_alone() {
+    let (mut relay, named) = relay_at_ipv6_alone();
+    let (four, six) = (
+        format!("127.0.0.1:{}", relay.p2p),
+        format!("[::1]:{}", relay.p2p),
+    );
+    let key = key_of(&relay);
+    for (name, key) in [("laptop", Some(key)), ("desktop", None)] {
+        let mut device = node_with_relays(name, "personal", &[(named.clone(), key)]);
+        device.start();
+        let all = [&relay, &device];
+        wait_for("the device is healthy", &all, 30, || healthy(&device));
+        wait_for("the device reaches its relay by IPv6", &all, 40, || {
+            has_hot_peer(&device)
+        });
+        assert_eq!(peers_at(&device), std::slice::from_ref(&six));
+
+        // The relay is away for a moment: IPv6 is tried first from now on.
+        // The connection lasted longer than a tick of the governor, two
+        // seconds here: after one that did not, IPv4 would be first.
+        std::thread::sleep(Duration::from_secs(4));
+        let dialled = |first: &str, second: &str| {
+            let at = format!("at=[{first}, {second}]");
+            let log = without_colour(&std::fs::read_to_string(device.log()).unwrap());
+            log.lines()
+                .filter(|line| line.contains("dialling relay") && line.contains(&at))
+                .count()
+        };
+        assert_eq!((dialled(&four, &six), dialled(&six, &four)), (1, 0));
+        relay.stop();
+        relay.start();
+        let all = [&relay, &device];
+        wait_for("the relay is healthy again", &all, 30, || healthy(&relay));
+        wait_for("IPv6 is tried first", &all, 60, || {
+            (dialled(&six, &four) > 0).then_some(())
+        });
+        wait_for("the device is back at IPv6", &all, 60, || {
+            (peers_at(&device) == std::slice::from_ref(&six)).then_some(())
+        });
+        assert_eq!(dialled(&four, &six), 1);
+    }
+}
+
+/// **The dial lines of a node's log:** each relay that it dialled, in order.
+fn dials_of(node: &Node) -> Vec<String> {
+    let log = without_colour(&std::fs::read_to_string(node.log()).unwrap());
+    let dials = log
+        .lines()
+        .filter_map(|line| line.split_once("dialling relay "));
+    dials.map(|(_, dial)| dial.to_string()).collect()
+}
+
+/// **A relay listed twice, with its old key first, is connected at the first
+/// dial** (decision 2026-12-31, rule 2), as in a key's rotation. The two
+/// entries have the same addresses, and one dial is for both: with a dial for
+/// each, the new key would wait for the old one's, which nothing answers at
+/// IPv6. Then the old key is dialled at IPv6, and is said to be wrong. The
+/// relay took one connection.
+#[test]
+fn an_old_key_listed_first_does_not_hold_back_the_new_one_at_a_start() {
+    let relay = relay_started();
+    let old = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+    let old = cordelia_crypto::bech32::encode_public_key(&old.public_key()).unwrap();
+    let named = format!("{}:{}", name_of_both(), relay.p2p);
+    let entries = [(named.clone(), Some(old)), (named, Some(key_of(&relay)))];
+    let mut device = node_with_relays("laptop", "personal", &entries);
+    device.start();
+    let all = [&relay, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    wait_for("the relay is connected", &all, 30, || has_hot_peer(&device));
+    let log = without_colour(&std::fs::read_to_string(device.log()).unwrap());
+    let before = log.split("connected via peer-sharing").next().unwrap();
+    assert_eq!(before.matches("dialling relay").count(), 1, "{before}");
+    wait_for("the old key is said to be wrong", &all, 30, || {
+        let states = listed_relays(&device).into_iter().map(|(_, state)| state);
+        (states.collect::<Vec<_>>() == ["wrong key", "connected"]).then_some(())
+    });
+    assert_eq!(inbound_connections(&relay), 1);
+}
+
+/// **A relay given no key does not break the connection of the same relay given
+/// its key, whose name does not resolve** (decision 2026-12-31, rule 3), as a
+/// name of a home network on a laptop that started elsewhere. The entry with no
+/// key has both addresses of the relay, which answers at both. It is dialled,
+/// and the other entry's key answers: that connection is the other entry's.
+/// From then on the one with no key is passed over at each of its addresses.
+/// Dialled at the one where no connection is open, the relay would close the
+/// connection before, and so at each dial.
+#[test]
+fn a_keyed_relay_whose_name_never_resolved_keeps_its_one_connection() {
+    let mut relay = node("relay", "relay", None);
+    relay.listens_at("[::]");
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let keyless = format!("{}:{}", name_of_both(), relay.p2p);
+    let mut device = node_with_relays(
+        "laptop",
+        "personal",
+        &[
+            (NO_SUCH_NAME.to_string(), Some(key_of(&relay))),
+            (keyless.clone(), None),
+        ],
+    );
+    device.start();
+    let all = [&relay, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    let expected = vec![
+        (NO_SUCH_NAME.to_string(), "connected".to_string()),
+        (keyless.clone(), "unreachable".to_string()),
+    ];
+    wait_for("each is listed as it stands", &all, 60, || {
+        (listed_relays(&device) == expected).then_some(())
+    });
+    // It was due again after 2, 4 and 8 seconds.
+    std::thread::sleep(Duration::from_secs(20));
+    assert_eq!(listed_relays(&device), expected);
+    let why = relays_of(&device)[1]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(why.starts_with("given no key, at the address of "), "{why}");
+    assert_eq!(dials_of(&device).len(), 1, "{:?}", dials_of(&device));
+    assert_eq!(inbound_connections(&relay), 1);
+}
+
+/// **A relay whose name fails in a lookup keeps its addresses** (decision
+/// 2026-12-31, rule 8; the review of its build, finding 1). Both relays go
+/// away. A dial fails with no relay connected, so the device looks the names up
+/// again, and the name of the first fails: a network that is half back. Then
+/// both are up, and each is connected within seconds, though that name fails
+/// still. Left out of the list, the first would be dialled again only once the
+/// names are looked up next, five minutes later.
+#[test]
+fn a_relay_whose_name_fails_as_the_network_comes_back_is_connected_in_seconds() {
+    let Some(alias) = Alias::resolving() else {
+        return;
+    };
+    let (mut first, mut second) = (relay_started(), relay_started());
+    let at = |relay: &Node| format!("127.0.0.1:{}", relay.p2p);
+    let mut device = node_with_relays(
+        "laptop",
+        "personal",
+        &[
+            (at(&first), Some(key_of(&first))),
+            (at(&second), Some(key_of(&second))),
+        ],
+    );
+    let named = alias.names(&device, first.p2p);
+    alias.start(&mut device);
+    let both_up = |device: &Node| {
+        let listed = listed_relays(device);
+        let up = listed.len() == 2 && listed.iter().all(|(_, state)| state == "connected");
+        up.then_some(())
+    };
+    let all = [&first, &second, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    wait_for("both relays are connected", &all, 60, || both_up(&device));
+
+    alias.resolves(false);
+    first.stop();
+    second.stop();
+    wait_for("a lookup of the name failed", &[&device], 120, || {
+        let log = without_colour(&std::fs::read_to_string(device.log()).unwrap());
+        let failed = |line: &str| {
+            line.contains("relay name did not resolve") && line.contains(&format!("host={named} "))
+        };
+        log.lines().any(failed).then_some(())
+    });
+    first.start();
+    second.start();
+    let all = [&first, &second, &device];
+    wait_for("both relays are connected again", &all, 60, || {
+        both_up(&device)
+    });
+}
+
+/// **A relay's own dials keep one address for each name** (decision
+/// 2026-12-31, section 2), also where its socket takes IPv4 and IPv6: a relay
+/// that it lists by a name with both is dialled at the IPv4 one.
+#[test]
+fn a_relays_own_dials_keep_one_address() {
+    let first = relay_started();
+    let named = format!("{}:{}", name_of_both(), first.p2p);
+    let mut second = node_with_relays("relay2", "relay", &[(named.clone(), Some(key_of(&first)))]);
+    second.listens_at("[::]");
+    second.start();
+    let all = [&first, &second];
+    wait_for("the second relay is healthy", &all, 30, || healthy(&second));
+    wait_for("the relays are connected", &all, 60, || {
+        has_hot_peer(&second)
+    });
+    let log = without_colour(&std::fs::read_to_string(second.log()).unwrap());
+    let found: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("relay addresses updated addrs="))
+        .map(|(_, addrs)| addrs)
+        .collect();
+    assert_eq!(found, [format!("[\"{named}=127.0.0.1:{}\"]", first.p2p)]);
+}
+
+/// **An address that connects and drops at once is not kept** (decision
+/// 2026-12-31, rule 1). At first the relay's IPv6 address alone answers, and
+/// each connection there is closed at once after it is made. Then the relay is up
+/// at IPv4 too: the device reaches it there, and stays, though IPv6 answers
+/// still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_drops_each_connection_at_ipv6_is_reached_at_ipv4() {
+    use cordelia_network::{connection, transport};
+    let mut relay = node("relay", "relay", None);
+    relay.listens_at("127.0.0.1");
+    let (four, six) = (
+        format!("127.0.0.1:{}", relay.p2p),
+        format!("[::1]:{}", relay.p2p),
+    );
+    let identity = Arc::new(cordelia_crypto::identity::NodeIdentity::generate().unwrap());
+    let end = transport::create_endpoint(&identity, six.parse().unwrap()).unwrap();
+    let drops = connection::ConnectionManager::new(identity, end, vec!["relay".into()], 0);
+    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = dropped.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = drops.endpoint().accept().await {
+            if let Ok(made) = connection::inbound_accept(&drops.connect_context(), incoming).await {
+                // Once the device has the connection: before that, its dial
+                // would fail, and go on to IPv4 by itself.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                made.conn.close(0u32.into(), b"limit");
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    });
+    let named = format!("{}:{}", name_of_both(), relay.p2p);
+    let mut device = node_with_relays("laptop", "personal", &[(named, None)]);
+    device.start();
+    wait_for("the device connects at IPv6", &[&device], 40, || {
+        (dropped.load(std::sync::atomic::Ordering::Relaxed) > 0).then_some(())
+    });
+    relay.start();
+    let all = [&relay, &device];
+    wait_for("the device is at IPv4", &all, 90, || {
+        (peers_at(&device) == std::slice::from_ref(&four)).then_some(())
+    });
+    // More than two ticks of the governor.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(peers_at(&device), [four]);
+}
+
+/// **The status names each address of a relay that is not reached, with its
+/// end** (decision 2026-12-31, rule 9), and says of each relay how it stands
+/// while none is connected: one where nothing answers at either address, and
+/// one where another key answers at IPv4 and nothing at IPv6, which is "wrong
+/// key". `cordelia peers` says the same. Meanwhile the node looks the names up
+/// again, as no relay is connected (rule 4).
+#[test]
+fn a_status_names_each_address_of_a_relay_that_is_not_reached() {
+    let other = relay_started();
+    let nowhere = free_port();
+    let another = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+    let another = cordelia_crypto::bech32::encode_public_key(&another.public_key()).unwrap();
+    let named = |port: u16| format!("{}:{port}", name_of_both());
+    let mut device = node_with_relays(
+        "laptop",
+        "personal",
+        &[
+            (named(nowhere), None),
+            (named(other.p2p), Some(another.clone())),
+        ],
+    );
+    device.start();
+    let all = [&other, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    let says = |port: u16, four: &str| format!("127.0.0.1:{port} {four}, [::1]:{port} timed out");
+    let expected = [
+        (named(nowhere), "unreachable", says(nowhere, "timed out")),
+        (
+            named(other.p2p),
+            "wrong key",
+            says(other.p2p, "another key answered"),
+        ),
+    ];
+    wait_for("each address is named with its end", &all, 60, || {
+        let stands: Vec<_> = relays_of(&device)
+            .iter()
+            .map(|relay| {
+                let of = |field: &str| relay[field].as_str().unwrap_or_default().to_string();
+                (of("host"), of("state"), of("error"))
+            })
+            .collect();
+        let expected = expected.each_ref();
+        let expected =
+            expected.map(|(host, state, why)| (host.clone(), state.to_string(), why.clone()));
+        (stands == expected).then_some(())
+    });
+    for (command, label) in [("status", "  Relay:     "), ("peers", "  ")] {
+        let said = device.cli(&[command]);
+        for (host, state, why) in &expected {
+            let line = said
+                .lines()
+                .find(|line| line.starts_with(&format!("{label}{host}  {state} for ")));
+            let line = line.unwrap_or_else(|| panic!("{host}: {said}"));
+            assert!(line.ends_with(&format!(" ago ({why})")), "{said}");
+        }
+    }
+    wait_for("the names are looked up again", &all, 90, || {
+        let log = std::fs::read_to_string(device.log()).unwrap_or_default();
+        log.contains("the names are looked up again").then_some(())
+    });
 }
 
 // ── A relay out of reach (decision 2026-10-19) ───────────────────────

@@ -2600,6 +2600,13 @@ two), and up to some 23 where QUIC's handshake is done and Cordelia's
 stalls (`HANDSHAKE_TIMEOUT_SECS` more). Only a timeout counts: a refusal
 or another key is had in one round trip by anyone on the path.
 
+A relay with an IPv4 and an IPv6 address is dialled at both, one after the
+other, in one dial (decision 2026-12-31, rule 2). With such a relay down the
+wait is 20 seconds and a tick, and at a start it is the whole 30: the first
+dial began before the wake. The 30 seconds hold two addresses and not three.
+A dial that began just before the wake tries its second address at 10
+seconds, and the wake's own dial tries the first again at 21.
+
 **Why 30:** chosen with that cost; no measurement behind it yet.
 
 #### SHARES_ASK_MAX_SECS = 30

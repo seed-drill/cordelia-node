@@ -493,6 +493,11 @@ impl Node {
         for host in self.will_dial() {
             assert_on_this_machine(self.name, &host);
         }
+        self.start_looked_at(vars);
+    }
+
+    /// Start the node with `vars`, once it was looked at where it will dial.
+    fn start_looked_at(&mut self, vars: &[(&str, &str)]) {
         let log = std::fs::File::create(self.log()).unwrap();
         std::fs::create_dir_all(self.home()).unwrap();
         let child = self
@@ -611,6 +616,16 @@ impl Node {
             .asked("POST", path, Some(body))
             .unwrap_or_else(|| panic!("{}: POST {path} was not answered", self.name));
         (answer.status, answer.json().unwrap_or_default())
+    }
+
+    /// Have this node listen at the address `host` alone, before it is
+    /// started: a relay at `[::1]` answers at no IPv4 address.
+    pub fn listens_at(&self, host: &str) {
+        let config = std::fs::read_to_string(self.config()).unwrap();
+        let everywhere = format!("listen_addr = \"0.0.0.0:{}\"", self.p2p);
+        assert!(config.contains(&everywhere), "{config}");
+        let there = format!("listen_addr = \"{host}:{}\"", self.p2p);
+        std::fs::write(self.config(), config.replace(&everywhere, &there)).unwrap();
     }
 
     /// Set `max_storage_bytes` for this node, before it is started: the
@@ -779,14 +794,141 @@ pub const NOWHERE: &str = "127.0.0.1:9";
 /// with it, and dials nothing for it.
 pub const NO_SUCH_NAME: &str = "a-relay-whose-name-does-not-resolve.invalid";
 
+/// The names that are this machine's, one of which gives an IPv4 and an
+/// IPv6 address on most machines ([`name_of_both`]). Whoever looks up a name
+/// under `localhost` is to find loopback addresses there (RFC 6761).
+const NAMES_OF_THIS_MACHINE: [&str; 2] = ["localhost", "relay.localhost"];
+
+/// A name that this machine's resolver gives 127.0.0.1 and ::1: a relay that
+/// a device is given by it has an IPv4 and an IPv6 address (issue #485).
+///
+/// It is `localhost` where the hosts file gives that name both, as on a Mac.
+/// Ubuntu's file, and so CI's, gives it 127.0.0.1 alone; there
+/// systemd-resolved gives both to any name under `localhost`. **A machine
+/// where neither name has both fails the test, which says what to do:** it is
+/// never passed in silence.
+pub fn name_of_both() -> &'static str {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+    let gives = |name: &str| -> Vec<IpAddr> {
+        let found = (name, 9u16).to_socket_addrs();
+        found.map_or(Vec::new(), |found| found.map(|at| at.ip()).collect())
+    };
+    let both = |name: &&str| {
+        let found = gives(name);
+        let has = |ip: IpAddr| found.contains(&ip);
+        has(Ipv4Addr::LOCALHOST.into()) && has(Ipv6Addr::LOCALHOST.into())
+    };
+    NAMES_OF_THIS_MACHINE
+        .into_iter()
+        .find(both)
+        .unwrap_or_else(|| {
+            panic!(
+                "no name of this machine gives 127.0.0.1 and ::1, so this test cannot run here: {:?}. \
+                 Add the line \"::1 localhost\" to /etc/hosts",
+                NAMES_OF_THIS_MACHINE.map(|name| (name, gives(name)))
+            )
+        })
+}
+
+/// A name of this machine that a test can have fail, for one node alone, while
+/// the node runs ([`Alias::resolves`]): the relay that is configured by it has
+/// 127.0.0.1 and `::1`, or a name that does not resolve.
+///
+/// It is a name with no dot, which glibc looks up in the file that the
+/// variable `HOSTALIASES` names, at each lookup (hostname(7)). The file leads
+/// to this machine, or to a name under `.invalid`, which no resolver answers
+/// (RFC 2606). **Without the file the name could lead anywhere,** so no node is
+/// given it but by [`Alias::names`], and none that has it starts but by
+/// [`Alias::start`].
+pub struct Alias {
+    dir: tempfile::TempDir,
+}
+
+impl Alias {
+    const NAME: &str = "a-relay-by-an-alias";
+
+    /// An alias that resolves. `None` where this machine's lookups do not read
+    /// the file, as where systemd's own module answers them, and on a Mac: the
+    /// test says so, and passes without running. In CI it fails.
+    pub fn resolving() -> Option<Self> {
+        let alias = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let gives = || -> Vec<String> {
+            let mut asks = Command::new("getent");
+            let asks = asks.args(["ahosts", Self::NAME]);
+            let said = asks.env("HOSTALIASES", alias.file()).output();
+            let said = said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
+            let said = said.unwrap_or_default();
+            let first = |line: &str| line.split_whitespace().next().map(String::from);
+            said.lines().filter_map(first).collect()
+        };
+        alias.resolves(false);
+        let fails = gives().is_empty();
+        alias.resolves(true);
+        let found = gives();
+        let both = ["127.0.0.1", "::1"];
+        let works = fails
+            && both.iter().all(|at| found.iter().any(|found| found == at))
+            && found.iter().all(|found| both.contains(&found.as_str()));
+        if !works {
+            assert!(!in_ci(), "HOSTALIASES does not work here: {found:?}");
+            eprintln!("HOSTALIASES does not work here: this test did not run");
+        }
+        works.then_some(alias)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.path().join("aliases")
+    }
+
+    /// Have the name resolve, or not, from now on.
+    pub fn resolves(&self, resolves: bool) {
+        let leads_to = match resolves {
+            true => "relay.localhost",
+            false => "no-such-name.invalid",
+        };
+        // The node reads the file whole, before or after.
+        let new = self.dir.path().join("new");
+        std::fs::write(&new, format!("{} {leads_to}\n", Self::NAME)).unwrap();
+        std::fs::rename(new, self.file()).unwrap();
+    }
+
+    /// Have `node`, which is set up with the relay at 127.0.0.1 and the port
+    /// `p2p`, name it by the alias. Returns the relay's name.
+    pub fn names(&self, node: &Node, p2p: u16) -> String {
+        let (was, is) = (
+            format!("\"127.0.0.1:{p2p}\""),
+            format!("{}:{p2p}", Self::NAME),
+        );
+        let config = std::fs::read_to_string(node.config()).unwrap();
+        assert!(config.contains(&was), "{config}");
+        let config = config.replace(&was, &format!("\"{is}\""));
+        std::fs::write(node.config(), config).unwrap();
+        is
+    }
+
+    /// [`Node::start`], for a node that names its relay by the alias.
+    pub fn start(&self, node: &mut Node) {
+        for host in node.will_dial() {
+            if !host.starts_with(&format!("{}:", Self::NAME)) {
+                assert_on_this_machine(node.name, &host);
+            }
+        }
+        let file = self.file();
+        node.start_looked_at(&[("HOSTALIASES", file.to_str().unwrap())]);
+    }
+}
+
 /// A test node dials nothing that is not on this machine, whatever a test
 /// gives it: a loopback address with its port, read as the node first
-/// reads what it is given (so `[::1]:9474` is one, and `[127.0.0.1]:9`,
-/// which the node would take for a name, is not); or `localhost` where
-/// the machine's own resolver gives that name loopback addresses and no
-/// other. No other name is looked up to find out, so none passes,
-/// wherever it leads: but for [`NO_SUCH_NAME`], under which nothing can
-/// be looked up, and which so leads nowhere.
+/// reads what it is given (so `[::1]:9474` is one, and
+/// `[::ffff:127.0.0.1]:9474`, and `[127.0.0.1]:9`,
+/// which the node would take for a name, is not); or a name of
+/// [`NAMES_OF_THIS_MACHINE`] where the machine's own resolver gives that
+/// name loopback addresses and no other. No other name is looked up to find
+/// out, so none passes, wherever it leads: but for [`NO_SUCH_NAME`], under
+/// which nothing can be looked up, and which so leads nowhere.
 pub fn assert_on_this_machine(name: &str, addr: &str) {
     use std::net::{SocketAddr, ToSocketAddrs};
     if addr == NO_SUCH_NAME {
@@ -801,8 +943,8 @@ pub fn assert_on_this_machine(name: &str, addr: &str) {
     }
     let host = addr.rsplit_once(':').map_or(addr, |(host, _)| host);
     let here = match addr.parse::<SocketAddr>() {
-        Ok(literal) => literal.ip().is_loopback(),
-        Err(_) if host == "localhost" => addr
+        Ok(literal) => literal.ip().to_canonical().is_loopback(),
+        Err(_) if NAMES_OF_THIS_MACHINE.contains(&host) => addr
             .to_socket_addrs()
             .is_ok_and(|mut found| found.all(|a| a.ip().is_loopback())),
         Err(_) => false,

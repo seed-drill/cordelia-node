@@ -60,7 +60,7 @@
       "rows": [
         {
           "title": "relay1.example.net:9474",
-          "detail": "Unreachable. QUIC connection error: timed out. Has the latest change to your devices",
+          "detail": "Unreachable. 203.0.113.7:9474 timed out, [2001:db8::7]:9474 timed out. Has the latest change to your devices",
           "level": "amber"
         }
       ]

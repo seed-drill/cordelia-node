@@ -9,7 +9,7 @@
 use cordelia_core::NodeId;
 use cordelia_network::messages::PeerAddress;
 
-use super::{CONNECTS_PER_CYCLE, ConnectMsg, DialEnd, MAX_IN_FLIGHT};
+use super::{CONNECTS_PER_CYCLE, ConnectMsg, MAX_IN_FLIGHT, ended_by};
 
 /// What the peer-share turn reads and changes of the loop's locals: too
 /// many to take one by one. The loop makes it for each turn, since other
@@ -185,7 +185,7 @@ pub(super) fn peer_share(turn: PeerShare) -> Ended {
                         }
                         Err(e) => {
                             tracing::debug!(addr = %addr, error = %e, "peer-share connect failed");
-                            let _ = tx.send(Err((addr, e.to_string(), DialEnd::of(&e))));
+                            let _ = tx.send(Err(vec![ended_by(addr, &e)]));
                         }
                     }
                 });

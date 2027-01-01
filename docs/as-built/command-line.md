@@ -62,6 +62,10 @@ icon, a tooltip and a class for a bar, the tooltip as Waybar's markup, in
 which a name's `<` is `&lt;`. A relay or bootnode says its role and its peer
 count.
 
+While no relay is connected, a device says one line for each relay, as
+`cordelia peers` does: how it stands, and each address that was tried, with
+how the dial ended there (decision 2026-12-31, rule 9).
+
 While the data directory has a copy of the database from before an upgrade, one
 more line says so, and until when; `--json` has it as `database_copy`. It sets no
 level. The node makes that copy when it starts and changes the database, where the

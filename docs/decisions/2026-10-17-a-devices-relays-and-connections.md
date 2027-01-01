@@ -1,7 +1,7 @@
 # Decision: a device's relays and its connections
 
 **Date**: 2026-10-17
-**Status**: Built. §1 is added to on 23 December 2026: the relay proves its key before a node shows its own. §2 is amended by [decision 2026-10-22](2026-10-22-a-scale-test-for-r1.md) §7.6 (change A, built for issue #68): a relay closes no connection by warm churn. §4 is added to on 23 December 2026: a connection is made again for a channel that is none of the device's own too. Built.
+**Status**: Built. §1 is added to on 23 December 2026: the relay proves its key before a node shows its own. §2 is amended by [decision 2026-10-22](2026-10-22-a-scale-test-for-r1.md) §7.6 (change A, built for issue #68): a relay closes no connection by warm churn. §4 is added to on 23 December 2026: a connection is made again for a channel that is none of the device's own too. Built. §1 is amended by [decision 2026-12-31](2026-12-31-a-relays-two-addresses.md): on a device a relay has two addresses at most.
 **Cited as**: code comments cite this record as "decision 2026-10-17".
 
 Words used throughout:
@@ -21,6 +21,14 @@ Only one key answers at an address. When a node dials there, the key that answer
 Once a relay is connected at an address, the node does not dial that address again for another relay there. A second connection to the same relay would only replace the first. The other stays as its last dial left it.
 
 The node also says in its log which relays share an address.
+
+**A relay can have two addresses on a device,** an IPv4 and an IPv6 one ([decision 2026-12-31](2026-12-31-a-relays-two-addresses.md)). What this section says of "the address" is then read so:
+
+- Two relays share an address where either address of one is an address of the other.
+- One dial is for each relay given a key that has the same addresses and is not connected.
+- An address where another relay's connection is open is left out of the dial. A relay given another key is still dialled at its other address. It is passed over only where no address is left.
+- A relay given no key is at a keyed relay's place where the two share any address. It is then never connected by its own name, and it is passed over at each address of its own while that relay is connected.
+- A relay is connected at one address, which is its first for as long as the connection lasts.
 
 **The relay proves its key before the node shows its own** (added 23 December 2026). In TLS the end that is dialled proves its key first. Where every relay at an address was given a key, a node checks the key that answers against them there, inside the TLS handshake (`ListedConfigs::client_for`). It refuses any other key before it sends its own certificate. So whoever answers for a relay's name, on a network they control, does not learn which device dialled. A device's key is for good, and can stand in a repository's public list of members, so it would name the person wherever the laptop goes.
 
@@ -42,7 +50,7 @@ A relay is found by its name and its key together, in its status and in its trie
 
 A relay given no key was once taken for the relay whose connection answered at its address, afresh at each look. Its name might have been meant to reach another relay; a change's wait, the carried word, `sent` and the status could then be satisfied without it. Taking it for its own relay fails safe: the worst it does is wait for a relay that is in fact the other, and the status says why.
 
-**What does not change.** A relay with a key is known by its key, and one without by its address. A name that does not resolve is still listed, as unreachable. A default relay named without a key takes the key compiled into the node, so it is a relay given a key: a name given that key is the same relay, and a name given no key at its address is not. A name that does not resolve at a lookup is still left out of the addresses until it resolves again, since each such lookup is a failed attempt at its relay ([decision 2026-10-19](2026-10-19-a-relay-out-of-reach.md) §1): a relay given no key is judged by the key that answers on its connection as well, so a keyed name left out does not let it be taken for that relay.
+**What does not change.** A relay with a key is known by its key, and one without by its address. A name that does not resolve is still listed, as unreachable. A default relay named without a key takes the key compiled into the node, so it is a relay given a key: a name given that key is the same relay, and a name given no key at its address is not. A lookup in which a name does not resolve is still a failed attempt at its relay ([decision 2026-10-19](2026-10-19-a-relay-out-of-reach.md) §1). From decision 2026-12-31 (rule 8) on, the relay keeps the addresses that it had, and is dialled there. Before, it was left out until its name resolved again. The cost: a relay whose name is gone for good is dialled at its last address until the node starts again. A relay given no key is judged by the key that answers on its connection as well, so a keyed name that never resolved does not let it be taken for that relay.
 
 **The tests that hold it.**
 

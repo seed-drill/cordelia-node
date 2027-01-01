@@ -144,6 +144,17 @@ impl ConnectionError {
     }
 }
 
+/// `addr` in its plain form: an IPv4 address that is written into IPv6
+/// (`::ffff:203.0.113.7`), as a socket for both shows it, is the IPv4 one
+/// (decision 2026-12-31, rules 1 and 7). Any other address is as it was, the
+/// scope of a link-local one with it.
+pub fn plain(addr: SocketAddr) -> SocketAddr {
+    match addr.ip().to_canonical() {
+        four @ std::net::IpAddr::V4(_) => SocketAddr::new(four, addr.port()),
+        std::net::IpAddr::V6(_) => addr,
+    }
+}
+
 /// Metadata for an active peer connection.
 pub struct PeerConnection {
     /// The underlying QUIC connection.
@@ -157,10 +168,16 @@ pub struct PeerConnection {
     /// Who opened the connection.
     pub direction: Direction,
     /// The peer's address when the connection was made: where it was
-    /// accepted from, or where it was dialled. Whatever is counted by
-    /// address is counted under this one, read once, so that a peer does
-    /// not come by another address's allowance by moving. One that moves
-    /// is closed ([`ConnectionManager::close_moved`]).
+    /// accepted from, or where it was dialled, in its plain form
+    /// ([`plain`]). Whatever is counted by address is counted under this
+    /// one, read once, so that a peer does not come by another address's
+    /// allowance by moving. One that moves is closed
+    /// ([`ConnectionManager::close_moved`]).
+    ///
+    /// **Every check of a connection's address reads this one** (decision
+    /// 2026-12-31, rule 7), and none reads quinn's `remote_address()`: on a
+    /// socket for both that is an IPv4 address written into IPv6, which is
+    /// equal to none that a relay's name gives.
     pub addr: SocketAddr,
     /// Whether this end made the connection with the transport settings
     /// of a relay listed by key (decision 2026-10-22, memory across
@@ -225,6 +242,7 @@ pub struct ConnectOutcome {
     pub conn: Connection,
     pub node_id: NodeId,
     pub handshake: HandshakeResult,
+    /// The address as it was dialled, or as the socket showed it.
     pub addr: SocketAddr,
     pub direction: Direction,
     /// Whether this end made it with the settings of a relay listed by key.
@@ -316,6 +334,22 @@ impl ConnectionManager {
         self.connections.get(node_id).map(|pc| &pc.conn)
     }
 
+    /// The address that the connection to `node_id` was made at
+    /// ([`PeerConnection::addr`]): what is compared with a relay's
+    /// addresses, and shown.
+    pub fn made_at(&self, node_id: &NodeId) -> Option<SocketAddr> {
+        self.connections.get(node_id).map(|peer| peer.addr)
+    }
+
+    /// The peer whose connection was made at `addr`, where one was
+    /// ([`Self::made_at`]).
+    pub fn peer_at(&self, addr: SocketAddr) -> Option<NodeId> {
+        self.connections
+            .iter()
+            .find(|(_, peer)| peer.addr == addr)
+            .map(|(node_id, _)| node_id.clone())
+    }
+
     /// Look at each connection for packets that came in since the last
     /// look (#41). The node looks at each tick of its governor, before it
     /// says its peers.
@@ -398,7 +432,7 @@ impl ConnectionManager {
             handshake: outcome.handshake,
             keepalive: KeepAliveState::new(),
             direction: outcome.direction,
-            addr: outcome.addr,
+            addr: plain(outcome.addr),
             listed_settings: outcome.listed_settings,
         };
 
@@ -454,7 +488,7 @@ impl ConnectionManager {
             handshake: handshake_result,
             keepalive: KeepAliveState::new(),
             direction: Direction::Outbound,
-            addr,
+            addr: plain(addr),
             listed_settings: false,
         };
 
@@ -546,12 +580,11 @@ impl ConnectionManager {
     }
 
     /// Build a list of known peer addresses for peer-sharing responses.
-    /// Uses the peer's remote IP (from QUIC connection) and advertised P2P port.
+    /// Uses the IP that the peer's connection was made at, and advertised P2P port.
     pub fn known_peer_addresses(&self) -> Vec<crate::messages::PeerAddress> {
         self.connections
             .iter()
             .filter_map(|(node_id, peer_conn)| {
-                let remote = peer_conn.conn.remote_address();
                 let listen_port = peer_conn.handshake.peer_p2p_port;
                 if listen_port == 0 {
                     return None; // Peer didn't advertise a port
@@ -563,7 +596,7 @@ impl ConnectionManager {
                 if !roles.iter().any(|r| r == "relay" || r == "bootnode") {
                     return None;
                 }
-                let listen_addr = std::net::SocketAddr::new(remote.ip(), listen_port);
+                let listen_addr = std::net::SocketAddr::new(peer_conn.addr.ip(), listen_port);
                 Some(crate::messages::PeerAddress {
                     node_id: node_id.0.to_vec(),
                     addrs: vec![listen_addr.to_string()],
