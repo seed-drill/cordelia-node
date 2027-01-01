@@ -701,7 +701,9 @@ pub(crate) fn last_set(
 ///
 /// - **What a removed device set stays out by itself** ([`Rule::Counts`]): the cut goes
 ///   by who set it, but for the devices `named`. A person asks for it with the phrase,
-///   and then it comes in only where there is nothing ([`Rule::EmptySlots`]).
+///   and then it comes in only where there is nothing ([`Rule::EmptySlots`]): no value, also
+///   where the name was removed before this one was set. That such a device removed a name is
+///   a delete of its own, and is never taken.
 /// - Else the judge says it, and not whether the channel has the name: a value that is
 ///   later than the one held comes in.
 /// - An opener whose device does not count stays out.
@@ -727,6 +729,9 @@ pub(crate) fn brought(
             return Ok(Some(Brought::Cut));
         }
     }
+    if !matches!(rule, Rule::Counts(_)) && stands.what == What::Removed {
+        return Ok(Some(Brought::Delete));
+    }
     let slot = lock.slot_of(&version.name)?;
     let held = lock.held(conn, &slot)?;
     let of_none =
@@ -740,7 +745,8 @@ pub(crate) fn brought(
     if of_none || judged != Judged::Later || !has_place {
         return Ok(Some(Brought::Held));
     }
-    if held.is_some() && rule == Rule::EmptySlots {
+    let is_there = |held: &Held| held.stands.what != What::Removed;
+    if held.as_ref().is_some_and(is_there) && rule == Rule::EmptySlots {
         return Ok(Some(Brought::Above));
     }
     let Some(identity) = identity else {
