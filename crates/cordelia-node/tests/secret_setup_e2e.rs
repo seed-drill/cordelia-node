@@ -408,6 +408,45 @@ fn asks(service: &std::path::Path, method: &str, field: &str, given: &[u8]) -> s
     serde_json::from_slice(&answer).unwrap()
 }
 
+/// The laptop of [`on_a_machine_with_a_chip_of_its_own`] as it was before the machine started
+/// again: its configuration and its data, from the folder `from`.
+fn laptop_from(from: &std::path::Path, program: std::path::PathBuf) -> Node {
+    let mut laptop = node_run_by(program, "laptop", free_port());
+    std::fs::remove_dir_all(laptop.data_dir()).unwrap();
+    for part in ["config.toml", "data"] {
+        copied(&from.join(part), &laptop.dir.path().join(part));
+    }
+    laptop.start();
+    wait_for("healthy", &[&laptop], 120, || healthy(&laptop));
+    laptop
+}
+
+fn copied(from: &std::path::Path, to: &std::path::Path) {
+    let done = Command::new("cp").arg("-aT").arg(from).arg(to).status();
+    assert!(done.unwrap().success());
+}
+
+/// A run of `laptop` with the value that [`on_a_machine_with_a_chip_of_its_own`] set, by the
+/// shipped program: whether the program got it, and what the run said. No value is in that.
+fn a_run_on(laptop: &Node) -> (bool, String) {
+    let gets = "[ \"$T\" = 'an invented value' ]";
+    let args = [
+        "secret",
+        "run",
+        "--env",
+        "T=github-token",
+        "--",
+        "sh",
+        "-c",
+        gets,
+    ];
+    let began = Instant::now();
+    let ran = laptop.command(&args);
+    println!("the run took {:?}", began.elapsed());
+    let said = String::from_utf8(ran.stderr).unwrap();
+    (ran.status.success(), said)
+}
+
 /// What `answer` is made of, with no value in it.
 fn shape(answer: &serde_json::Value) -> serde_json::Value {
     match answer {
@@ -424,7 +463,8 @@ fn shape(answer: &serde_json::Value) -> serde_json::Value {
 /// a virtual machine (`scripts/test-chip-vm.sh`, which says what each boot of it tries).
 /// `CORDELIA_TEST_CHIP` says what is to be seen, `CORDELIA_TEST_CHIP_PROGRAM` where the
 /// program is, and `CORDELIA_TEST_CHIP_BLOCK` the file that a block is kept in from one
-/// boot to the next. Without them this does nothing, as in CI's shards of ignored tests.
+/// boot to the next. The laptop itself is kept beside it, for a run after a restart. Without
+/// them this does nothing, as in CI's shards of ignored tests.
 ///
 /// Nothing that it prints is a seed. **What the service answers is held against what the
 /// stand-in of the other tests answers:** where the two differ, those tests show nothing.
@@ -455,7 +495,28 @@ fn on_a_machine_with_a_chip_of_its_own() {
         assert_eq!(hex::encode(opener.public_key()), key);
         shape(&answer)
     };
+    let program = given("CORDELIA_TEST_CHIP_PROGRAM");
+    let as_it_was = kept.with_file_name("laptop");
     let refused = match to_be_seen.as_str() {
+        "runs" => {
+            let (got, said) = a_run_on(&laptop_from(&as_it_was, program));
+            println!("{said}");
+            assert!(
+                got && said.contains("github-token (set ") && said.contains(" on this device).")
+            );
+            return;
+        }
+        "runs nothing" => {
+            let (got, said) = a_run_on(&laptop_from(&as_it_was, program));
+            println!("{said}");
+            assert!(!got && said.contains("so it started nothing."));
+            assert!(
+                said.contains("does not open what this device keeps"),
+                "the chip was asked"
+            );
+            assert!(said.trim_end().ends_with("cordelia secret setup"));
+            return;
+        }
         "opens" => {
             println!("it opens: {}", opens());
             return;
@@ -475,7 +536,6 @@ fn on_a_machine_with_a_chip_of_its_own() {
         other => panic!("{other}"),
     };
 
-    let program = given("CORDELIA_TEST_CHIP_PROGRAM");
     let relay = relay_run_by(program.clone());
     let mut laptop = node_run_by(program, "laptop", relay.p2p);
     let mut config = std::fs::read_to_string(laptop.config()).unwrap();
@@ -504,6 +564,30 @@ fn on_a_machine_with_a_chip_of_its_own() {
     );
     let text = format!("{} {}", hex::encode(its.key), BASE64.encode(&its.block));
     std::fs::write(&kept, text).unwrap();
+
+    // A value is set from a pipe, and a run gets it.
+    let began = Instant::now();
+    let set = asked(
+        laptop.command_for(&[], &["secret", "set", "github-token"]),
+        b"an invented value\n",
+    );
+    let set = set.wait_with_output().unwrap();
+    println!("the set took {:?}", began.elapsed());
+    println!("{}", String::from_utf8_lossy(&set.stdout));
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let (got, said) = a_run_on(&laptop);
+    println!("{said}");
+    assert!(got);
+    laptop.stop();
+    let _ = std::fs::remove_dir_all(&as_it_was);
+    std::fs::create_dir(&as_it_was).unwrap();
+    for part in ["config.toml", "data"] {
+        copied(&laptop.dir.path().join(part), &as_it_was.join(part));
+    }
 
     // The stand-in answers as the service does: to a seed, to its block, and to a block that
     // was damaged.

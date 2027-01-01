@@ -19,6 +19,7 @@ on:
   pull_request:
     branches: [main, 'feat/**']
     paths:
+      - 'crates/cordelia-node/src/secret_cmd.rs'
       - 'crates/cordelia-node/src/secret_cmd/chip**'
       - 'crates/cordelia-node/src/secret_cmd/kept**'
       - 'crates/cordelia-node/src/secret_cmd/seed**'
