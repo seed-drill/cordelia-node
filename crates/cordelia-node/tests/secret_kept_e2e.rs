@@ -15,7 +15,7 @@ use common::chip::{Does, StandInChip};
 use common::lock::*;
 use common::vault::{StandIn, configured, logs_in, on_with};
 use common::*;
-use cordelia_api::native_lock::{Kept, When, keep, openers};
+use cordelia_api::native_lock::{Kept, When, keep, openers, record};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::native_lock::Native;
 
@@ -386,7 +386,10 @@ fn a_run_says_why_it_started_nothing_and_twenty_at_once_all_start() {
     let another = why(&StandInChip::that(Does::as_a_chip()), &env);
     assert!(another.contains("cordelia secret setup"), "{another}");
 
+    // **One asks the chip at a time** (rule 2). A real one takes four seconds for each, and none
+    // of three that asked together had an answer in ten.
     let gets = ["/bin/sh", "-c", "[ -n \"$T\" ]"];
+    person.chip.takes(std::time::Duration::from_millis(100));
     std::thread::scope(|all| {
         let run = || runs(&person.laptop, &person.chip, &[&env], &gets);
         let started: Vec<_> = (0..20).map(|_| all.spawn(run)).collect();
@@ -399,6 +402,70 @@ fn a_run_says_why_it_started_nothing_and_twenty_at_once_all_start() {
             );
         }
     });
+    assert_eq!(person.chip.most_at_once(), 1);
+}
+
+/// **A command asks its node once it has its turn at the chip, and not before** (rule 2). As one
+/// waits, a value is replaced, and another device is set up. The run gets the new value, and what
+/// is set has a copy for that device.
+#[test]
+fn what_came_as_a_command_waited_for_the_chip_is_what_it_uses() {
+    let person = Person::with_a_laptop();
+    assert_done(&person.sets_from_a_pipe(NAME, b"the value of before"));
+    let (db, now) = (db_of(&person.laptop), chrono::Utc::now().timestamp());
+    let own_key = NodeIdentity::from_file(&person.laptop.data_dir().join("identity.key")).unwrap();
+    let keeps = |name: &str, record: Vec<u8>| {
+        let agreed = Some(now);
+        let kept = keep(&db, &own_key, name, record, When { now, agreed }).unwrap();
+        assert_eq!(kept, Kept::Yes);
+    };
+    let env = format!("T={NAME}");
+    // `waits` while another run has the turn. Then something `comes`, and the chip goes on.
+    let as_it_waits = |waits: &(dyn Fn() -> std::process::Output + Sync), comes: &dyn Fn()| {
+        let asked = person.chip.was_asked(0).len();
+        person.chip.holds_its_answers();
+        std::thread::scope(|all| {
+            let has_the_turn = all.spawn(|| runs(&person.laptop, &person.chip, &[&env], &["true"]));
+            person.chip.was_asked(asked + 1);
+            let second = all.spawn(waits);
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            assert_eq!(person.chip.was_asked(0).len(), asked + 1, "it waits");
+            comes();
+            person.chip.goes_on();
+            assert!(has_the_turn.join().unwrap().status.success());
+            second.join().unwrap()
+        })
+    };
+
+    let to = openers(&db).unwrap();
+    let its = opener_of(&person.chip);
+    let word = to.iter().find(|one| !one.is_the_phrase()).unwrap().word();
+    let entry = format!("value/{NAME}");
+    let gets = ["/bin/sh", "-c", "[ \"$T\" = 'the value of now' ]"];
+    let ran = as_it_waits(
+        &|| runs(&person.laptop, &person.chip, &[&env], &gets),
+        &|| {
+            let later = now as u64 + 60;
+            let record = Native::set(&its, word, &entry, later, b"the value of now", &to);
+            keeps(&entry, record.unwrap());
+        },
+    );
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+
+    let signs = person.phrase().signing_key().unwrap();
+    let set = as_it_waits(&|| person.sets_from_a_pipe("another", b"it"), &|| {
+        let (name, record) = of_the_persons_own(&signs, 1);
+        keeps(&name, record);
+    });
+    assert_done(&set);
+    let held = record(&db, "value/another").unwrap().unwrap();
+    let value = Native::read(&signs.public_key(), "value/another", &held).unwrap();
+    let others = NodeIdentity::from_seed([101; 32]).unwrap();
+    assert_eq!(value.open(&others).unwrap().to_vec(), b"it");
 }
 
 /// **A device that is one of several, or alone, is told which kept secrets go before it says yes**

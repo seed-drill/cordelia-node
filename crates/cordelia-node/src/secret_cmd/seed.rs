@@ -17,19 +17,24 @@
 //! - **It has one alarm** (`SECRET_CHIP_TIMEOUT_SECS`), which ends it. Whoever started it
 //!   has no time of its own: it reads the pipe to its end, and sees how the process
 //!   ended. With two, the one could end the process as the other was about to say why.
+//! - **One of them runs at a time on a device** ([`turn`]). A chip does one thing at a time,
+//!   so three that began together would all be ended by their alarms.
 //! - **It writes no seed,** and it writes nothing of an error but which of a few it is
 //!   ([`Refused`]).
 //! - **To `open` it writes values, as they are.** No other command of Cordelia's does, and it
 //!   gives a program nothing that it could not have without it (T17, T22): any program of the
 //!   person's can ask the chip itself. Where its output is a terminal, it answers nothing.
 
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use cordelia_core::protocol::{SECRET_CHIP_AGAIN_MS, SECRET_CHIP_TIMEOUT_SECS};
+use cordelia_core::protocol::{
+    SECRET_CHIP_AGAIN_MS, SECRET_CHIP_TIMEOUT_SECS, SECRET_CHIP_TURN_MAX_SECS,
+};
 use cordelia_crypto::identity::{NodeIdentity, SignedKemKey};
 use cordelia_crypto::native_lock::setup::Named;
 use cordelia_crypto::native_lock::{Native, NotOpened, Opener};
@@ -37,7 +42,7 @@ use zeroize::Zeroizing;
 
 use super::answer::SecretValue;
 use super::chip::{Chip, Refused};
-use super::places::all_of;
+use super::places::{Places, all_of};
 use super::{signals, standard_input};
 use crate::out;
 use crate::terminal::{Guarded, cannot_be_dumped};
@@ -164,18 +169,42 @@ pub struct Made {
     pub kem: SignedKemKey,
 }
 
+/// A command's turn at the chip of its device. **Whoever asks the chip shows it.** It ends as it
+/// is dropped, and with the process.
+pub struct Turn {
+    _lock: Option<File>,
+}
+
+/// Wait for the turn of this command at the chip. The short process's alarm begins only then. A
+/// person at a terminal is told that the command waits.
+///
+/// **What is to be opened or sealed is asked of the node after it,** and not before: while a
+/// command waits, a value can be replaced, and a device set up.
+pub fn turn(places: &Places) -> Result<Turn, Refused> {
+    let says = || {
+        if rustix::termios::isatty(rustix::stdio::stderr()) {
+            eprintln!("{WAITS_FOR_ITS_TURN}");
+        }
+    };
+    let at_most = Duration::from_secs(SECRET_CHIP_TURN_MAX_SECS);
+    let turn = places.turn_at_the_chip(at_most, says);
+    turn.map(|_lock| Turn { _lock }).map_err(|_| Refused::Busy)
+}
+
+const WAITS_FOR_ITS_TURN: &str = "Another command uses the chip now. This one waits for its turn.";
+
 /// Have a new seed made in a process of its own, and kept by the chip of this machine.
-pub fn make() -> Result<Made, Refused> {
+pub fn make(_: &Turn) -> Result<Made, Refused> {
     made_by(the_process()?)
 }
 
 /// The values of `asked`, in the order of its records. Whoever asks has guarded itself first.
-pub fn open(asked: Opens) -> Result<Opened, Refused> {
+pub fn open(_: &Turn, asked: Opens) -> Result<Opened, Refused> {
     opened_by(the_process()?, asked)
 }
 
 /// The record that `asked` is for.
-pub fn seal(asked: Seals) -> Result<Vec<u8>, Refused> {
+pub fn seal(_: &Turn, asked: Seals) -> Result<Vec<u8>, Refused> {
     sealed_by(the_process()?, asked)
 }
 

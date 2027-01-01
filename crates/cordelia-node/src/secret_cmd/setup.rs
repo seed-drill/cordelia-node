@@ -40,14 +40,15 @@ use crate::terminal::Terminal;
 
 /// `cordelia secret setup`.
 pub fn setup(config_path: &str) -> anyhow::Result<()> {
-    Device::of(config_path)?.is_on()?;
+    let device = Device::of(config_path)?;
+    device.is_on()?;
     let at = Terminal::for_a_phrase()?;
     refuse_before_a_phrase(config_path)?;
     // Refused by the node where this device is none of a person's.
     Holds::of_the_node(config_path, false)?;
 
     println!("{THE_CHIP_FIRST}");
-    let made = seed::make();
+    let made = seed::turn(&device.places).and_then(|turn| seed::make(&turn));
     let made =
         made.map_err(|why| anyhow::anyhow!("{}\nNothing was changed.", not_kept_says(why)))?;
 

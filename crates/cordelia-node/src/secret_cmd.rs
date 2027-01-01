@@ -1336,7 +1336,20 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let asked = ask_for(config_path, &names)?;
+    let mut asked = ask_for(config_path, &names)?;
+    // **What the chip is to open is asked for again once this command has its turn there:** as it
+    // waited, a value can have been replaced.
+    let by_the_chip = names
+        .iter()
+        .zip(&asked.all)
+        .find_map(|(name, (_, value))| value.as_ref().map(|_| name));
+    let turn = match by_the_chip {
+        Some(name) => Some(kept::turn(&device.places, name)?),
+        None => None,
+    };
+    if turn.is_some() {
+        asked = ask_for(config_path, &names)?;
+    }
     let (mut references, mut to_open) = (Vec::new(), Vec::new());
     for (name, (kept, value)) in names.iter().zip(asked.all) {
         if let Some(value) = value {
@@ -1358,10 +1371,12 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
         };
         references.push((name, reference));
     }
-    let opened = match asked.stands {
-        Some(stands) => kept::opened(&stands, &to_open)?,
-        None => Vec::new(),
+    let opened = match (&turn, asked.stands) {
+        (Some(turn), Some(stands)) => kept::opened(turn, &stands, &to_open)?,
+        _ => Vec::new(),
     };
+    // The next command's, before this one asks a vault and runs its program.
+    drop(turn);
     let Read {
         mut values,
         addresses,

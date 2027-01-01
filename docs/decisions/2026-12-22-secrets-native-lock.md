@@ -46,7 +46,7 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 - **On Linux** Cordelia asks systemd's own service, over its socket, to keep the seed for this user. That needs no root, no group, no other program and no library. It needs systemd 256 or later.
 - **On a Mac** a key made in the Secure Enclave seals the seed, through Apple's CryptoKit. That needs no developer account and no Keychain. CryptoKit speaks only Swift, so our Mac build gains one Swift file of about 60 lines. It needs Apple's Command Line Tools, as it does today.
 - **A device never says that a value is locked to a chip when it is not.** Without a chip, systemd's service uses a key on the disk, and says nothing. So Cordelia reads which kind of key it used, takes the four kinds that need the chip, and refuses every other. It has the chip open the block once more, over a new connection, and compares, before it tells any device of it. `setup` always says that on a virtual machine the chip is a program, and keeps less.
-- **The seed is opened only in a short process of its own,** which `secret run`, `set`, `rm` and `setup` start, and never in the node. That process cannot be dumped or attached to, and has an empty environment. What it is asked and what it answers goes by a pipe, as lengths and bytes, and each length is held against its bound before anything is read for it. It answers three questions: `make` for `setup`, `open` for a run, and `seal` for `set` and `rm`. **So the seed is in no process that speaks with a person, a node or a program.** To `open` it writes values, and no other command does: to a pipe alone, and it refuses at a terminal. Where the chip works and does not open what the device keeps, it says so, and to run `cordelia secret setup`. Where no chip can be asked any more, it says that. On a Mac it first says to log in once, if nobody has since the start. **The service takes 16 connections of one user at once, and cuts the next.** So a connection that was cut is made again each quarter of a second. A chip that gives no answer in 10 seconds is said to be busy. It has one alarm for that, and whoever starts it has no timer.
+- **The seed is opened only in a short process of its own,** which `secret run`, `set`, `rm` and `setup` start, and never in the node. That process cannot be dumped or attached to, and has an empty environment. What it is asked and what it answers goes by a pipe, as lengths and bytes, and each length is held against its bound before anything is read for it. It answers three questions: `make` for `setup`, `open` for a run, and `seal` for `set` and `rm`. **So the seed is in no process that speaks with a person, a node or a program.** To `open` it writes values, and no other command does: to a pipe alone, and it refuses at a terminal. Where the chip works and does not open what the device keeps, it says so, and to run `cordelia secret setup`. Where no chip can be asked any more, it says that. On a Mac it first says to log in once, if nobody has since the start. **The service takes 16 connections of one user at once, and cuts the next.** So a connection that was cut is made again each quarter of a second. **One command of a device asks the chip at a time, and the others wait for their turn,** 90 seconds at most: a chip does one thing at a time, and a real one takes some four seconds for each. Then the process has 20 seconds, by one alarm of its own, and whoever starts it has no timer. Where either time goes by, the chip is said to be busy. The turn is the lock on a file of the data directory. Where there can be none, nobody waits. **A command has its turn before it asks the node** what it is to open, or whom it seals to: a value that came as it waited is the one that a program gets, and a device that was set up then has a copy. *Cost:* the last of many waits for all the others. A command that is stopped with Ctrl-Z as it asks the chip keeps its turn until it goes on, and the others are told that the chip is busy.
 - No touch is asked, on either system.
 
 *Reason:* one rule for both systems, and nothing of either in what syncs. On a Mac, one changed byte in the file made CryptoKit end the whole process, and no code of ours can catch that. *Cost:* the seed is in the command's memory for a moment. A program of yours can take it there, and open later values with it until you set that device up again. It can also set values with it, until you remove that device.
@@ -159,7 +159,8 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 | `SECRET_DATE_AHEAD_MAX_SECS` | 86,400 | 4 |
 | `SECRETS_LOCKED_MAX` | 384 | 4 |
 | `SECRET_ASKS_NOTHING`, `SECRET_ASKS_THE_PHRASE` | 1, 255 | 1, 3, 5 |
-| `SECRET_CHIP_TIMEOUT_SECS` | 10 | 2 |
+| `SECRET_CHIP_TIMEOUT_SECS` | 20 | 2 |
+| `SECRET_CHIP_TURN_MAX_SECS` | 90 | 2 |
 | `SECRET_CHIP_AGAIN_MS` | 250 | 2 |
 | `SECRET_TYPED_VALUE_MAX_BYTES` | 4,000 | 5 |
 | `SECRET_CHIP_SOCKET`, `SECRET_CHIP_NAME` | `/run/systemd/io.systemd.Credentials`, `cordelia-secrets` | 2 |
@@ -224,7 +225,27 @@ On 24 December 2026, by throwaway programs that are not in the repository. The c
 | 2, 5 | A run after a restart, of the laptop as it was | It got the value |
 | 2, 5 | The same run once the chip was cleared | Refused, with `cordelia secret setup` as the next step |
 
-**Not proven:** on a Mac, a start before the first login (rule 2's words lean on it: to be tried before the Mac's slice), a whole night, over SSH, by another user of it, on another Mac, and one with an Intel processor. A real TPM, a real firmware update, Ubuntu 26.04 and Fedora. **How long a real TPM takes was to be measured before the help shows the command, and was not.** It is to be before a release does: the one alarm of 10 seconds is for two questions to it, and a chip that takes more than five for each would be "busy" for ever.
+**Not proven:** on a Mac, a start before the first login (rule 2's words lean on it: to be tried before the Mac's slice), a whole night, over SSH, by another user of it, on another Mac, and one with an Intel processor. A real firmware update, Ubuntu 26.04 and Fedora, and a TPM that is a chip of its own or Intel's: each can be slower.
+
+**On a real TPM, on 1 January 2027:** AMD's, in the processor, passed through to a Debian 13 machine (systemd 257.13), as an ordinary user. By a program of slice 2, whose short process has one question to keep a seed and one to open it.
+
+| What | Times |
+|---|---|
+| Both questions, 20 times in a row | 4.03 to 4.10 seconds |
+| The first after a start, 8 starts | 2.8 to 5.3 seconds |
+| To keep a seed alone; to open one alone | 0.77; 3.29 seconds |
+| Two processes at once | the later one after 8.1 seconds |
+| **Three at once** | **all three were ended by the alarm of then 10 seconds, with no answer** |
+
+So the turn came into rule 2, and the alarm went to 20 seconds. **With the turn, on the same chip and the same day,** by the test of the virtual machine:
+
+| What | Times |
+|---|---|
+| `set` from a pipe; one run | 3.3 to 3.6 seconds each |
+| **Eight runs at once** | **each got its value: the first after 3.3 seconds, the last after 27.8** |
+| The same, seven seconds after a start | the last after 32.8 seconds, 5.0 at most for one |
+
+So some 25 are served in the 90 seconds, and some 18 soon after a start. That is worked out, and not tried. The chip had the same keys after each of these runs as before.
 
 ## 5. The slices
 

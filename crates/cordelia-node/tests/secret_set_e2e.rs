@@ -16,6 +16,7 @@ use common::chip::{Does, StandInChip};
 use common::lock::*;
 use common::*;
 use cordelia_api::native_lock::{Kept, When, keep, openers, record};
+use cordelia_core::protocol::SECRET_CHIP_TIMEOUT_SECS;
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::native_lock::{Native, Opener};
 use cordelia_crypto::phrase::Phrase;
@@ -562,10 +563,13 @@ fn a_busy_chip_is_asked_again_and_sends_nobody_to_setup() {
         "{said}"
     );
     assert!(!said.contains("setup"), "{said}");
-    assert!(began.elapsed() >= Duration::from_secs(9));
-    // Each quarter of a second, in ten.
-    let asked = busy.connections();
-    assert!((20..=41).contains(&asked), "{asked}");
+    assert!(began.elapsed() >= Duration::from_secs(SECRET_CHIP_TIMEOUT_SECS - 1));
+    // Each quarter of a second until then, and on a slow machine less often.
+    let (asked, most) = (
+        busy.connections(),
+        4 * SECRET_CHIP_TIMEOUT_SECS as usize + 1,
+    );
+    assert!((most / 2..=most).contains(&asked), "{asked}");
 
     let another = StandInChip::that(Does::as_a_chip());
     let said = refusal(&sets(&another));

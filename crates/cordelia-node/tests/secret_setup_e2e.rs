@@ -18,6 +18,7 @@ use common::lock::*;
 use common::*;
 use cordelia_api::native_lock::setup::its_block;
 use cordelia_api::native_lock::{Kept, When, keep, openers, record};
+use cordelia_core::protocol::SECRET_CHIP_TIMEOUT_SECS;
 use cordelia_crypto::identity::{NodeIdentity, SignedKemKey};
 use cordelia_crypto::native_lock::{Native, NotOpened, Opener};
 use cordelia_crypto::phrase::Phrase;
@@ -93,7 +94,7 @@ fn a_chip_that_gives_no_answer_ends_the_process_by_its_alarm() {
         if let Some(ended) = process.try_wait().unwrap() {
             break ended;
         }
-        if began.elapsed() > Duration::from_secs(20) {
+        if began.elapsed() > Duration::from_secs(SECRET_CHIP_TIMEOUT_SECS + 20) {
             let _ = process.kill();
             let _ = process.wait();
             panic!("no alarm ended it");
@@ -101,7 +102,7 @@ fn a_chip_that_gives_no_answer_ends_the_process_by_its_alarm() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(ended.signal(), Some(libc::SIGALRM));
-    assert!(began.elapsed() >= Duration::from_secs(9));
+    assert!(began.elapsed() >= Duration::from_secs(SECRET_CHIP_TIMEOUT_SECS - 1));
     let mut said = Vec::new();
     process
         .stdout
@@ -582,6 +583,17 @@ fn on_a_machine_with_a_chip_of_its_own() {
     let (got, said) = a_run_on(&laptop);
     println!("{said}");
     assert!(got);
+    // Eight at once, as agents start them: each waits for its turn at the chip, and gets it.
+    let began = Instant::now();
+    std::thread::scope(|all| {
+        let run = || a_run_on(&laptop);
+        let runs: Vec<_> = (0..8).map(|_| all.spawn(run)).collect();
+        for ran in runs {
+            let (got, said) = ran.join().unwrap();
+            assert!(got, "{said}");
+        }
+    });
+    println!("eight runs at once took {:?}", began.elapsed());
     laptop.stop();
     let _ = std::fs::remove_dir_all(&as_it_was);
     std::fs::create_dir(&as_it_was).unwrap();

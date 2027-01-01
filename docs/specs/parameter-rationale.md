@@ -5124,29 +5124,44 @@ chip, or that systemd cannot use it, so the refusal can say what to do.
 
 **If you change it:** a person with no chip reads only that the chip did not keep the seed.
 
-#### SECRET_CHIP_TIMEOUT_SECS = 10
+#### SECRET_CHIP_TIMEOUT_SECS = 20
 
 **Rationale:** a timeout of its own, and not the one of a peer's stream (CLAUDE.md, rule
 2): it bounds the short process that has the seed, and what a chip takes. A service that
 takes no more connections, or a chip that another program holds, else keeps a person
-waiting. It is one alarm for the whole process, and whoever started it has none.
+waiting. It is one alarm for the whole process, and whoever started it has none. It begins
+with the turn (`SECRET_CHIP_TURN_MAX_SECS`), so no other command of Cordelia's is in it.
 
-**Derivation:** as `SECRET_BAO_TIMEOUT_SECS`. A software TPM in a virtual machine with no
-KVM took 0.6 to 1.1 seconds to open a seed, and `setup` asks it twice. No real chip was
-timed.
+**Derivation:** some four times the longest that was seen. A real TPM, AMD's in the
+processor, took 4.1 seconds for the two questions of `setup`, and 5.3 the slowest time after a
+start (1 January 2027). One of another maker can be slower. It was 10 seconds until then.
 
-**If you lower it:** a slow chip is said to be busy. **If you raise it:** a person waits
-longer to learn that it is.
+**If you lower it:** a slow chip is said to be busy, for ever. **If you raise it:** a person
+waits longer to learn that it is, and the sum with the turn goes over an agent's two minutes.
+
+#### SECRET_CHIP_TURN_MAX_SECS = 90
+
+**Rationale:** how long a command waits for its turn at the chip (rule 2). A chip does one
+thing at a time. Three commands that asked a real one together were all ended by their alarms:
+each waited for the others, and none had its answer. So one asks at a time.
+
+**Derivation:** agents start many at once. Twenty that need some four seconds each are
+done in 82. On a real TPM eight at once were done in 27.8 seconds, 3.5 for each. With `SECRET_CHIP_TIMEOUT_SECS` it stays under 120, after which an agent's tool
+most often gives a command up, and nobody reads why.
+
+**If you lower it:** the last of many is told that the chip is busy. **If you raise it:** the
+sum goes over those two minutes, which a check at compile time refuses.
 
 #### SECRET_CHIP_AGAIN_MS = 250
 
 **Rationale:** how long the short process waits before it asks the chip again, where the
 service cut the connection (rule 2). systemd's takes 16 connections of one user at once, and
-closes the next. It asks until its one alarm.
+closes the next. It asks until its one alarm. Only other programs can have those 16, since one
+command of Cordelia's asks at a time. And how long a command waits before it asks for its
+turn again (`SECRET_CHIP_TURN_MAX_SECS`).
 
 **Derivation:** with systemd 262 and no chip, 40 processes at once were all answered with this
-wait, the last after 0.57 seconds. Without a second try 24 of them were cut. A chip that needs
-half a second for each serves some 20 within the alarm.
+wait, the last after 0.57 seconds. Without a second try 24 of them were cut.
 
 **If you lower it:** many that wait ask a busy service more often. **If you raise it:** a
 run that came second waits longer for nothing.

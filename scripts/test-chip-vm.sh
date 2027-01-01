@@ -12,8 +12,9 @@
 #
 #   1. Debian as its image comes has a chip and no library for it: `setup` refuses. The
 #      library is put in by the command that `setup` says. Then, on both systems: `setup`,
-#      `set` and a run, from end to end. The block opens for its user, and for no other. With the service
-#      stopped, and with none, `setup` refuses, each in its own words.
+#      `set`, a run and eight at once, from end to end. The block opens for its user, and for
+#      no other. With the service stopped, and with none, `setup` refuses, each in its
+#      own words.
 #   2. After a restart the block opens, and a run of the laptop as it was gets its value.
 #      Another user clears the chip. The block opens no more, a run says that `setup` is
 #      needed, and `setup` makes another.
@@ -125,7 +126,7 @@ case $boot in
         tail -5 /root/apt.log; says "FAILED: the command that it says puts the library in"
       fi
     fi
-    try alice keeps "the chip keeps the seed, and setup, set and a run go through"
+    try alice keeps "the chip keeps the seed, and setup, set, a run and eight at once go through"
     try alice opens "the block opens for its user"
     try bob "does not open" "the block does not open for another user"
     systemctl stop systemd-creds.socket
