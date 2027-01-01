@@ -103,6 +103,7 @@ use cordelia_crypto::addition::SignedAddition;
 use cordelia_crypto::derive;
 use cordelia_crypto::entry::{CheckedEntry, Entry, Value};
 use cordelia_crypto::identity::NodeIdentity;
+use cordelia_crypto::native_lock::{Stands, What};
 use cordelia_crypto::statement::{SignedStatement, Statement};
 use cordelia_storage::acts;
 use cordelia_storage::at_relays as kept_rows;
@@ -2226,6 +2227,10 @@ pub fn the_look(
         };
         found["secrets_left"] = of_secrets.left.iter().map(one).collect();
     }
+    if !of_secrets.older.is_empty() {
+        let names = of_secrets.older.iter().map(|name| json!(name.as_str()));
+        found["secrets_older"] = names.collect();
+    }
     // The look has ended: what the store has taken up to here is what
     // this machine carried, and it may now come to say that it has sent
     // it (§7.3, §8).
@@ -2253,8 +2258,10 @@ struct OfSecrets {
     /// A relay did not hand all that it has, also where there were none.
     cut_short: bool,
     /// The values that Cordelia keeps itself and that did not come, each by its name and with
-    /// the removed device that set it. They are nowhere on this machine.
+    /// the removed device that set it. Under these names there is none on this machine.
     left: Vec<(SecretName, [u8; 32])>,
+    /// Those of which an older value came in, which another device had set.
+    older: Vec<SecretName>,
 }
 
 /// The look at the names of the person's secrets (decision 2026-12-22
@@ -2281,7 +2288,8 @@ fn looks_at_secrets(
     // Those that it removes and takes nothing from.
     let not_taken = removed.iter().filter(|key| !to_look.takes.contains(key));
     let not_taken: Vec<[u8; 32]> = not_taken.copied().collect();
-    let mut left: Vec<(SecretName, [u8; 32])> = Vec::new();
+    // The last that was set or removed under each name by a device that nothing is taken from.
+    let mut last: BTreeMap<SecretName, Stands> = BTreeMap::new();
     let brought = (|| -> Result<usize, PersonError> {
         let (mut store, mut came) = (Store::of(state), 0);
         let name = SECRETS_CHANNEL_NAME;
@@ -2305,11 +2313,10 @@ fn looks_at_secrets(
         let of_the_lock = native_lock::last_set(db(state), name, &read, agreed)?;
         for one in &of_the_lock {
             let is_cut = brings(&one.version, one.read_in)? == carry::Brought::Cut;
-            left.extend(
-                one.value_of()
-                    .filter(|_| is_cut)
-                    .map(|it| (it, one.stands.by)),
-            );
+            // The latest comes first.
+            if let Some(name) = one.secret().filter(|_| is_cut) {
+                last.entry(name).or_insert(one.stands);
+            }
         }
         // The newest first: what it has under a name stands.
         read.sort_by_key(|generation| std::cmp::Reverse(generation.number));
@@ -2344,17 +2351,23 @@ fn looks_at_secrets(
             tracing::warn!(error = %e, "secrets: the recovery could not bring their names back");
         }
     }
-    // Under some there is a value all the same, of another device's. Each name once.
+    // **What went is what differs for the person:** a value that counts no more. What such a
+    // device had itself removed is not said: a name that is gone was gone before. Nor is what
+    // another device set or removed later, which is there.
     let conn = db(state);
-    let mut once = BTreeSet::new();
-    left.retain(|(name, _)| {
-        let is_there = native_lock::values::is_kept(&conn, name).unwrap_or(false);
-        !is_there && once.insert(name.clone())
-    });
+    let (mut left, mut older) = (Vec::new(), Vec::new());
+    for (name, was) in last.into_iter().filter(|(_, it)| it.what == What::Value) {
+        match native_lock::values::counts(&conn, &name).unwrap_or(None) {
+            Some(is) if is.place >= was.place => {}
+            Some(is) if is.what == What::Value => older.push(name),
+            _ => left.push((name, was.by)),
+        }
+    }
     OfSecrets {
         not_all: cut,
         cut_short: !to_its_end,
         left,
+        older,
     }
 }
 
@@ -5860,6 +5873,10 @@ mod tests {
     /// and not who signed its entry: nothing that a device in someone else's hands set
     /// comes in by itself, also where the phrase sealed it again since. What the lost
     /// device set does, also where the other one alone signed it.
+    ///
+    /// **What the person is told of is what went** (rule 6): each value that is nowhere now, and
+    /// each name that has an older one. Not a name that either device had removed since. And what
+    /// is named as gone comes back by the line that they are given, name by name.
     #[actix_web::test]
     async fn the_look_brings_back_the_values_that_count() {
         use cordelia_core::protocol::{SECRET_ASKS_NOTHING, SECRET_KEEPER_TPM};
@@ -5911,6 +5928,8 @@ mod tests {
             let value = Value::Other(record);
             entry_by(&gone.s[n].identity, &secret, rev, name, value, &[])
         };
+        let gone_by = |name: &str, date| Native::removed(&opener, &word, name, date).unwrap();
+        let wiped = |name: &str| Native::removed(&its_opener, &its_word, name, at + 9).unwrap();
         let node = new_machine(9, &gone);
         node.state.sync_control.agreed();
         let newest = [
@@ -5934,6 +5953,28 @@ mod tests {
             entry(0, &now_it_is, 1, "opener/phrase", of_the_phrase),
             entry(0, &now_it_is, 1, &of_a_device.0, of_a_device.1.clone()),
             entry(0, &now_it_is, 1, "value/b", b"junk".to_vec()),
+            // The lost device removed this one since, and this one before the other set it.
+            entry(1, &now_it_is, 1, "value/gone", theirs("value/gone", at)),
+            entry(
+                0,
+                &now_it_is,
+                2,
+                "value/gone",
+                gone_by("value/gone", at + 5),
+            ),
+            entry(0, &now_it_is, 1, "value/over", gone_by("value/over", at)),
+            entry(1, &now_it_is, 2, "value/over", theirs("value/over", at + 5)),
+            // The other device removed these itself: one that it had set, and one of the lost
+            // device's, whose value is there again then.
+            entry(1, &now_it_is, 1, "value/wiped", wiped("value/wiped")),
+            entry(
+                0,
+                &now_it_is,
+                1,
+                "value/back",
+                value("value/back", at, "it"),
+            ),
+            entry(1, &now_it_is, 2, "value/back", wiped("value/back")),
         ];
         let older = [
             entry(0, &before, 2, "value/a", value("value/a", at + 5, "later")),
@@ -5944,6 +5985,7 @@ mod tests {
                 "value/b",
                 value("value/b", at, "only before"),
             ),
+            entry(1, &before, 1, "value/wiped", theirs("value/wiped", at)),
         ];
         // The lost device had both of these from the other. The one it had set
         // itself. The other was set by the opener of that device: it stays out.
@@ -5972,12 +6014,14 @@ mod tests {
         let (number, to_look, read) = recovered(&node, &made).await;
         let found = the_look(&node.state, number, &to_look, read);
         // Each that is nowhere here is named, with the device that set it.
+        let named = [("again", None), ("its", None), ("over", Some(at))];
+        let hands = hex::encode(gone.s.key(1));
         let left = found["secrets_left"].as_array().unwrap().iter();
-        let left: BTreeSet<(&str, &str)> = left
+        let left: Vec<(&str, &str)> = left
             .map(|one| (one["name"].as_str().unwrap(), one["key"].as_str().unwrap()))
             .collect();
-        let hands = hex::encode(gone.s.key(1));
-        assert_eq!(left, [("again", &*hands), ("its", &*hands)].into());
+        assert_eq!(left, named.map(|(name, _)| (name, &*hands)));
+        assert_eq!(found["secrets_older"], json!(["a"]));
         let conn = db(&node.state);
         let says = |name: &str| {
             let record = crate::native_lock::record(&conn, name).unwrap()?;
@@ -5999,6 +6043,42 @@ mod tests {
         assert!(openers.len() == 1 && openers[0].is_the_phrase());
         let held = crate::native_lock::record(&conn, &of_a_device.0).unwrap();
         assert_eq!(held, None, "its device is removed");
+        let there = |conn: &rusqlite::Connection, name: &str| {
+            let name = SecretName::of(name).unwrap();
+            let under = native_lock::values::under(conn, &name).unwrap();
+            under.map(|it| (it.date, it.is_removed))
+        };
+        for (name, removed_at) in named {
+            assert_eq!(
+                there(&conn, name),
+                removed_at.map(|at| (at, true)),
+                "{name}"
+            );
+        }
+        for (name, is) in [("gone", Some((at + 5, true))), ("wiped", None)] {
+            assert_eq!(there(&conn, name), is, "{name}: not named");
+        }
+        assert_eq!(says("value/back").as_deref(), Some("it"));
+        drop(conn);
+
+        // The line that the person is given brings back each that was named, and no other.
+        let allows = Allows::From {
+            name: SECRETS_CHANNEL_NAME.into(),
+            keys: vec![hands],
+            above: Vec::new(),
+        };
+        let word = node.word(&phrase(), &allows);
+        let done = carrying::take_from(&node.state, &word).await.unwrap();
+        assert_eq!(done["carried"], named.len(), "{done}");
+        let conn = db(&node.state);
+        for (name, _) in named {
+            assert!(
+                there(&conn, name).is_some_and(|(_, removed)| !removed),
+                "{name}"
+            );
+        }
+        assert_eq!(there(&conn, "gone"), Some((at + 5, true)));
+        assert_eq!(there(&conn, "wiped"), None);
     }
 
     /// **What the devices that a recovery removes used at a vault is on the new

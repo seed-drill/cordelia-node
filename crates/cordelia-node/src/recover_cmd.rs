@@ -5524,9 +5524,14 @@ mod tests {
         let mut found = plain.clone();
         let one = |name: &str| json!({ "name": name, "key": "02".repeat(32), "label": "laptop" });
         found["secrets_left"] = json!([one("github-token"), one("npm-token")]);
+        found["secrets_older"] = json!(["db-url"]);
         let said = &look_lines(&found)[1..];
         let words = carry::naming_words(&[2; 32]);
-        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(
+            said[1],
+            "\nThese secrets have an older value now: db-url. Set each of them again."
+        );
         for says in [
             "\"laptop\" set: github-token, npm-token.\n",
             &format!("\n  cordelia sync carry :secrets --from \"{words}\"\n"),

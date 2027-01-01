@@ -653,9 +653,9 @@ pub(crate) struct Set {
 }
 
 impl Set {
-    /// The name of the secret, where this is its value, and not that it was removed.
-    pub(crate) fn value_of(&self) -> Option<SecretName> {
-        secret_of(&self.version.name).filter(|_| self.stands.what == What::Value)
+    /// The name of the secret whose value this is, or whose removal.
+    pub(crate) fn secret(&self) -> Option<SecretName> {
+        secret_of(&self.version.name)
     }
 }
 

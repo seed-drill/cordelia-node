@@ -24,7 +24,7 @@ use cordelia_core::secrets::{Kept as Points, SecretName};
 use cordelia_crypto::entry::Link;
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::native_lock::setup::Named;
-use cordelia_crypto::native_lock::{Judged, Native, Opener, What};
+use cordelia_crypto::native_lock::{Judged, Native, Opener, Stands, What};
 use cordelia_storage::secrets as names_kept;
 
 use super::setup::{ItsBlock, as_json, its_block};
@@ -302,6 +302,14 @@ pub fn under(conn: &Connection, name: &SecretName) -> Result<Option<Under>, Pers
     of_the_lock(conn, |lock| {
         let held = lock.held(conn, &lock.slot_of(&entry_of(name))?)?;
         Ok(held.as_ref().and_then(Under::of))
+    })
+}
+
+/// What counts under `name`, as the judge reads it.
+pub(crate) fn counts(conn: &Connection, name: &SecretName) -> Result<Option<Stands>, PersonError> {
+    of_the_lock(conn, |lock| {
+        let held = lock.held(conn, &lock.slot_of(&entry_of(name))?)?;
+        Ok(held.map(|held| held.stands))
     })
 }
 

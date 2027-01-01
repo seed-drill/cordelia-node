@@ -156,8 +156,8 @@ pub(super) fn after_the_change(
 }
 
 /// What the look of a recovery says of the secrets that it did not copy in: a device that may be
-/// in someone else's hands set them. Nobody is told of these before the yes, since they are read
-/// after it.
+/// in someone else's hands set them. Under some there is an older value now, of another device.
+/// Nobody is told of these before the yes, since they are read after it.
 pub(crate) fn left_out_lines(found: &Value) -> Vec<String> {
     let now = chrono::Utc::now().timestamp();
     let mut labels: BTreeMap<[u8; 32], String> = BTreeMap::new();
@@ -168,12 +168,18 @@ pub(crate) fn left_out_lines(found: &Value) -> Vec<String> {
         Some((key, name.to_string()))
     });
     let all = grouped(all.collect::<Vec<_>>().into_iter());
-    let says = all.iter().map(|(device, names)| {
+    let mut says: Vec<String> = Vec::new();
+    for (device, names) in &all {
         let label = labels.get(device).map_or("", String::as_str);
         let went = went_says(&named(label, device), &names.join(", "), device, now);
-        format!("\n{went}\n{SET_THEM_AGAIN}")
-    });
-    says.collect()
+        says.push(format!("\n{went}\n{SET_THEM_AGAIN}"));
+    }
+    let older = list(found, "secrets_older").filter_map(|name| SecretName::of(name.as_str()?).ok());
+    let older: Vec<String> = older.map(|name| name.to_string()).collect();
+    if !older.is_empty() {
+        says.push(format!("\n{}", older_says(&older.join(", "))));
+    }
+    says
 }
 
 /// `all` by device, in the order in which each came first.
