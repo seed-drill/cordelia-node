@@ -6,13 +6,16 @@
 #![allow(dead_code)]
 
 use std::io::Write;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use cordelia_api::native_lock::record;
 use cordelia_crypto::identity::NodeIdentity;
+use cordelia_crypto::native_lock::Native;
+use cordelia_crypto::phrase::Phrase;
 
-use super::chip::StandInChip;
+use super::chip::{Does, StandInChip};
 use super::*;
 
 /// Start `command`, ask it `question`, and close its input.
@@ -165,4 +168,109 @@ pub fn started_by(pid: u32) -> Vec<(u32, String)> {
         Some((pid.parse().ok()?, args.trim().to_string()))
     };
     said.lines().filter_map(one).collect()
+}
+
+// ── A person whose laptop is set up ──────────────────────────────────
+
+pub const NAME: &str = "github-token";
+pub const TOKEN: &str = "value/github-token";
+/// Long enough for a row of the leak check on the disk, with a letter of two bytes and a tab.
+pub const VALUE: &str = "ghx_1b9Zk3vQe7\u{e9}RtYw2M\tnP5sLd8Hf0JcAuXg4TiO";
+
+/// A person with a laptop that is set up, its relay, and the words of their phrase.
+pub struct Person {
+    pub relay: Node,
+    pub laptop: Node,
+    pub chip: StandInChip,
+    pub words: String,
+}
+
+impl Person {
+    pub fn with_a_laptop() -> Self {
+        let relay = relay_started();
+        let laptop = with_secrets_on("laptop", &relay, &[]);
+        let words = makes_a_phrase(&laptop, "laptop");
+        let chip = StandInChip::that(Does::as_a_chip());
+        is_set_up(&laptop, &chip, &words);
+        Self {
+            relay,
+            laptop,
+            chip,
+            words,
+        }
+    }
+
+    pub fn phrase(&self) -> Phrase {
+        Phrase::parse(&self.words).unwrap()
+    }
+
+    /// `cordelia` with `args` on the laptop, at a terminal.
+    pub fn at(&self, args: &[&str]) -> AtTerminal {
+        at(&self.laptop, &self.chip, args)
+    }
+
+    /// `cordelia secret set <name>` on the laptop, with `given` by a pipe.
+    pub fn sets_from_a_pipe(&self, name: &str, given: &[u8]) -> Output {
+        sets_from_a_pipe(&self.laptop, &self.chip, name, given)
+    }
+
+    /// The value on `device` under `name`, as the recovery phrase opens it.
+    pub fn value_on(&self, device: &Node, name: &str) -> Option<Vec<u8>> {
+        let name = format!("value/{name}");
+        let held = record(&db_of(device), &name).unwrap()?;
+        let phrase = self.phrase();
+        let value = Native::read(&phrase.public_key().unwrap(), &name, &held).unwrap();
+        let value = value.open(&phrase.opener().unwrap()).ok()?;
+        Some(value.to_vec())
+    }
+
+    /// Fail, and print no value, where the laptop does not have `value` under [`NAME`].
+    pub fn has(&self, value: &[u8]) {
+        let is = self.value_on(&self.laptop, NAME);
+        let long = is.as_ref().map(Vec::len);
+        assert!(is.as_deref() == Some(value), "it has {long:?} bytes");
+    }
+}
+
+pub fn at(device: &Node, chip: &StandInChip, args: &[&str]) -> AtTerminal {
+    let command = with_the_chip(device, chip, BIN, &[], args);
+    AtTerminal::running(device.name, command, &[], None)
+}
+
+pub fn is_set_up(device: &Node, chip: &StandInChip, words: &str) {
+    let mut at = sets_up(device, chip, BIN, &[]);
+    at.says("type your recovery phrase").types(words);
+    let said = at.done();
+    assert!(said.contains("This device is set up."), "{said}");
+}
+
+pub fn sets_from_a_pipe(device: &Node, chip: &StandInChip, name: &str, given: &[u8]) -> Output {
+    let command = with_the_chip(device, chip, BIN, &[], &["secret", "set", name]);
+    asked(command, given).wait_with_output().unwrap()
+}
+
+/// What a command that was refused said, with nothing on its output.
+pub fn refusal(ended: &Output) -> String {
+    assert_eq!(ended.status.code(), Some(1));
+    assert_eq!(ended.stdout, b"");
+    String::from_utf8(ended.stderr.clone()).unwrap()
+}
+
+pub fn assert_done(ended: &Output) -> String {
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(ended.status.success(), "{said}");
+    String::from_utf8(ended.stdout.clone()).unwrap()
+}
+
+/// What `set` says last before it reads a value.
+pub const ASKS: &str = "press Enter: ";
+
+/// `cordelia secret run` on `device`, with `env` and the program `program`, by a pipe.
+pub fn runs(device: &Node, chip: &StandInChip, env: &[&str], program: &[&str]) -> Output {
+    let mut args = vec!["secret", "run"];
+    args.extend(env.iter().flat_map(|one| ["--env", one]));
+    args.push("--");
+    args.extend(program);
+    let command = with_the_chip(device, chip, BIN, &[], &args);
+    asked(command, b"").wait_with_output().unwrap()
 }
