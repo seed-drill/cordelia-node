@@ -2296,9 +2296,7 @@ pub fn log_says(
             "Message {id} from this device may not have reached every relay.\n"
         ));
     }
-    after.push_str(&not_known_read_says(
-        answer["not_known_read"].as_array().map_or(0, Vec::len),
-    ));
+    after.push_str(&not_known_read_says(answer));
     if !after.is_empty() {
         out.push('\n');
         out.push_str(&after);
@@ -2415,35 +2413,55 @@ pub fn read_log_says(answer: &Value, fence: Fence, marker: impl FnMut() -> Strin
 }
 
 /// The one line of `log` of this device's own messages from before the last
-/// change of the person's devices: how many of them no agent is known to
-/// have read, and how to see which. Nothing where there are none (issue
-/// #431).
+/// change of the person's devices that no agent is known to have read: how
+/// many, which agents have not, and what ends the line. Nothing where there
+/// are none (issue #431).
 ///
-/// - It says "an agent", and not that nobody read them: a person may have, at
-///   `log`.
-/// - It says when this device knew of the change, and not when the person made it.
-///   A device goes on sending under the old one until it hears of the new.
-fn not_known_read_says(count: usize) -> String {
-    let (messages, they_were) = match count {
+/// - **It names the agent,** and does not say that nobody read them: a person may
+///   have, at `log`, and that does not end it.
+/// - A message to every agent is read once one of them reads it. So with such a one
+///   the line says "any agent".
+fn not_known_read_says(answer: &Value) -> String {
+    let all: Vec<&Value> = crate::person_cmd::list(answer, "not_known_read").collect();
+    let mut names: Vec<String> = Vec::new();
+    for to in all.iter().filter_map(|message| message["to"].as_str()) {
+        let name = name_shown(to);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let to_any = all.iter().any(|message| message["to"].is_null());
+    let (by, ask) = match names.as_slice() {
+        _ if to_any => ("any agent".to_string(), "an agent"),
+        [one] => (one.clone(), "that agent"),
+        [first @ .., last] if names.len() <= NAMES_IN_THE_LINE_MAX => {
+            (format!("{} or {last}", first.join(", ")), "those agents")
+        }
+        many => (format!("{} agents", many.len()), "those agents"),
+    };
+    let (messages, them) = match all.len() {
         0 => return String::new(),
-        1 => ("1 message".to_string(), "It was"),
-        n => (format!("{n} messages"), "They were"),
+        1 => ("1 message from this device has".to_string(), "it"),
+        n => (format!("{n} messages from this device have"), "them"),
     };
     format!(
-        "{messages} from this device may not have reached an agent. {they_were} sent before this \
-         device knew of the last change to your devices. To see which: cordelia msg log -v\n"
+        "{messages} not been read by {by}, as far as this device knows. Ask {ask} to read {them}, \
+         or send {them} again. To see {them}: cordelia msg log -v\n"
     )
 }
 
+/// How many agents that line names. Of more it says how many they are.
+const NAMES_IN_THE_LINE_MAX: usize = 3;
+
 /// Those messages, which `log` lists under that line with `-v`, for a person
 /// who wants to send one again: each with the start of its ID, whom it is
-/// to, and its subject (issue #431).
+/// to, and its subject, under why this device does not know more (issue #431).
+///
+/// It says when this device knew of the change, and not when the person made it. A device
+/// goes on sending under the old one until it hears of the new.
 pub fn not_known_read_list(answer: &Value) -> String {
     let text = |value: &Value| cleaned(value.as_str().unwrap_or_default());
-    answer["not_known_read"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let all: String = crate::person_cmd::list(answer, "not_known_read")
         .map(|message| {
             let to = match message["to"].as_str() {
                 Some(to) => name_shown(to),
@@ -2455,8 +2473,15 @@ pub fn not_known_read_list(answer: &Value) -> String {
             );
             format!("  {} to {to}: {subject}\n", short(&text(&message["id"])))
         })
-        .collect()
+        .collect();
+    match all.is_empty() {
+        true => all,
+        false => format!("{SENT_BEFORE_A_CHANGE}\n{all}"),
+    }
 }
+
+const SENT_BEFORE_A_CHANGE: &str =
+    "Sent before this device knew of the last change to your devices:";
 
 // ── allow ────────────────────────────────────────────────────────────
 
@@ -3544,9 +3569,8 @@ mod tests {
                 "Message eeeeeeee from this device did not go to a relay, because the relay has no \
                  room for it. \"tablet\" fills that room with 5461 entries.",
                 "Message ffffffff from this device may not have reached every relay.",
-                "1 message from this device may not have reached an agent. It was sent before \
-                 this device knew of the last change to your devices. To see which: cordelia msg log \
-                 -v",
+                "1 message from this device has not been read by any agent, as far as this device \
+                 knows. Ask an agent to read it, or send it again. To see it: cordelia msg log -v",
             ]
         );
         // At a terminal, the bare fence: the marker and nothing more.
@@ -3701,9 +3725,9 @@ mod tests {
                  limit has room.\nMessage dddddddd from this device waits to be sent.\nMessage \
                  eeeeeeee from this device did not go to a relay, because the relay has no room \
                  for it. \"tablet\" fills that room with 5461 entries.\nMessage ffffffff from \
-                 this device may not have reached every relay.\n1 message from this device may \
-                 not have reached an agent. It was sent before this device knew of the last change to \
-                 your devices. To see which: cordelia msg log -v\n"
+                 this device may not have reached every relay.\n1 message from this device has \
+                 not been read by any agent, as far as this device knows. Ask an agent to read it, or \
+                 send it again. To see it: cordelia msg log -v\n"
             )
         };
 
@@ -3841,7 +3865,7 @@ mod tests {
         log["not_known_read"] = json!([]);
         let (said, _) = log_says(&log, Fence::Bare, marker);
         assert!(!said.contains("from this device is from before"), "{said}");
-        assert!(!said.contains("have reached an agent"), "{said}");
+        assert!(!said.contains("not been read by"), "{said}");
         assert!(!said.contains("77777777"), "{said}");
         assert_eq!(not_known_read_list(&log), "");
 
@@ -3851,18 +3875,64 @@ mod tests {
             old(3, json!("pl\u{202e}ans"), "\u{202e}", false),
         ]);
         let (said, _) = log_says(&log, Fence::Bare, marker);
-        let line = "\n3 messages from this device may not have reached an agent. They were sent \
-                    before this device knew of the last change to your devices. To see which: \
+        let line = "\n3 messages from this device have not been read by any agent, as far as this \
+                    device knows. Ask an agent to read them, or send them again. To see them: \
                     cordelia msg log -v\n";
         assert!(said.ends_with(line), "{said}");
-        assert_eq!(said.matches("have reached an agent").count(), 1, "{said}");
+        assert_eq!(said.matches("not been read by").count(), 1, "{said}");
         // The IDs and the subjects are for `-v`.
         assert!(!said.contains("look at the build"), "{said}");
         assert_eq!(
             not_known_read_list(&log),
-            "  10000000 to work: look at the build\n  20000000 to every agent: a long one...\n  \
-             30000000 to plans: (no subject)\n"
+            "Sent before this device knew of the last change to your devices:\n  10000000 to work: \
+             look at the build\n  20000000 to every agent: a long one...\n  30000000 to plans: (no \
+             subject)\n"
         );
+    }
+
+    /// The line names the agents that have not read, each once, and says what ends it. Past
+    /// three it says how many they are. A name that a device made up moves no cursor.
+    #[test]
+    fn the_line_of_what_no_agent_read_names_the_agents() {
+        let of = |names: &[Value]| {
+            let all: Vec<Value> = names.iter().map(|to| json!({ "to": to })).collect();
+            not_known_read_says(&json!({ "not_known_read": all }))
+        };
+        assert_eq!(of(&[]), "");
+        for (names, says) in [
+            (
+                &[json!("work")][..],
+                "1 message from this device has not been read by work, as far as this device \
+                 knows. Ask that agent to read it, or send it again. To see it: cordelia msg log \
+                 -v\n",
+            ),
+            (
+                &[Value::Null],
+                "1 message from this device has not been read by any agent, as far as this device \
+                 knows. Ask an agent to read it, or send it again. To see it: cordelia msg log \
+                 -v\n",
+            ),
+            (
+                &[json!("work"), json!("plans"), json!("work")],
+                "3 messages from this device have not been read by work or plans, as far as this \
+                 device knows. Ask those agents to read them, or send them again. To see them: \
+                 cordelia msg log -v\n",
+            ),
+            (
+                &[json!("a"), json!("b"), json!("c\u{202e}")],
+                "3 messages from this device have not been read by a, b or c, as far as this \
+                 device knows. Ask those agents to read them, or send them again. To see them: \
+                 cordelia msg log -v\n",
+            ),
+            (
+                &[json!("a"), json!("b"), json!("c"), json!("d")],
+                "4 messages from this device have not been read by 4 agents, as far as this device \
+                 knows. Ask those agents to read them, or send them again. To see them: cordelia \
+                 msg log -v\n",
+            ),
+        ] {
+            assert_eq!(of(names), says);
+        }
     }
 
     /// `log` prints only what the node lists, which is what no person has

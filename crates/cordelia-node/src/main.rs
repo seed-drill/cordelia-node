@@ -411,6 +411,17 @@ async fn shutdown_signal() {
 
 // ── Tracing ───────────────────────────────────────────────────────
 
+/// What the log takes at `level`. At debug and below it has the warnings of the QUIC library
+/// too, above all why the system did not send a packet. At any higher level a device that is
+/// off the network would have such a line for each dial.
+fn log_filter(level: &str) -> String {
+    let quic = match level.to_ascii_lowercase().as_str() {
+        "debug" | "trace" => ",quinn=warn,quinn_udp=warn",
+        _ => "",
+    };
+    format!("cordelia={level},actix_web=warn{quic}")
+}
+
 /// The node's log, at `level` unless `RUST_LOG` says otherwise, on
 /// stdout, in `format` (#105). Text is in colour only at a terminal, where
 /// `NO_COLOR` is not set. JSON is one object a line, never in colour, with
@@ -421,8 +432,8 @@ async fn shutdown_signal() {
 fn init_tracing(level: &str, format: config::LogFormat, data_dir: &std::path::Path) {
     use tracing_subscriber::EnvFilter;
 
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(format!("cordelia={level},actix_web=warn")));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_filter(level)));
 
     // A line that cannot be written, as on a full disk, is lost and nothing
     // more. The subscriber would report that on standard error, which a
@@ -476,6 +487,17 @@ impl<'to> tracing_subscriber::fmt::FormatFields<'to> for FieldsShown {
 
 #[cfg(test)]
 mod tests {
+    /// The warnings of the QUIC library are in a log at debug, and in no log at info.
+    #[test]
+    fn a_log_at_debug_has_the_warnings_of_the_quic_library() {
+        assert_eq!(log_filter("info"), "cordelia=info,actix_web=warn");
+        for level in ["debug", "TRACE"] {
+            let filter = log_filter(level);
+            assert!(filter.ends_with(",quinn=warn,quinn_udp=warn"), "{filter}");
+            assert!(tracing_subscriber::EnvFilter::try_new(filter).is_ok());
+        }
+    }
+
     /// The counts of one report agree: a folder that is not mapped does
     /// not sync, and is neither counted nor waits; a folder of a report
     /// that does not say whether it is mapped is taken to be, so that
