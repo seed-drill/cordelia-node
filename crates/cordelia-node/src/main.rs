@@ -4094,6 +4094,10 @@ mod tests {
             "a relay's key is its setting's name",
         ),
         (
+            "a key that is no letter was pressed",
+            "a key of the keyboard, which a person presses",
+        ),
+        (
             "is sealed, so nobody can read it",
             "a vault's own word for it, which `bao operator unseal` ends",
         ),
@@ -5336,6 +5340,7 @@ mod tests {
                 "const NOT_KNOWN",
                 "fn asks_says(",
                 "fn more_than_a_line_says(",
+                "const NO_LETTER",
                 "const AN_EMPTY_VALUE",
                 "const A_ZERO_BYTE",
                 "const NOT_READ",

@@ -45,7 +45,8 @@ fn a_value_that_is_typed_stands_in_cordelia_alone() {
     assert!(!has(said.as_bytes(), VALUE.as_bytes()), "it was shown");
     for says in [
         "Set the secret github-token.",
-        "these devices:\n  this device\n",
+        "Only your recovery phrase and these devices can open it:\n  this device\nThey get it once a \
+         relay has it. Until then this machine has the only copy. cordelia secret list says when.\n",
         "--env <VAR>=github-token --",
         "cordelia secret names --session",
         "Keep the value where you got it from, too.",
@@ -229,6 +230,60 @@ fn what_is_taken_back_is_not_in_the_value() {
             None => assert_eq!(person.value_on(&person.laptop, NAME), None),
         }
     }
+}
+
+/// **A key that is no letter is refused, and nothing is kept** (rule 5): nothing is shown, so the
+/// person cannot see that Ctrl-Z, an arrow or Delete put its bytes into the value, nor the
+/// brackets that a terminal puts around a paste. A tab is part of a value. From a pipe each byte
+/// is meant, and is kept.
+#[test]
+fn a_key_that_is_no_letter_is_not_in_the_value() {
+    let person = Person::with_a_laptop();
+    for typed in [
+        &b"ghx_1b9Z\x1ak3vQ\n"[..],
+        b"ghx_1b9Z\x1b[Dk3vQ\n",
+        b"ghx_1b9Z\x1b[3~k3vQ\n",
+        b"\x1b[200~ghx_1b9Zk3vQ\x1b[201~\n",
+    ] {
+        let mut at = person.at(&["secret", "set", NAME]);
+        at.says(ASKS).presses(typed);
+        let said = at.refused();
+        assert!(
+            said.contains(
+                "A key that is no letter was pressed, such as an arrow. Nothing was changed. Run \
+                 the same command again."
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("k3vQ"), "it shows what was typed");
+        assert!(person.value_on(&person.laptop, NAME).is_none());
+    }
+    let mut at = person.at(&["secret", "set", NAME]);
+    at.says(ASKS).presses(b"ghx_1b9Z\tk3vQ\n");
+    at.done();
+    person.has(b"ghx_1b9Z\tk3vQ");
+    assert_done(&person.sets_from_a_pipe("with-colours", b"\x1b[31mred\x1b[0m\x1a"));
+    let kept = person.value_on(&person.laptop, "with-colours").unwrap();
+    assert!(kept == b"\x1b[31mred\x1b[0m\x1a");
+}
+
+/// **A value is dated once it is typed, and not when it was asked for** (rule 5). A prompt can stay
+/// open for an hour. Dated from its start, the value would lose to one that another device set
+/// meanwhile, and a person's list would say a wrong time.
+#[test]
+fn a_value_is_dated_once_it_is_typed() {
+    let person = Person::with_a_laptop();
+    let mut at = person.at(&["secret", "set", NAME]);
+    at.says(ASKS);
+    std::thread::sleep(Duration::from_secs(3));
+    let typed_at = chrono::Utc::now().timestamp();
+    at.types("typed late");
+    at.done();
+    let listed = person
+        .laptop
+        .post("/api/v1/secrets/list", serde_json::json!({}));
+    let date = listed["kept"][0]["date"].as_i64().unwrap();
+    assert!(date >= typed_at, "{} seconds before", typed_at - date);
 }
 
 /// **A value that came while the person typed is not written over** (rule 5). At the prompt for

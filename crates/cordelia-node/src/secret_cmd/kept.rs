@@ -333,7 +333,16 @@ fn typed(
         anyhow::bail!(NOTHING_CHANGED);
     }
     let typed = at.value(&asks_says(name), SECRET_TYPED_VALUE_MAX_BYTES)?;
-    a_value(typed.ok_or_else(|| anyhow::anyhow!(more_than_a_line_says(name)))?)
+    let typed = typed.ok_or_else(|| anyhow::anyhow!(more_than_a_line_says(name)))?;
+    // Nothing is shown, so nobody sees that an arrow or Ctrl-Z put its bytes into the value, as
+    // a paste does that the terminal puts in brackets. From a file each byte is meant.
+    if typed
+        .iter()
+        .any(|byte| byte.is_ascii_control() && *byte != b'\t')
+    {
+        anyhow::bail!(NO_LETTER);
+    }
+    a_value(typed)
 }
 
 /// The value that comes by a pipe or from a file. **One of one line loses the line end behind
@@ -618,6 +627,10 @@ fn more_than_a_line_says(name: &SecretName) -> String {
     )
 }
 
+const NO_LETTER: &str = "\
+A key that is no letter was pressed, such as an arrow. Nothing was changed. Run the same command \
+again.";
+
 const AN_EMPTY_VALUE: &str = "That value is empty. Nothing was changed.";
 
 const A_ZERO_BYTE: &str = "\
@@ -641,16 +654,18 @@ fn no_value_came_says(name: &SecretName) -> String {
     )
 }
 
-/// What is said of a value that was set.
+/// What is said of a value that was set. **Nobody has a copy of it yet but this machine:** the node
+/// has it, and no relay is asked here.
 fn set_says(name: &SecretName, devices: &[String], short: bool) -> String {
     let short = match short {
         true => format!("\n! {}", short_says()),
         false => String::new(),
     };
     format!(
-        "Set the secret {name}. Your recovery phrase has a copy, and so have these devices:\n  \
-         {}\nAny other device needs cordelia secret setup first.{short}\n{}\n{}\nKeep the value \
-         where you got it from, too.",
+        "Set the secret {name}. Only your recovery phrase and these devices can open it:\n  \
+         {}\nThey get it once a relay has it. Until then this machine has the only copy. cordelia \
+         secret list says when.\nAny other device needs cordelia secret setup \
+         first.{short}\n{}\n{}\nKeep the value where you got it from, too.",
         devices.join("\n  "),
         runs_it_says(name),
         tells_your_agents_says(),
