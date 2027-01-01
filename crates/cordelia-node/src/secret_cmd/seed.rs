@@ -176,7 +176,6 @@ pub fn open(asked: Opens) -> Result<Opened, Refused> {
 }
 
 /// The record that `asked` is for.
-#[expect(dead_code, reason = "`set` and `rm` are to ask it")]
 pub fn seal(asked: Seals) -> Result<Vec<u8>, Refused> {
     sealed_by(the_process()?, asked)
 }

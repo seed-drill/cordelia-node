@@ -1205,6 +1205,10 @@ pub const PHRASE_MISS_PAUSE_SECS: u64 = 2;
 /// not taken for the number that is asked again, where each would be a
 /// miss: one slip then spends one miss, and not all three. A second with
 /// no key is a person who has stopped typing.
+///
+/// It is also how long `cordelia secret set` goes on dropping what comes behind
+/// the line of a value (decision 2026-12-22 (native lock), rule 5): a paste of
+/// several lines can come in pieces.
 pub const PHRASE_QUIET_AFTER_CROSS_SECS: u64 = 1;
 
 /// The label under which a channel's entry key is derived from its secret
@@ -3764,6 +3768,11 @@ pub const SECRET_FORM_OPENER: u8 = 1;
 /// The most bytes of a value that Cordelia keeps itself (rule 1).
 pub const SECRET_NATIVE_VALUE_MAX_BYTES: usize = 4096;
 
+/// The most bytes of a value that is typed or pasted at the prompt of `cordelia secret set`
+/// (rule 5), on its one line. It is less than the 4,095 that a system hands on of a line,
+/// so no other reader of a terminal would cut it. A longer one comes from a file.
+pub const SECRET_TYPED_VALUE_MAX_BYTES: usize = 4_000;
+
 /// The most openers that a value is sealed to, the recovery phrase among them
 /// (rules 1 and 3).
 pub const SECRET_OPENERS_MAX: usize = 8;
@@ -5945,6 +5954,10 @@ mod tests {
         assert_eq!(SECRET_CHIP_TIMEOUT_SECS, 10);
         assert_eq!(SECRET_CHIP_AGAIN_MS, 250);
         const { assert!(20 * SECRET_CHIP_AGAIN_MS < 1000 * SECRET_CHIP_TIMEOUT_SECS) };
+        assert_eq!(SECRET_TYPED_VALUE_MAX_BYTES, 4_000);
+        // Under what a system hands on of a line, and within a value.
+        const { assert!(SECRET_TYPED_VALUE_MAX_BYTES < 4_095) };
+        const { assert!(SECRET_TYPED_VALUE_MAX_BYTES <= SECRET_NATIVE_VALUE_MAX_BYTES) };
         assert_eq!(SECRET_CHIP_BLOCK_MAX_BYTES, 8192);
         // A removed name's record is 246 bytes. A value adds 60 and itself, and
         // each copy 1,212.

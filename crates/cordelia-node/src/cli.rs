@@ -790,10 +790,36 @@ pub(crate) enum SecretCommand {
         #[arg(long, required = true)]
         session: bool,
     },
-    /// Remove a name from all your devices. The vault keeps the value
+    /// Have Cordelia keep a secret's value itself, with no vault
+    ///
+    /// Set each device up first: cordelia secret setup. Then run this in a terminal, and
+    /// paste the value: one line of at most 4,000 bytes. Nothing that you type is shown.
+    /// Cordelia has the only copy of it, so keep the value where you got it from, too.
+    ///
+    /// A value of several lines comes from a file or a pipe:
+    ///
+    /// cordelia secret set deploy-token < <file>
+    ///
+    /// From there, a value of one line loses the line end behind it, and one of several
+    /// lines is kept as it is. A value has 4,096 bytes at most. An agent can set a new
+    /// name so. Only a person, at a terminal, can put a value in the place of another.
+    ///
+    /// Whoever sets a value has seen it. Set a secret yourself, so that your agent does
+    /// not see it.
+    // Shown, with `setup`, once a run takes such a secret.
+    #[command(hide = true)]
+    Set {
+        /// The name: small letters, digits, `-`, `_` and `.`, with a letter
+        /// first
+        name: String,
+    },
+    /// Remove a secret's name from all your devices
     ///
     /// Run it in a terminal: it asks for a yes. An agent asks its person to
     /// run it.
+    ///
+    /// If the name points to a vault, the vault keeps the value. If Cordelia keeps
+    /// the value itself, it has the only copy, and nobody can get it back.
     ///
     /// This device then does not look for the value in memory files and messages
     /// any more. So this is the way out where the value is a common word that

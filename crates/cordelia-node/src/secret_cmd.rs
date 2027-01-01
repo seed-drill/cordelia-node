@@ -41,6 +41,7 @@ mod answer;
 mod bao;
 mod chip;
 mod clean;
+mod kept;
 mod login;
 mod places;
 mod refusal;
@@ -54,6 +55,7 @@ mod to_do;
 use answer::{Looked, SecretValue};
 use bao::{LoggedIn, Token, Vault};
 use clean::Forms;
+pub use kept::{rm, set};
 use login::{Has, Login};
 use places::Places;
 use refusal::{HOW_A_LOGIN_IS_MADE, Puts, Refusal};
@@ -157,14 +159,22 @@ fn asks_within(
     body: Value,
     limit: Duration,
 ) -> anyhow::Result<Value> {
-    let route = format!("/api/v1/secrets/{route}");
-    match api_post_told(config_path, &route, body, Some(limit))? {
+    match api_post_told(config_path, &route_of(route), body, Some(limit))? {
         Told::Yes(answer) => Ok(answer),
-        Told::No { message, .. } => {
-            let says = message.strip_prefix("not found: ").unwrap_or(&message);
-            anyhow::bail!("{says}")
-        }
+        Told::No { message, .. } => anyhow::bail!(says_no(&message)),
     }
+}
+
+fn route_of(route: &str) -> String {
+    format!("/api/v1/secrets/{route}")
+}
+
+/// Why the node refuses, in its words, without the kind of answer that it was.
+fn says_no(message: &str) -> String {
+    message
+        .strip_prefix("not found: ")
+        .unwrap_or(message)
+        .into()
 }
 
 /// Ask the node what each of `names` stands for.
@@ -553,11 +563,18 @@ fn not_kept_says(login: &Login) -> String {
 fn logged_in_says(name: &VaultName, login: &Login, now: i64) -> String {
     format!(
         "This device is logged in to the vault {name}, until {}.\nTo add a secret, run this \
-         command:\n  cordelia secret add <name> --vault {name} --path <path> --field \
-         <field>\nTo tell your agents the names of your secrets, add this command to the hooks \
-         of SessionStart in ~/.claude/settings.json. The README of Cordelia shows such a \
-         file.\n  {SESSION_HOOK}",
-        when(login.ends, now)
+         command:\n  cordelia secret add <name> --vault {name} --path <path> --field <field>\n{}",
+        when(login.ends, now),
+        tells_your_agents_says(),
+    )
+}
+
+/// How an agent's session begins with the names (rule 6).
+fn tells_your_agents_says() -> String {
+    format!(
+        "To tell your agents the names of your secrets, add this command to the hooks of \
+         SessionStart in ~/.claude/settings.json. The README of Cordelia shows such a file.\n  \
+         {SESSION_HOOK}"
     )
 }
 
@@ -844,57 +861,19 @@ fn added_says(name: &SecretName, sync: bool) -> String {
         }
         false => "",
     };
+    format!("Added the secret {name}. {}{sync}", runs_it_says(name))
+}
+
+/// How an agent uses a secret, and what a person allows it.
+fn runs_it_says(name: &SecretName) -> String {
     format!(
-        "Added the secret {name}. An agent gives it to a program like this:\n  cordelia secret \
-         run --env <VAR>={name} -- <program>\nThe program can show the value to the agent. In \
-         an agent's permissions, allow each whole line with its program. Never allow cordelia \
-         secret run with any program.{sync}"
+        "An agent gives it to a program like this:\n  cordelia secret run --env <VAR>={name} -- \
+         <program>\nThe program can show the value to the agent. In an agent's permissions, \
+         allow each whole line with its program. Never allow cordelia secret run with any program."
     )
 }
 
-/// `cordelia secret rm <name>`: at a terminal, a person deletes a name, and
-/// never the value. The leak check forgets its values with it (rule 7), so an
-/// agent whose message was refused must not do this by itself. It works with
-/// secrets off (rule 10).
-pub fn rm(config_path: &str, name: &str) -> anyhow::Result<()> {
-    let name = SecretName::of(name)?;
-    let Ok(at) = Terminal::at() else {
-        anyhow::bail!(a_person_removes_says(&name));
-    };
-    refuse_another_version(config_path)?;
-    let list = asks(config_path, "list", json!({}))?;
-    let mut listed = list["secrets"].as_array().into_iter().flatten();
-    let one = listed.find(|one| one["name"] == name.as_str() && one["newer"] != true);
-    let mut gone = list["still_looked_for"].as_array().into_iter().flatten();
-    // Of a name that is not there and has no value here, or that this version
-    // cannot remove, there is nothing to ask: the node says why.
-    let asked = match one {
-        Some(one) => {
-            let is_at = serde_json::from_value::<Parts>(one["at"].clone()).ok();
-            Some(removes_says(&name, is_at.as_ref(), list["sync"] == true))
-        }
-        None if gone.any(|gone| *gone == *name.as_str()) => Some(forgets_says(&name)),
-        None => None,
-    };
-    if let Some(asked) = asked
-        && !at.yes(&asked)?
-    {
-        anyhow::bail!(NOT_REMOVED);
-    }
-    let was_there = one.is_some();
-    let removed = asks(config_path, "remove", json!({ "name": name.as_str() }))?;
-    let at = serde_json::from_value::<Parts>(removed["at"].clone()).ok();
-    println!(
-        "{}",
-        match was_there {
-            true => removed_says(&name, at.as_ref(), removed["sync"] == true),
-            false => forgotten_says(&name),
-        }
-    );
-    Ok(())
-}
-
-/// What an agent is told, or anybody with no terminal.
+/// What an agent is told that runs `secret rm`, or anybody with no terminal.
 fn a_person_removes_says(name: &SecretName) -> String {
     format!(
         "Only a person can remove the name of a secret, at a terminal. Cordelia then does not \
@@ -903,8 +882,8 @@ fn a_person_removes_says(name: &SecretName) -> String {
     )
 }
 
-/// What a person says yes to where a name is removed: from every device, where
-/// the names sync.
+/// What a person says yes to where the name of a value in a vault is removed: from
+/// every device, where the names sync.
 fn removes_says(name: &SecretName, at: Option<&Parts>, sync: bool) -> String {
     let at = at.map_or(".".into(), |at| format!(":\n  {}", place_of(at)));
     let from = match sync {

@@ -275,9 +275,10 @@ jobs:
           echo "CORDELIA_TEST_BAO=$dir/bao" >> "$GITHUB_ENV"
 
       - name: Let a user make a mount namespace
-        # secret_setup_e2e.rs puts a stand-in in the place of systemd's service
-        # that has a chip keep a seed, in a mount namespace of its own. Ubuntu
-        # forbids that to a user until this is set, and the tests fail then.
+        # secret_setup_e2e.rs and secret_set_e2e.rs put a stand-in in the place of
+        # systemd's service that has a chip keep a seed, in a mount namespace of
+        # their own. Ubuntu forbids that to a user until this is set, and the
+        # tests fail then.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # The archive is unpacked into this checkout's `target`, where the
