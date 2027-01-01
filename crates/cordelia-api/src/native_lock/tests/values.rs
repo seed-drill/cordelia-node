@@ -560,15 +560,14 @@ async fn a_value_is_dated_by_a_clock_that_a_node_checked() {
     assert_eq!(fresh.looks_for(VALUE), (false, 0));
 }
 
-/// **Nothing is forgotten or deleted before it is done** (rule 5). The commit of an `rm` fails, as on
-/// a full disk: the value is there as before, and the leak check looks for it as before. The copy
-/// of the database from before an upgrade stays, and so it does where a `set` over the value
-/// fails. Once there is room, both go through.
+/// **Nothing is forgotten before it is done** (rule 5). The commit of an `rm` fails, as on a full
+/// disk: the value is there as before, and the leak check looks for it as before. So it is where
+/// a `set` over the value fails. The copy of the database from before an upgrade goes before the
+/// commit, as at every act that takes something away. Once there is room, an `rm` goes through.
 #[actix_web::test]
 async fn where_the_commit_fails_nothing_is_forgotten() {
     let laptop = Laptop::new();
     laptop.keeps(VALUE).await;
-    std::fs::write(laptop.copy(), "what it had").unwrap();
     let hash = laptop.held().await["value"]["hash"].clone();
     let runs = |says: &str| laptop.state.db.lock().unwrap().execute_batch(says).unwrap();
     // A reference that is checked as the commit is made, and that nothing can meet.
@@ -579,18 +578,17 @@ async fn where_the_commit_fails_nothing_is_forgotten() {
     );
     let rm = || json!({ "name": NAME, "value": laptop.in_its_place(&hash, None) });
     for (path, asked) in [("remove", rm()), ("value/set", laptop.sets(&hash, ANOTHER))] {
+        std::fs::write(laptop.copy(), "what it had").unwrap();
         let (status, says) = laptop.asks(path, asked).await;
         assert_eq!(status, 500, "{path}: {says}");
         assert_eq!(laptop.reads().as_deref(), Some(VALUE), "{path}");
-        assert!(
-            laptop.looks_for(VALUE).0 && laptop.copy().exists(),
-            "{path}"
-        );
+        assert!(laptop.looks_for(VALUE).0, "{path}");
+        assert!(!laptop.copy().exists(), "{path}");
     }
     runs("DROP TRIGGER fails");
     let (status, says) = laptop.asks("remove", rm()).await;
     assert_eq!(status, 200, "{says}");
-    assert!(!laptop.looks_for(VALUE).0 && !laptop.copy().exists());
+    assert!(!laptop.looks_for(VALUE).0);
 }
 
 /// **`rm` takes what the person was shown, all of it or nothing** (rule 5). A name that is both

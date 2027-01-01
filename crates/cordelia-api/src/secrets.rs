@@ -799,18 +799,18 @@ pub async fn remove(
         return done(removed);
     }
     let sync = removed == Done::Yes && names::sync(&all).map_err(refused)?;
-    all.commit().map_err(storage)?;
-    // **Only now that it is done is anything forgotten or deleted.** Where the commit fails, as
-    // on a full disk, the value is there as before: a check that had forgotten it would let it
-    // out in a memory file.
-    if sync {
-        state.own_channels.written();
-    }
     if removed == Done::Yes {
         // Going back to the version before would bring back the name, and what
         // the check knew of its values (decision 2026-12-24 (a copy before a
         // step), rule 3).
-        cordelia_storage::before_step::taken_away(&db);
+        cordelia_storage::before_step::taken_away(&all);
+    }
+    all.commit().map_err(storage)?;
+    // **Only now that it is done does the leak check forget.** Where the commit fails, as on a
+    // full disk, the value is there as before: a check that had forgotten it would let it out
+    // in a memory file.
+    if sync {
+        state.own_channels.written();
     }
     // Also where there is no such name: the check knows the value of an `add`
     // that then set none, and of a name that another device deleted.

@@ -138,9 +138,7 @@ fn delete_parts(db: &Path) {
 
 /// Rule 3: something is taken away from this device, on a person's word or
 /// by a change of their devices, so the copy that still has it goes, at once
-/// and before that act is committed. (`cordelia secret set` and `rm` commit
-/// first: an act of theirs that fails leaves a value that stands nowhere else
-/// as it was, and all that belongs to it.) Each act that takes something away
+/// and before that act is committed. Each act that takes something away
 /// calls this, as `what_takes_something_away_is_listed` (cordelia-api) lists
 /// them. Nothing is done where there is no copy.
 pub fn taken_away(conn: &Connection) {
