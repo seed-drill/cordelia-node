@@ -1708,6 +1708,11 @@ a miss, and one slip spends all three. It applies after every cross. Where a
 phrase is proved the only cross is for a word that is not in the list, which
 says nothing of right or wrong.
 
+`cordelia secret set` waits for the same quiet behind the line of a value (decision
+2026-12-22 (native lock), rule 5). A paste of several lines can come in pieces, over
+SSH among others. What comes in that second is dropped, and the value is refused, so
+that no shell runs a line of a private key.
+
 **Why one second:** longer than the gap between two words of a person who
 is typing, and short enough to wait for after reading the cross; no
 measurement behind it yet.
@@ -4962,6 +4967,19 @@ nine sizes, each twice the one before it.
 device sends one of each value. It is a new form too, since a reader of today
 refuses a longer one.
 
+#### SECRET_TYPED_VALUE_MAX_BYTES = 4000
+
+**Rationale:** the most bytes of a value that is typed or pasted at the prompt of
+`cordelia secret set` (rule 5). A longer one, and one of several lines, comes from a file.
+
+**Derivation:** a system hands on at most 4,095 bytes of a line, and drops the rest with no
+word of it. That was seen on Linux: of 5,000 pasted bytes a program read 4,095. The command
+reads each key itself, so its line is not cut. The bound is below that number all the same, so
+that what one reader takes, no other one cuts.
+
+**If you lower it:** a long token has to come from a file. **If you raise it:** over
+4,096 no record takes it (`SECRET_NATIVE_VALUE_MAX_BYTES`).
+
 #### SECRET_OPENERS_MAX = 8
 
 **Rationale:** the most openers of a value, the phrase among them. Each adds
@@ -5112,6 +5130,19 @@ timed.
 
 **If you lower it:** a slow chip is said to be busy. **If you raise it:** a person waits
 longer to learn that it is.
+
+#### SECRET_CHIP_AGAIN_MS = 250
+
+**Rationale:** how long the short process waits before it asks the chip again, where the
+service cut the connection (rule 2). systemd's takes 16 connections of one user at once, and
+closes the next. It asks until its one alarm.
+
+**Derivation:** with systemd 262 and no chip, 40 processes at once were all answered with this
+wait, the last after 0.57 seconds. Without a second try 24 of them were cut. A chip that needs
+half a second for each serves some 20 within the alarm.
+
+**If you lower it:** many that wait ask a busy service more often. **If you raise it:** a
+run that came second waits longer for nothing.
 
 #### SECRET_CHIP_BLOCK_MAX_BYTES = 8192
 

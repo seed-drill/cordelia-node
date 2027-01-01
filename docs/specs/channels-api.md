@@ -1037,7 +1037,7 @@ none, and with 409 where the node has another key.
 | `/api/v1/secrets/references` | `names` | `secrets`: what `list` says of each, in the order asked, and `null` for one that is not there |
 | `/api/v1/secrets/add` | `name`, `to` (as `at`), `over` (what the person was shown there, where there was one), `short`, `logins` (as `ran`), `rows` | `sync`; 409 where there are 128, where `over` is not what is there now, or where the name is of a newer form |
 | `/api/v1/secrets/accept` | `name`, `to` (what the person was shown that it stands for now) | `{}`: it runs so on this device; 409 where it stands for something else by now, or waits for nothing |
-| `/api/v1/secrets/remove` | `name` | `at`: where it pointed, as `list` says it, or `null` for a damaged one and for one that is gone and whose values the check knew; and `sync`. 404 where there is none; 409 for a newer form. The check forgets its values |
+| `/api/v1/secrets/remove` | `name`; and `value`, where Cordelia keeps a value under it itself: `shown` and `record`, as `value/set` takes them, with the record of a removal | `at`: where it pointed, as `list` says it, or `null` for a damaged one and for one that is gone and whose values the check knew; and `sync`. 404 where there is none; 409 for a newer form, and where the value there is not the one that was shown, or none was shown and there is one. The value and the reference go both, or neither. The check forgets its values |
 | `/api/v1/secrets/ran` | `names`: each with `name`, `at` (where its value was read) and `short`; `logins`: for each vault that was read, `vault`, `accessor` and `ends`; `rows` | `{}`, for all of them or none; 404 where one is not there; 409 where one stands for another place, or waits for a yes |
 | `/api/v1/secrets/known` | `login`, as `ran` gives one; `rows`, as `key` and `rows` | `{}`: the check knows a new login, and this device's own word has it |
 | `/api/v1/secrets/to-do` | `{}` | `lacks`, whether a device wrote more than this one keeps, so that a list can lack something; and `devices`: each that the person removed on this device and has not said yes to, or, where there is none, each other that is removed, the newest removal first. None where this device knows of no secret. Of each: `device`, as `devices/list` shows one; `asks`, whether it was removed here; `removed_at`, when, in seconds (`null` where this device does not have that change itself: such a one comes first); `vaults`, those that this device knows of, the ones that the other used first, and `more_vaults`, how many more there are; `check`, the names whose place now is by that device; and `not_copied`, those that a recovery left out. Of each vault: `vault`; `logins` to end, the newest first, each with its `accessor` and `also`, the devices that are not removed and have the same one (`null` for this one); `ran` and `others`, names, each once for every place that it ever had there, with `gone` where the name is deleted or stands for another place now (`at` is `null` where this device never saw a place); and `more`, how many lines more there are |
@@ -1046,8 +1046,17 @@ none, and with 409 where the node has another key.
 | `/api/v1/secrets/clear` | `file` and `whose`, as `stopped` gave them | `{}`; 409 where that value does not stop that file now |
 | `/api/v1/secrets/names` | `{}` | `names`, 20 at most, those that ran last first, and none that waits for a yes; and `more` |
 
-**To set a device up for the secrets that Cordelia keeps itself** ([decision record of
-2026-12-22 (native lock)](../decisions/2026-12-22-secrets-native-lock.md), rule 3), what
+**The values that Cordelia keeps itself** ([decision record of 2026-12-22 (native
+lock)](../decisions/2026-12-22-secrets-native-lock.md), rule 5), what `cordelia secret set` and
+`rm` ask. The command seals the value, in a short process that has the device's seed. So neither
+comes here.
+
+| Route | Takes | Answers |
+|---|---|---|
+| `/api/v1/secrets/value/held` | `name` | `stands`: `opens`, `is_not_set_up` or `has_no_place`; `opener`, where it opens: `block`, what this device's chip opens, `phrase`, the public key of the phrase that it follows, and `openers`, each that a value is sealed to now, with `name`, `record` and, but for the phrase, `device`, in which `named` is the device as a person knows it (`null` for this one); `value`, where there is one: `hash`, of its record, `date`, `set_by`, and `newer`, whether it asks for what this version does not know; `reference`, as `list` shows a secret; `is_full`, whether there are 128 values without this name; `looked_for`, whether the check knows a value of the name; `sync`; and `date`, for what is set now: this machine's clock, or a second after what is there. That is `null` where no other node agreed to the clock since the start, or the two are more than `MAX_CLOCK_SKEW_SECS` apart. It answers with secrets off too |
+| `/api/v1/secrets/value/set` | `name`; `value`: `shown`, the `hash` of the value that the person was shown, or `null` for none, and `record`, the new one; `short`; `rows` | `{}`: the record is kept, and the check knows the value, in memory alone. 409 where neither was done, in words: another value is there than was shown, the name points to a vault, there are 128, or a newer version set what is there |
+
+**To set a device up for the secrets that Cordelia keeps itself** (the same record, rule 3), what
 `cordelia secret setup` asks. They refuse with secrets off too, and on a device that is none of a
 person's (400). A `record` is one of data-formats.md §9.14, in base64: it is sealed, and
 the phrase and the seed that the chip keeps never come here.

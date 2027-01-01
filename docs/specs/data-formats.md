@@ -68,7 +68,10 @@
 >   bytes, a slow hash of all of it, and when it last ran here. The table
 >   refuses a row of a value under 24 bytes. `secret_refused` has each memory
 >   file that the check stops, with whose value it holds. `secret_cleared` has
->   each file and row that a person let go (the same record, rule 7).
+>   each file and row that a person let go (the same record, rule 7). Of a value
+>   that Cordelia keeps itself no row and no hash is in any of the three
+>   (decision 2026-12-22 (native lock), rule 5): a file that one stops has the
+>   secret's name alone.
 > - **Step 43 keeps what this device last ran or added under each secret's
 >   name** (`secrets_here`): the bytes of the entry then, when it last ran
 >   here and whether its value was short, both of which leave `secrets`; and

@@ -1,7 +1,7 @@
 # Decision: secrets, the native lock
 
 **Date**: 2026-12-22, rewritten 2026-12-24 after its proofs
-**Status**: Accepted. The owner ruled on all four questions of section 7 on 24 December. Its first adversarial review, the same day, changed rules 1 and 3 to 6. Its second, on 30 December, changed rules 1 to 7: where a value's row is kept, where an entry is judged, and which of two seals of one value counts. It needs no third look on paper. **Slice 1 is built,** and two reviews of it, three times on 30 and 31 December, changed rules 1 and 3 to 6: the form of the records, who may say what in them, what counts over what, the bounds, and what goes to a relay. Section 9 says what the build settled. **Slice 2 is built on Linux** (31 December): the chip, the short process, and `cordelia secret setup`, which the help shows from slice 3 on. Its review changed how `setup` goes, and section 10 says what its build settled. The Mac's half moved to a slice of its own (section 5). Section 4 says what was proven, on a software TPM and on one Mac, and what was not.
+**Status**: Accepted. The owner ruled on all four questions of section 7 on 24 December. Its first adversarial review, the same day, changed rules 1 and 3 to 6. Its second, on 30 December, changed rules 1 to 7: where a value's row is kept, where an entry is judged, and which of two seals of one value counts. It needs no third look on paper. **Slice 1 is built,** and two reviews of it, three times on 30 and 31 December, changed rules 1 and 3 to 6: the form of the records, who may say what in them, what counts over what, the bounds, and what goes to a relay. Section 9 says what the build settled. **Slice 2 is built on Linux** (31 December): the chip, the short process, and `cordelia secret setup`, which the help shows from slice 3 on. Its review changed how `setup` goes, and section 10 says what its build settled. **Of slice 3 `set` and `rm` are built** (1 January 2027), and no help shows them until a run takes such a secret. Its review changed rules 2 to 5, and section 11 says what its build settled. The Mac's half moved to a slice of its own (section 5). Section 4 says what was proven, on a software TPM and on one Mac, and what was not.
 **Cited as**: "decision 2026-12-22 (native lock), rule 2".
 **Builds on**: decision 2026-12-22 (secrets): the channel `:secrets`, the run, the cleaning, the leak check, the removal's list. Decision 2026-12-16 (post-quantum seals): the hybrid seal. Decision 2026-12-24 (no clean break), rule 2.
 **Amends**: decision 2026-12-22 (secrets), rule 1 and section 6: a native value gets a name of its own, and not a form of a reference; and rule 8: these names have places of their own in `:secrets`. Decision 2026-10-24 (removal), rule 7: of these names the cut goes by who set the value. Decision 2026-10-04 §2.3 (entries under two names are judged as they come in), §5 (one more key from the phrase), and §11 and §14 item 8 (secrets do not use the lock).
@@ -46,7 +46,7 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 - **On Linux** Cordelia asks systemd's own service, over its socket, to keep the seed for this user. That needs no root, no group, no other program and no library. It needs systemd 256 or later.
 - **On a Mac** a key made in the Secure Enclave seals the seed, through Apple's CryptoKit. That needs no developer account and no Keychain. CryptoKit speaks only Swift, so our Mac build gains one Swift file of about 60 lines. It needs Apple's Command Line Tools, as it does today.
 - **A device never says that a value is locked to a chip when it is not.** Without a chip, systemd's service uses a key on the disk, and says nothing. So Cordelia reads which kind of key it used, takes the four kinds that need the chip, and refuses every other. It has the chip open the block once more, over a new connection, and compares, before it tells any device of it. `setup` always says that on a virtual machine the chip is a program, and keeps less.
-- **The seed is opened only in a short process of its own,** which `secret run`, `set`, `rm` and `setup` start, and never in the node. That process cannot be dumped or attached to, and has an empty environment. What it is asked and what it answers goes by a pipe. Where it crashes or is refused, the answer says that the seed cannot be opened, and to run `cordelia secret setup`. On a Mac it first says to log in once, if nobody has since the start. A chip that is busy, or gives no answer in 10 seconds, is said as that. It has one alarm for that, and whoever starts it has no timer.
+- **The seed is opened only in a short process of its own,** which `secret run`, `set`, `rm` and `setup` start, and never in the node. That process cannot be dumped or attached to, and has an empty environment. What it is asked and what it answers goes by a pipe, as lengths and bytes, and each length is held against its bound before anything is read for it. It answers three questions: `make` for `setup`, `open` for a run, and `seal` for `set` and `rm`. **So the seed is in no process that speaks with a person, a node or a program.** To `open` it writes values, and no other command does: to a pipe alone, and it refuses at a terminal. Where the chip works and does not open what the device keeps, it says so, and to run `cordelia secret setup`. Where no chip can be asked any more, it says that. On a Mac it first says to log in once, if nobody has since the start. **The service takes 16 connections of one user at once, and cuts the next.** So a connection that was cut is made again each quarter of a second. A chip that gives no answer in 10 seconds is said to be busy. It has one alarm for that, and whoever starts it has no timer.
 - No touch is asked, on either system.
 
 *Reason:* one rule for both systems, and nothing of either in what syncs. On a Mac, one changed byte in the file made CryptoKit end the whole process, and no code of ours can catch that. *Cost:* the seed is in the command's memory for a moment. A program of yours can take it there, and open later values with it until you set that device up again. It can also set values with it, until you remove that device.
@@ -73,7 +73,7 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 
 **Rule 4. The value that was set last counts, and nothing takes its place but a later one.**
 
-- **`set` dates a value by the machine's own clock,** or one second after the value that it replaces, whichever is later. So whoever sees a value can replace it. It does so only where another node agreed to that clock since the node started, and since the machine last slept. Else it refuses, and says that this machine's clock is not checked yet. (The time that a node agreed to stands still while a machine sleeps. By that, a laptop that wakes with no network would date a value to last night, and one from this morning would win over it.)
+- **`set` dates a value by the machine's own clock,** or one second after the value that it replaces, whichever is later. So whoever sees a value can replace it. It does so only where another node agreed to that clock since the node started, and where the two are no more than five minutes apart now (`MAX_CLOCK_SKEW_SECS`). So it does not after a longer sleep, until the next connection, and not where the clock was set back or ahead by more since. Else it refuses, and says that no relay has checked this machine's clock. `rm` dates a removal in the same way. (The time that a node agreed to stands still while a machine sleeps. By that, a laptop that wakes with no network would date a value to last night, and one from this morning would win over it.)
 - **What asks for more before it opens counts, whatever the dates** (rule 5): first the number itself, and then the date. Else any program that took an ordinary opener would take the touch off a secret, by a record that asks nothing. And one that took an opener for a touch that lasts for a day would bring a secret down to that.
 - **Of two with one date, the one whose signer's word is later counts** (rule 3), and then the one whose bytes have the higher hash. No revision is asked: whoever counts can put any entry at any revision. `setup` keeps the value's date, so what it seals again gives way to a value set meanwhile. And nobody can bring back the seal from before a `setup`, which has no copy for the new opener. An opener's record goes by the date in its word in the same way.
 - **A value dated more than a day after the agreed time does not count,** and is not stored. Nor does one whose signer's word is. The status names it, with the device that set it. (Until slice 3 the node's log says so, and no status.) A relay that handed one is read from its start again a day later, and so each day while it hands one. So the value counts within a day of its day.
@@ -106,7 +106,10 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 
 **Rule 5. Using a value.**
 
-- **`cordelia secret set <name>`**, on an opener, reads it at a prompt that shows nothing, or from a pipe for a new name. Over a value it asks for a yes at a terminal, and so does `rm`. It refuses an empty value. It says whether a relay holds the value yet, or had no room.
+- **`cordelia secret set <name>`**, on an opener, reads it at a prompt that shows nothing, or from a pipe for a new name. Over a value it asks for a yes at a terminal, and so does `rm`. It refuses an empty value, and one with a zero byte. It says which devices have a copy.
+- **Nothing gives way that the person was not shown,** since a value stands nowhere else. The one call that sets or removes a value has the hash of the record that they saw, or none. The node compares it in the transaction that writes, and changes nothing where another is there by then.
+- **At the prompt a value is one line of at most 4,000 bytes.** Where more was typed or pasted, nothing is kept, and the rest is dropped, so that no shell runs it. From a pipe a value of one line loses the line end behind it, as `$(...)` does, and one of several lines is kept to the byte. *Cost:* a file of one line that needs its line end cannot be kept.
+- **`rm` ends the only copy, and says so before its yes.** Of a name that points to a vault too it shows both and removes both: else the reference behind the value would come up, which a thief can have put there.
 - **`secret run`** uses it by its name like any other, with the same cleaning. Its line shows the day the value was set and the device that set it, as `secret list` does.
 - **The record says what the secret asks before it opens,** in one byte: 1 is nothing, and this version knows no other. **A higher number asks for more.** The plan is 100 for a touch that lasts for a day, and 200 for a touch each time (section 5). Only the order between them binds, and there is room for a kind between two others. So one name has one value and one policy, signed by who set it. The seal enforces it: a value that asks for a touch has copies only for openers that want one.
 - **No opener says of a value that it asks for more than the opener does,** by the phrase's word for it (rule 3), or the record does not stand. The phrase may say anything. Else a thief who took an opener that opens unasked would say of each name that it asks for what no version knows, and nobody could set it again. *Cost:* who takes an opener that wants a touch can say as much as that one asks, of every name. A FIDO2 key gives the same seed at each touch, so one touch that a thief saw is enough for all of them. He can also say a number below that, which no version knows. A version that has an opener which asks for more writes over it.
@@ -153,6 +156,8 @@ A **chip** is a TPM 2.0 or a Mac's Secure Enclave. An **opener** is a device wit
 | `SECRETS_LOCKED_MAX` | 384 | 4 |
 | `SECRET_ASKS_NOTHING`, `SECRET_ASKS_THE_PHRASE` | 1, 255 | 1, 3, 5 |
 | `SECRET_CHIP_TIMEOUT_SECS` | 10 | 2 |
+| `SECRET_CHIP_AGAIN_MS` | 250 | 2 |
+| `SECRET_TYPED_VALUE_MAX_BYTES` | 4,000 | 5 |
 | `SECRET_CHIP_SOCKET`, `SECRET_CHIP_NAME` | `/run/systemd/io.systemd.Credentials`, `cordelia-secrets` | 2 |
 | `SECRET_OPENER_GONE`, `SECRET_OPENER_OF_A_DEVICE`, `SECRET_OPENER_OF_THE_PERSON` | 0, 1, 2 | 3 |
 | `SECRET_KEEPER_TPM`, `SECRET_KEEPER_ENCLAVE`, `SECRET_KEEPER_PHRASE` | 1, 2, 3 | 3 |
@@ -166,7 +171,7 @@ No label begins another, nor any label in `protocol.rs` today.
 
 ## 3. The threat
 
-It is T35 in the threat model, with the tests of what slices 1 and 2 built.
+It is T35 in the threat model, with the tests of what is built.
 
 | Who | What they can try | What must hold |
 |---|---|---|
@@ -215,7 +220,7 @@ The first comes out together with slice 3 of decision 2026-12-22 (secrets), whic
 
 1. **The records:** rules 1, 3 and 4, the phrase's seed, with vectors, and the judging at the door, in a carry and in a recovery's look. Its tests bring an older seal of one date at a higher revision, and an older value, junk and a delete by a carry and by a recovery. A value that a page made the device write again waits to be sent to that relay too. **Built** (section 9).
 2. **The chip:** rule 2 on Linux, and `setup`. CI runs it on a software TPM where a pull request changes the lock. **Built** (section 10). **The Mac's half moved to a slice of its own.** A key that needs no touch needs no developer account (rule 2). But where a seed stands on a Mac is to be built once, with the touch, and that needs the owner's decision on the account. Until then `setup` on a Mac says that this version keeps no secrets there.
-3. **The use:** `set`, `rm`, a run, the words of each refusal, the rows for the leak check.
+3. **The use:** `set`, `rm`, a run, the words of each refusal, the rows for the leak check. **`set` and `rm` are built** (section 11), with those rows.
 4. **Removal and recovery.**
 
 Later, with no change to what syncs: a FIDO2 key as another way to keep a seed, an ML-KEM key in the Secure Enclave.
@@ -354,3 +359,21 @@ Slice 2 was built on 31 December 2026: `chip.rs`, `seed.rs` and `setup.rs` (`sec
 **J. That no setting names another socket is no defence.** Any program of the person's can put another service in the place of systemd's, for itself and what it starts, in a mount namespace. The tests do that. It is T17.
 
 **K. No command sets a value yet,** so the help and the README do not name `setup`. It is there to be tried.
+
+## 11. What the build of slice 3 settled
+
+`set` and `rm` were built on 1 January 2027: `kept.rs` and `seed.rs` in `cordelia-node`, and the node's half in `native_lock/values.rs` in `cordelia-api`. Its review came first, and found what a value that stands nowhere else changes.
+
+**A. One function says how a device stands** (`native_lock::values::here`), and no chip is asked for it: it opens, it is to be set up, or seven others are before it. "To be set up" is all of these: no block here, no record for this device under the phrase that it follows, and a record of another opener than the block has. The last is an older database, or another machine with this device's key. A device that seven others are before could sign, and is refused: what it set would not open there.
+
+**B. The command asks its node for a name twice:** for what the person is shown, and again once the value is typed or the yes was said. Only the second gives the date, so a prompt that stood open for an hour dates nothing an hour too early. What was shown is compared by the third call, and not by the second.
+
+**C. A record that `set` hands over has to be a value, and one of `rm` a removal.** The node reads which it is. And `rm` from a version that knows of no kept value is refused where there is one.
+
+**D. Where the chip's service gives an error, it does not say which.** So the short process then has the chip keep 32 zero bytes, which nobody uses. Where that fails too, it says why: no chip, no library for it, no service. Where it works, the block is not this chip's, and only then is `setup` the cure.
+
+**E. A name whose value Cordelia keeps has nothing in the leak check's tables on the disk,** also of what it was before as a vault's name: that can be the very same value. Its old rows go as the value is set, each with its hash where it stopped a file or a person let one go. The node knows them in its memory until it starts again. *Cost:* after that it does not look for an old value of that name in a vault.
+
+**F. Over a value, and where such a row goes, the copy of the database from before an upgrade goes too** (decision 2026-12-24 (a copy before a step), rule 3): it has the value from before, and the row.
+
+**G. An Enter behind the line of a value is no second line.** Who copies a line with its end, pastes it and presses Enter sets what they copied.
