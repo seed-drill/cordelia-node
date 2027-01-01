@@ -1691,9 +1691,11 @@ fn median(mut times: Vec<std::time::Duration>) -> std::time::Duration {
 /// second stopped as the scale test stops it, before a device would take
 /// it for out of reach (OUT_OF_REACH_SECS).
 ///
-/// - With one relay down the edits arrive no slower, at the median, than
-///   a cycle over those with both up: the passes at the relay that is up
-///   wait on nothing at the relay that is down.
+/// - Each edit, with both up and with one down, waits for one cycle of the
+///   writer and one pass of the reader at most: a pass waits on nothing at the
+///   relay that is down. The two medians are not compared. Where the edits
+///   just miss the reader's pass or just make it, by how the two timers
+///   stand, moves a median by more than a cycle.
 /// - Through the outage the median is within bar 2's 12 s.
 /// - Each edit is written to the reader's file within half a cycle of its
 ///   store taking it: the pass that took it wakes the sync cycle. Without
@@ -1702,11 +1704,10 @@ fn median(mut times: Vec<std::time::Duration>) -> std::time::Duration {
 ///
 /// The last two catch the wake undone: without it the median through the
 /// outage was about 14 s, above 12 s, and every edit waited about 5 s in
-/// the reader's store. The first does not, since both medians grow
-/// alike; it holds that the relay that is down holds up nothing.
+/// the reader's store.
 #[test]
 fn edits_arrive_as_fast_while_one_of_two_relays_is_down() {
-    use cordelia_core::protocol::OUT_OF_REACH_SECS;
+    use cordelia_core::protocol::{OUT_OF_REACH_SECS, REALTIME_SYNC_INTERVAL_SECS};
     use cordelia_sync::claude::CYCLE_SECS;
     use std::time::Duration;
     const EDITS: usize = 8;
@@ -1760,10 +1761,16 @@ fn edits_arrive_as_fast_while_one_of_two_relays_is_down() {
     // out of reach: it was still a relay to try throughout.
     assert!(outage.as_secs() < OUT_OF_REACH_SECS, "{outage:?}");
     let cycle = Duration::from_secs(CYCLE_SECS);
-    assert!(
-        with_one <= with_both + cycle,
-        "with one relay down the median was {with_one:?}, against {with_both:?} with both up"
-    );
+    // The waits of bar 2's reason, without the last, which the wake takes
+    // away, and two seconds for the work itself.
+    let at_most = cycle + Duration::from_secs(REALTIME_SYNC_INTERVAL_SECS + 2);
+    for took in both.iter().chain(&one) {
+        assert!(
+            took.whole <= at_most,
+            "an edit took {:?}, above a cycle and a pass",
+            took.whole
+        );
+    }
     assert!(
         with_one <= Duration::from_secs(12),
         "through the outage the median was {with_one:?}, above bar 2's 12 s"
