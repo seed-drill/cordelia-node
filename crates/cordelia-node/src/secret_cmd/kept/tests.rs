@@ -94,6 +94,7 @@ fn held(other: Value) -> Holds {
 
 /// **How this device stands is said before anything is asked for** (rule 3), and each refusal
 /// has a next step.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_device_that_signs_nothing_says_why_and_what_to_do() {
     let (opener, date) = (held(json!({})), 1_800_000_000);
@@ -121,6 +122,20 @@ fn a_device_that_signs_nothing_says_why_and_what_to_do() {
         json!({ "is_full": null }),
     ] {
         assert!(Holds::read(&answer(broken.clone())).is_none(), "{broken}");
+    }
+}
+
+/// A Mac keeps none yet, and says so whatever the node says of it.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_mac_signs_nothing_and_says_why() {
+    for stands in [
+        json!({}),
+        json!({ "stands": "is_not_set_up", "opener": null }),
+    ] {
+        let why = held(stands).signs().err().unwrap().to_string();
+        assert!(why.contains("keeps no secrets on a Mac yet"), "{why}");
+        assert!(why.ends_with(NOTHING_CHANGED), "{why}");
     }
 }
 
@@ -159,7 +174,10 @@ fn a_person_is_told_that_it_is_the_only_copy() {
     assert!(!destroyed_says(&token(), None).contains("vault"));
     assert!(destroyed_says(&token(), Some(&parts)).contains("vault work"));
 
-    let devices = held(json!({})).signs().unwrap().0.devices.clone();
+    let devices = [
+        "this device".to_string(),
+        "(able bake) \"desktop\"".to_string(),
+    ];
     let says = set_says(&token(), &devices, false);
     for part in [
         "  this device\n  (able bake) \"desktop\"\n",
