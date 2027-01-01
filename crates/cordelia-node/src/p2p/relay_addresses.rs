@@ -15,7 +15,7 @@ use cordelia_core::protocol::BOOTNODE_RESOLVE_RETRY_SECS;
 use cordelia_network::bootstrap::RelayAddr;
 use cordelia_network::connection::{ConnectionError, ConnectionManager};
 
-use super::{DialEnd, TriedRelay, keyed_relay_beside, tried_relay};
+use super::{DialEnd, TriedRelay, keyed_relay_beside, listed_as, tried_relay};
 
 /// The relays a node was configured with, resolved to addresses. The P2P
 /// loop dials each one that is not connected;
@@ -32,7 +32,8 @@ pub type RelayAddrs = std::sync::Arc<std::sync::RwLock<Addresses>>;
 ///   other one where that connection did not last (rule 1). A lookup that
 ///   fails does not lose it;
 /// - `connected`: the relays that are connected, each at its `first`. A
-///   lookup leaves that address alone (rule 8).
+///   lookup leaves that address alone (rule 8). Each of them is in the list,
+///   also one whose name never resolved.
 ///
 /// Whoever changes one of the three has the list worked out again, so a
 /// lookup merges what it found before it compares. **A relay stays in the list
@@ -75,8 +76,8 @@ impl Addresses {
         // A relay keeps its addresses where a lookup of its name failed. Names
         // are looked up as a network comes back, when one can fail that
         // resolves a moment later. Dropped, the relay would be dialled by
-        // nobody until the next lookup, five minutes on, and a wake would not
-        // wait for it. So the relays of the list stay, in their order, and
+        // nobody until the next lookup, five minutes on, and no wake would have
+        // it dialled. So the relays of the list stay, in their order, and
         // those found for the first time come after them.
         let mut list: Vec<RelayAddr> = Vec::with_capacity(self.list.len());
         for relay in self.list.iter().chain(&self.found) {
@@ -108,21 +109,29 @@ impl Addresses {
         }
     }
 
-    /// The connections of a device now: `at` says for each relay where it is
-    /// connected, where it is. That address goes first, and is left alone for
-    /// as long as the connection lasts.
+    /// The connections of a device `now`: where each relay is connected, where
+    /// it is. That address goes first, and is left alone for as long as the
+    /// connection lasts.
+    ///
+    /// **A relay that is connected and is not in the list is put there,** at
+    /// that address: its name never resolved, and its key answered a dial of
+    /// another entry for the same relay. So whatever reads the list knows whose
+    /// connection is open there.
     pub(super) fn connected(
         &mut self,
-        at: impl Fn(&[RelayAddr], &RelayAddr) -> Option<SocketAddr>,
+        now: impl IntoIterator<Item = (TriedRelay, Option<SocketAddr>)>,
     ) {
-        let now: Vec<_> = self
-            .list
-            .iter()
-            .map(|relay| (tried_relay(relay), at(&self.list, relay)))
-            .collect();
         for (relay, at) in now {
             match at {
                 Some(at) => {
+                    if !self.list.iter().any(|listed| tried_relay(listed) == relay) {
+                        self.list.push(RelayAddr {
+                            host: relay.0.clone(),
+                            addr: at,
+                            other: None,
+                            key: relay.1,
+                        });
+                    }
                     self.first.insert(relay.clone(), at);
                     self.connected.insert(relay);
                 }
@@ -182,15 +191,24 @@ pub(super) fn note_connections(
     conn_mgr: &ConnectionManager,
 ) {
     let mut addresses = relay_addrs.write().unwrap_or_else(|e| e.into_inner());
-    addresses.connected(|relays, relay| match relay.key {
-        Some(key) => conn_mgr.made_at(&cordelia_core::NodeId(key)),
-        None => relay.addresses().find(|at| {
+    // One given no key, among the relays listed.
+    let by_address = |relay: &RelayAddr| {
+        relay.addresses().find(|at| {
             let peer = conn_mgr.peer_at(*at);
             peer.is_some_and(|peer| {
-                keyed_relay_beside(set_up, relays, relay, Some(peer.0)).is_none()
+                keyed_relay_beside(set_up, &addresses, relay, Some(peer.0)).is_none()
             })
-        }),
+        })
+    };
+    let now = set_up.iter().map(|relay| {
+        let at = match relay.key {
+            Some(key) => conn_mgr.made_at(&cordelia_core::NodeId(key)),
+            None => listed_as(&addresses, relay).and_then(by_address),
+        };
+        ((relay.host.clone(), relay.key), at)
     });
+    let now: Vec<_> = now.collect();
+    addresses.connected(now);
 }
 
 /// The addresses that a dial of `relay`, which is not connected, tries now,
@@ -239,11 +257,8 @@ pub(super) fn ended_by(at: SocketAddr, error: &ConnectionError) -> Ended {
 /// A dial of a configured relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Dial {
-    /// The relays that it was begun for. Where the relay that dials has one
-    /// address, they are all those that have that one alone (decision
-    /// 2026-10-17 §1). A relay with two addresses dials for itself alone: an
-    /// end at one of them says nothing of another relay, whose own second
-    /// address was not tried.
+    /// The relays that it was begun for ([`dialled_with`]): the key of any of
+    /// them may answer.
     pub(super) relays: Vec<TriedRelay>,
     /// The addresses that the relay had as the dial began.
     pub(super) addresses: Vec<SocketAddr>,
@@ -253,13 +268,31 @@ pub(super) struct Dial {
 }
 
 impl Dial {
-    /// The dial of `relay`, one of `relays`, at the addresses `tried`.
-    pub(super) fn of(relays: &[RelayAddr], relay: &RelayAddr, tried: Vec<SocketAddr>) -> Self {
+    /// The dial of `relay`, one of `relays`, of which those that `connected`
+    /// says are, at the addresses that it may try ([`to_dial`]).
+    pub(super) fn of(
+        relays: &[RelayAddr],
+        relay: &RelayAddr,
+        connected: &dyn Fn(&RelayAddr) -> bool,
+    ) -> Self {
+        let with = dialled_with(relays, relay, connected);
         Self {
-            relays: dialled_with(relays, relay).map(tried_relay).collect(),
+            relays: with.map(tried_relay).collect(),
             addresses: relay.addresses().collect(),
-            tried,
+            tried: to_dial(relays, relay, connected),
         }
+    }
+
+    /// The keys that may answer it: those of the relays that it is made for,
+    /// where each has one. `None` where one was given none, which any key may
+    /// answer for (decision 2026-10-17 §1).
+    pub(super) fn keys_to_answer(&self) -> Option<Vec<[u8; 32]>> {
+        self.relays.iter().map(|(_, key)| *key).collect()
+    }
+
+    /// Whether it ended at `at` with an address left that it did not try.
+    pub(super) fn ended_early_at(&self, at: SocketAddr) -> bool {
+        self.tried.last() != Some(&at)
     }
 
     /// A dial at `at` that no relay began: one of the governor's.
@@ -273,7 +306,7 @@ impl Dial {
 
     /// Whether the dial's end is one of `relay`, as its name resolves now. A
     /// relay with one address: where it is the one dialled, also one that
-    /// came there since. The relay with two that dialled: where it has no
+    /// came there since. One with two that it was begun for: where it has no
     /// address now that it did not have then. One whose address changed had a
     /// dial that failed, and is credited no timeout.
     pub(super) fn ends_for(&self, relay: &RelayAddr) -> bool {
@@ -287,22 +320,31 @@ impl Dial {
     }
 }
 
-/// The relays of `relays` that a dial of `relay` is made for ([`Dial`]).
+/// The relays of `relays` that a dial of `relay` is made for: **those with
+/// the same addresses** (decision 2026-12-31, rule 2), itself among them. An
+/// end at one address of two says nothing of a relay that has another beside.
+///
+/// - With one address, each relay that has that one alone (decision 2026-10-17
+///   §1).
+/// - With two, where it was given a key, each other that was given one and is
+///   not connected. In a key's rotation the entry with the old key and the one
+///   with the new are so, and share each dial: neither waits for the other. A
+///   connected relay's key must not answer: a second connection to it would
+///   take the place of the first. Nor is one given no key among them, for
+///   which any key may answer.
 fn dialled_with<'a>(
     relays: &'a [RelayAddr],
     relay: &'a RelayAddr,
+    connected: &'a dyn Fn(&RelayAddr) -> bool,
 ) -> impl Iterator<Item = &'a RelayAddr> {
     relays.iter().filter(move |other| match relay.other {
         None => other.other.is_none() && other.addr == relay.addr,
-        Some(_) => tried_relay(other) == tried_relay(relay),
+        Some(_) => {
+            let keyed = relay.key.is_some() && other.key.is_some();
+            let same = other.other.is_some() && relay.addresses().all(|at| other.is_at(at));
+            tried_relay(other) == tried_relay(relay) || keyed && same && !connected(other)
+        }
     })
-}
-
-/// The keys that may answer a dial of `relay`: those of each relay that the
-/// dial is made for ([`Dial`]), where each has one. `None` where one was given
-/// none, which any key may answer for (decision 2026-10-17 §1).
-pub(super) fn keys_to_answer(relays: &[RelayAddr], relay: &RelayAddr) -> Option<Vec<[u8; 32]>> {
-    dialled_with(relays, relay).map(|relay| relay.key).collect()
 }
 
 /// The dials of configured relays that are in flight, and how each address of
@@ -405,7 +447,7 @@ mod tests {
         assert_eq!(order(&addresses, "a.example"), [FOUR, SIX]);
         let connects = |addresses: &mut Addresses, at: Option<&str>| {
             let at = at.map(|at| at.parse().unwrap());
-            addresses.connected(|_, relay| at.filter(|_| relay.host == "a.example"));
+            addresses.connected([(id.clone(), at), (tried_relay(&another), None)]);
         };
         connects(&mut addresses, Some(SIX));
         assert_eq!(order(&addresses, "a.example"), [SIX, FOUR]);
@@ -439,5 +481,32 @@ mod tests {
             order(&addresses, "a.example"),
             ["192.0.2.7:9474", "[2001:db8::9]:9474"]
         );
+    }
+    /// **A relay that is connected is in the list,** also where its name never
+    /// resolved (decision 2026-12-31, rule 3): another entry for the same relay
+    /// was dialled, and its key answered there. An entry given no key that has
+    /// that address is then beside it, whichever of its two that is. Once the
+    /// connection ends it keeps the address, as one whose name fails does.
+    #[test]
+    fn a_connected_relay_is_listed_though_its_name_never_resolved() {
+        let keyless = RelayAddr {
+            key: None,
+            ..found("keyless.example", &[FOUR, SIX])
+        };
+        let keyed = ("keyed.example".to_string(), Some([1; 32]));
+        for at in [FOUR, SIX] {
+            let mut addresses = Addresses::from(vec![keyless.clone()]);
+            let (id, here) = (tried_relay(&keyless), Some(at.parse().unwrap()));
+            addresses.connected([(keyed.clone(), None), (id.clone(), None)]);
+            assert_eq!(addresses.len(), 1);
+            addresses.connected([(keyed.clone(), here), (id.clone(), None)]);
+            assert_eq!(order(&addresses, "keyed.example"), [at]);
+            assert!(is_beside(&keyless, &addresses[1]));
+            let connected = |relay: &RelayAddr| relay.key.is_some();
+            assert!(to_dial(&addresses, &keyless, &connected).is_empty());
+            addresses.connected([(keyed.clone(), None), (id, None)]);
+            assert!(!addresses.found(vec![keyless.clone()]));
+            assert_eq!(order(&addresses, "keyed.example"), [at]);
+        }
     }
 }

@@ -4411,6 +4411,88 @@ fn a_device_reaches_a_relay_that_answers_by_ipv6_alone() {
     }
 }
 
+/// **The dial lines of a node's log:** each relay that it dialled, in order.
+fn dials_of(node: &Node) -> Vec<String> {
+    let log = without_colour(&std::fs::read_to_string(node.log()).unwrap());
+    let dials = log
+        .lines()
+        .filter_map(|line| line.split_once("dialling relay "));
+    dials.map(|(_, dial)| dial.to_string()).collect()
+}
+
+/// **A relay listed twice, with its old key first, is connected at the first
+/// dial** (decision 2026-12-31, rule 2), as in a key's rotation. The two
+/// entries have the same addresses, and one dial is for both: with a dial for
+/// each, the new key would wait for the old one's, which nothing answers at
+/// IPv6. Then the old key is dialled at IPv6, and is said to be wrong. The
+/// relay took one connection.
+#[test]
+fn an_old_key_listed_first_does_not_hold_back_the_new_one_at_a_start() {
+    let relay = relay_started();
+    let old = cordelia_crypto::identity::NodeIdentity::generate().unwrap();
+    let old = cordelia_crypto::bech32::encode_public_key(&old.public_key()).unwrap();
+    let named = format!("{}:{}", name_of_both(), relay.p2p);
+    let entries = [(named.clone(), Some(old)), (named, Some(key_of(&relay)))];
+    let mut device = node_with_relays("laptop", "personal", &entries);
+    device.start();
+    let all = [&relay, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    wait_for("the relay is connected", &all, 30, || has_hot_peer(&device));
+    let log = without_colour(&std::fs::read_to_string(device.log()).unwrap());
+    let before = log.split("connected via peer-sharing").next().unwrap();
+    assert_eq!(before.matches("dialling relay").count(), 1, "{before}");
+    wait_for("the old key is said to be wrong", &all, 30, || {
+        let states = listed_relays(&device).into_iter().map(|(_, state)| state);
+        (states.collect::<Vec<_>>() == ["wrong key", "connected"]).then_some(())
+    });
+    assert_eq!(inbound_connections(&relay), 1);
+}
+
+/// **A relay given no key does not break the connection of the same relay given
+/// its key, whose name does not resolve** (decision 2026-12-31, rule 3), as a
+/// name of a home network on a laptop that started elsewhere. The entry with no
+/// key has both addresses of the relay, which answers at both. It is dialled,
+/// and the other entry's key answers: that connection is the other entry's.
+/// From then on the one with no key is passed over at each of its addresses.
+/// Dialled at the one where no connection is open, the relay would close the
+/// connection before, and so at each dial.
+#[test]
+fn a_keyed_relay_whose_name_never_resolved_keeps_its_one_connection() {
+    let mut relay = node("relay", "relay", None);
+    relay.listens_at("[::]");
+    relay.start();
+    wait_for("relay healthy", &[&relay], 30, || healthy(&relay));
+    let keyless = format!("{}:{}", name_of_both(), relay.p2p);
+    let mut device = node_with_relays(
+        "laptop",
+        "personal",
+        &[
+            (NO_SUCH_NAME.to_string(), Some(key_of(&relay))),
+            (keyless.clone(), None),
+        ],
+    );
+    device.start();
+    let all = [&relay, &device];
+    wait_for("the device is healthy", &all, 30, || healthy(&device));
+    let expected = vec![
+        (NO_SUCH_NAME.to_string(), "connected".to_string()),
+        (keyless.clone(), "unreachable".to_string()),
+    ];
+    wait_for("each is listed as it stands", &all, 60, || {
+        (listed_relays(&device) == expected).then_some(())
+    });
+    // It was due again after 2, 4 and 8 seconds.
+    std::thread::sleep(Duration::from_secs(20));
+    assert_eq!(listed_relays(&device), expected);
+    let why = relays_of(&device)[1]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(why.starts_with("given no key, at the address of "), "{why}");
+    assert_eq!(dials_of(&device).len(), 1, "{:?}", dials_of(&device));
+    assert_eq!(inbound_connections(&relay), 1);
+}
+
 /// **A relay whose name fails in a lookup keeps its addresses** (decision
 /// 2026-12-31, rule 8; the review of its build, finding 1). Both relays go
 /// away. A dial fails with no relay connected, so the device looks the names up
