@@ -324,6 +324,9 @@ starts a node, runs a command against it, and asks its local API.
 and `::1` (decision 2026-12-31). The harness takes `localhost`, or
 `relay.localhost`, which systemd-resolved gives both (`name_of_both`). Where
 neither has both, the test fails and says which line `/etc/hosts` needs.
+A test that has a relay's name fail while the node runs gives the node a file
+of aliases (`Alias`, by glibc's `HOSTALIASES`). Where lookups do not read that
+file, it says so and passes without running, except in CI.
 
 **Commands are run at a pseudo-terminal.** A command that asks a yes, or the
 recovery phrase, asks at a terminal, and refuses where its input is not one.
