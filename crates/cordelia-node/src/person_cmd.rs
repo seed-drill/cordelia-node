@@ -577,13 +577,44 @@ fn waits_before_a_new_phrase(seen: &Value) -> Option<String> {
     }
 }
 
-/// [`waits_says`], and then [`shared_goes_says`]: what goes from this device
-/// where it begins again, each on a line of its own.
-fn goes_says(seen: &Value) -> Option<String> {
-    let lines: Vec<String> = [waits_says(seen), shared_goes_says(seen)]
-        .into_iter()
-        .flatten()
+/// What a command that has this device begin again says before its yes of the
+/// secrets that Cordelia keeps itself (decision 2026-12-22 (native lock), rule 6):
+/// each by its name, since they go with the phrase, and no vault has them. Where the
+/// device is alone, nobody else has them either. What the relays have opens with the
+/// old phrase alone.
+fn kept_goes_says(seen: &Value) -> Option<String> {
+    let goes = &seen["secrets_go"];
+    let mut names: Vec<String> = list(goes, "names")
+        .filter_map(|name| name.as_str())
+        .map(crate::history_cmd::printable)
         .collect();
+    if names.is_empty() {
+        return None;
+    }
+    if let Some(more @ 1..) = goes["more"].as_u64() {
+        names.push(format!("and {more} more"));
+    }
+    let alone = match text(seen, "among") {
+        "alone" => " Nobody can get them back without the old phrase.",
+        _ => "",
+    };
+    Some(format!(
+        "This device then has none of the secrets that Cordelia keeps itself: {}.{alone}",
+        names.join(", ")
+    ))
+}
+
+/// [`waits_says`], and then [`shared_goes_says`] and [`kept_goes_says`]: what goes
+/// from this device where it begins again, each on a line of its own.
+fn goes_says(seen: &Value) -> Option<String> {
+    let lines: Vec<String> = [
+        waits_says(seen),
+        shared_goes_says(seen),
+        kept_goes_says(seen),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -663,8 +694,8 @@ pub fn phrase(config_path: &str, name: Option<String>) -> anyhow::Result<()> {
             let others = seen["others"].as_u64().unwrap_or(0);
             at.yes(&format!(
                 "This device leaves the {others} device{} that it is with, and starts again \
-                 alone under a new recovery phrase. It tells {} first. It still has what it had, \
-                 and it is still on their list. To cut it off, remove it with the old recovery \
+                 alone under a new recovery phrase. It tells {} first. It still has your memory \
+                 files, and it is still on their list. To cut it off, remove it with the old recovery \
                  phrase.",
                 if others == 1 { "" } else { "s" },
                 if others == 1 { "it" } else { "them" },
@@ -4073,9 +4104,10 @@ fn waits_after(
 /// `cordelia init --new-key`: give this device a new key (decision
 /// 2026-10-04 §5.2). Where it is one of several it first says that it
 /// has left. It keeps its memory folders and their mappings, and what
-/// `cordelia secret` keeps (decision 2026-12-22 (secrets)): that is of this
-/// device and its vaults, and not of the phrase. It forgets everything else
-/// that it held of its person. It then follows no phrase.
+/// `cordelia secret` keeps of its vaults (decision 2026-12-22 (secrets)): that is of
+/// this device, and not of the phrase. **The values that Cordelia keeps itself go with
+/// the phrase,** and are named before the yes ([`kept_goes_says`]). It forgets everything
+/// else that it held of its person. It then follows no phrase.
 pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     let at = Terminal::at()?;
     refuse_another_version(config_path)?;
@@ -4094,7 +4126,7 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     let leaves = match (text(&seen, "among"), seen["others"].as_u64().unwrap_or(0)) {
         ("several", others) => format!(
             "It leaves the {others} device{} that it is with, and tells {} first. It still has \
-             what it had, and its old device ID is still on their list. To cut it off, remove \
+             your memory files, and its old device ID is still on their list. To cut it off, remove \
              that device ID with the recovery phrase.",
             if others == 1 { "" } else { "s" },
             if others == 1 { "it" } else { "them" },
@@ -4110,7 +4142,7 @@ pub fn new_key(config_path: &str) -> anyhow::Result<()> {
     }
     let agreed = at.yes(&format!(
         "This gives this device a new device ID. {leaves}\nIt keeps its memory folders and their \
-         mappings, and what you set up with cordelia secret. It forgets all else that it knew of \
+         mappings. It also keeps your logins to a vault, and the names that point there. It forgets all else that it knew of \
          your devices. That includes the recovery phrase that it was under, and what its folders \
          had agreed. Then it is under no recovery phrase, and you can add it as a new device."
     ))?;

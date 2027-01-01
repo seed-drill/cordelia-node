@@ -2523,13 +2523,13 @@ fn a_node_that_cannot_read_its_key_says_so_in_red() {
     assert!(!says.contains("does not look for"), "{says}");
 }
 
-/// `cordelia init --new-key` says that it keeps what was set up with `cordelia
-/// secret`, and does: a run works as before.
+/// `cordelia init --new-key` says that it keeps the logins to a vault and the names
+/// that point there, and does: a run works as before.
 #[test]
 fn a_new_key_keeps_what_secret_keeps() {
     let (mut device, _vault) = a_device_with_a_secret();
     let mut at = device.at_terminal(&["init", "--new-key"]);
-    at.says("mappings, and what you set up with cordelia secret.")
+    at.says("It also keeps your logins to a vault, and the names that point there.")
         .types("yes");
     let said = at.done();
     assert!(!said.contains("every secret"), "{said}");

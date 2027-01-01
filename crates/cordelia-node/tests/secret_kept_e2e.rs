@@ -400,3 +400,64 @@ fn a_run_says_why_it_started_nothing_and_twenty_at_once_all_start() {
         }
     });
 }
+
+/// **A device that is one of several, or alone, is told which kept secrets go before it says yes**
+/// (rule 6): at `cordelia phrase`, at `accept`, and at `cordelia init --new-key`. Alone, nobody else
+/// has them. The sentences that say what the device keeps name no secret that it does not.
+#[test]
+fn a_new_phrase_names_the_kept_secrets_that_go() {
+    let person = Person::with_a_laptop();
+    for name in [NAME, "deploy-token"] {
+        assert_done(&person.sets_from_a_pipe(name, b"an invented value"));
+    }
+    let goes = "This device then has none of the secrets that Cordelia keeps itself: ";
+    let nobody = "Nobody can get them back without the old phrase.";
+    let asks = |device: &Node, args: &[&str]| {
+        let mut at = device.at_terminal(args);
+        at.says(goes).says("Type yes to go on").types("no");
+        let said = at.ends().1.replace('\r', "");
+        assert!(said.contains("github-token, deploy-token."), "{said}");
+        said
+    };
+    let commands = [&["phrase", "--name", "laptop"][..], &["init", "--new-key"]];
+    for args in commands {
+        let said = asks(&person.laptop, args);
+        assert!(said.contains(nobody), "{said}");
+    }
+
+    // To join another person's devices.
+    let desktop = device_started("desktop", &person.relay);
+    makes_a_phrase(&desktop, "desktop");
+    let key = key_of(&person.laptop);
+    let all = [&person.relay, &person.laptop, &desktop];
+    wait_for("the desktop can add the laptop", &all, 300, || {
+        let mut at = desktop.at_terminal(&["add-device", &key, "--name", "laptop"]);
+        let may = at.says_one_of(&["Type yes to go on", "is not updated. Nothing was done."]) == 0;
+        may.then(|| {
+            at.types("yes");
+            at.done()
+        })
+    });
+    let said = asks(&person.laptop, &["accept", &key_of(&desktop)]);
+    assert!(said.contains(nobody), "{said}");
+
+    // One of several: the other has them still.
+    let tablet = device_started("tablet", &person.relay);
+    adds(&person.laptop, &tablet, "tablet");
+    wait_for("the tablet has them", &[&person.relay, &tablet], 90, || {
+        person.value_on(&tablet, NAME)?;
+        person.value_on(&tablet, "deploy-token")
+    });
+    for args in commands {
+        let mut at = tablet.at_terminal(args);
+        at.says(goes).says("Type yes to go on").types("no");
+        let said = at.ends().1;
+        assert!(!said.contains(nobody), "{said}");
+        assert!(said.contains("It still has your memory files"), "{said}");
+        assert!(!said.contains("It still has what it had"), "{said}");
+        assert!(
+            !said.contains("what you set up with cordelia secret"),
+            "{said}"
+        );
+    }
+}

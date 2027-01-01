@@ -34,7 +34,7 @@ use serde_json::json;
 
 use cordelia_core::protocol::{
     CHANGE_FETCH_MAX_SECS, CHANGE_FETCH_PASSES, MAX_STATEMENT_REMOVED, PAIR_KEY_TYPED_SECS,
-    RECEIVED_LAST_DAY_SECS, RECEIVED_LAST_WEEK_SECS,
+    RECEIVED_LAST_DAY_SECS, RECEIVED_LAST_WEEK_SECS, SECRETS_MAX,
 };
 use cordelia_crypto::bech32::{decode_public_key, encode_public_key};
 use cordelia_crypto::entry::{CheckedEntry, Entry};
@@ -565,7 +565,9 @@ pub struct ListRequest {
 /// each name held, over every entry of the name's channel, under the
 /// store's lock, and a status asks this route each time it is run. The
 /// answer has no such field otherwise. Beside it goes what the device
-/// shares and follows ([`shared_goes`]), which the same commands say.
+/// shares and follows ([`shared_goes`]). And where Cordelia keeps values itself,
+/// `secrets_go`: the names of the first 128, and how many more there are. The same
+/// commands say them.
 pub async fn list(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -646,6 +648,16 @@ fn list_said(
             crate::names::waits_in_every_name(&db(state), &state.identity).map_err(refused)?;
         answer["sent_to_no_relay"] = json!({ "versions": versions, "names": of_names });
         answer["shared_goes"] = shared_goes(&db(state)).map_err(refused)?;
+        // The values that Cordelia keeps itself go with the phrase, and stand nowhere else
+        // (decision 2026-12-22 (native lock), rule 6).
+        let kept = crate::native_lock::values::names(&db(state), &state.identity.public_key());
+        let mut kept = kept.map_err(refused)?;
+        if !kept.is_empty() {
+            let more = kept.len().saturating_sub(SECRETS_MAX);
+            kept.truncate(SECRETS_MAX);
+            let names: Vec<&str> = kept.iter().map(|name| name.as_str()).collect();
+            answer["secrets_go"] = json!({ "names": names, "more": more });
+        }
     }
     answer["waiting"] = waiting(state)?.into();
     answer["not_reached"] = not_reached(state, &at).into();

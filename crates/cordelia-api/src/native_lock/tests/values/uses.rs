@@ -321,6 +321,56 @@ async fn a_session_starts_with_the_kept_names_that_this_device_opens() {
     );
 }
 
+/// **A command that has the device begin again is told which kept values go** (rule 6), since they
+/// go with the phrase: the first 128 by name, and how many more. The names of a vault stay. No
+/// other look says it.
+#[actix_web::test]
+async fn a_new_phrase_takes_the_kept_values_and_is_told_which() {
+    let mut s = Several::of_one_person(1);
+    s.now = chrono::Utc::now().timestamp() - 600;
+    sets_up(&mut s, 0, &chip(0), 0);
+    let openers = Openers::of(&s, 1);
+    for n in 0..SECRETS_MAX + 2 {
+        let of = entry_of(&name(&format!("v{n:03}")));
+        let record = Value::Other(openers.value(0, &of, 50, "it"));
+        given(&s, 0, &planted(&s, 0, 0, 1, &of, record));
+    }
+    let laptop = Laptop::of(s);
+    laptop.points_to_a_vault();
+    let looks = |body: Json| {
+        let app = App::new()
+            .app_data(laptop.state.clone())
+            .configure(crate::configure_device_routes);
+        async move {
+            let app = asking::init_service(app).await;
+            let asked = asking::TestRequest::post()
+                .uri("/api/v1/devices/list")
+                .set_json(body)
+                .to_request();
+            let answer: Json = asking::call_and_read_body_json(&app, asked).await;
+            answer
+        }
+    };
+    let seen = looks(json!({ "sent_to_no_relay": true })).await;
+    let names = seen["secrets_go"]["names"].as_array().unwrap();
+    assert_eq!(names.len(), SECRETS_MAX);
+    assert_eq!(seen["secrets_go"]["more"], 2);
+    assert!(looks(json!({})).await.get("secrets_go").is_none());
+
+    let db = laptop.state.db.lock().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    assert!(crate::leaving::forget(&db, &laptop.state.identity, false, now).unwrap());
+    let apart = cordelia_storage::secrets::apart(&db).unwrap();
+    let apart: Vec<&str> = apart.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(apart, [NAME], "what points to a vault stays");
+    let own = laptop.state.identity.public_key();
+    assert!(seen_names(&db, &own).is_empty());
+}
+
+fn seen_names(db: &Connection, own: &[u8; 32]) -> Vec<SecretName> {
+    crate::native_lock::values::names(db, own).unwrap()
+}
+
 /// What each question of the commands costs on a device that a thief filled: 1,792 names, of which
 /// all but the openers are values of the most bytes, the first 128 with a copy for each of the 8
 /// openers. The node's lock is held for nearly all of it. `parameter-rationale.md` has the numbers.
