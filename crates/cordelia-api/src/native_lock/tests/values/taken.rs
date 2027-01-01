@@ -263,3 +263,55 @@ fn what_arrived_of_a_device_counts_its_values() {
     let its = arrivals_of(&s[1].conn, &keys).unwrap();
     assert!(its.len() == 1 && its[0].0 == s.key(0));
 }
+
+/// **A fault in the secrets holds up no removal** (decision 2026-12-22 (secrets), rule 8). A row that
+/// a removal goes by is damaged. A command that makes a change is answered all the same, and is
+/// told that what the change takes is not known. The removal is made.
+#[actix_web::test]
+async fn a_damaged_row_of_the_secrets_holds_up_no_removal() {
+    let mut s = two_laptops();
+    assert_eq!(says(&mut s, 1, None, Some("it")), Changed::Yes);
+    s.meet(&[0, 1]);
+    let damages = "PRAGMA ignore_check_constraints = ON;
+         UPDATE file_arrivals_stored SET stored_at = X'00';";
+    s[0].conn.execute_batch(damages).unwrap();
+    let removes = prepared(&s, 0, &[0], &[1]);
+    let keys = [s.key(0), s.key(1)];
+    assert!(arrivals_of(&s[0].conn, &keys).is_err());
+    let folder = tempfile::tempdir().unwrap();
+    let before = folder.path().join("cordelia.db");
+    let copies = "VACUUM INTO ?1";
+    s[0].conn
+        .execute(copies, [before.to_str().unwrap()])
+        .unwrap();
+    s.change(0, &[0], &[1]);
+    assert_eq!(s[0].number(), 2);
+    assert!(!s[0].counts(&s.key(1)));
+
+    // As it was before the change, asked as the command asks.
+    s.machines[0].conn = cordelia_storage::db::open(&before).unwrap();
+    let state = web::Data::new(crate::several::state_of(s.machines.swap_remove(0)));
+    let history = folder.path().join("history");
+    let store = cordelia_storage::history::Store::new(&history, 30, 1 << 20).unwrap();
+    store.prepare().unwrap();
+    state.history.open(Some(store));
+    let app = App::new()
+        .app_data(state.clone())
+        .configure(crate::configure_device_routes);
+    let app = asking::init_service(app).await;
+    for (path, body, is) in [
+        ("prepare", json!({}), 200),
+        (
+            "secrets",
+            json!({ "statement": hex::encode(removes.to_bytes().unwrap()) }),
+            500,
+        ),
+    ] {
+        let asked = asking::TestRequest::post()
+            .uri(&format!("/api/v1/change/{path}"))
+            .set_json(body)
+            .to_request();
+        let answer = asking::call_service(&app, asked).await;
+        assert_eq!(answer.status().as_u16(), is, "{path}");
+    }
+}

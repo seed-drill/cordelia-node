@@ -1229,7 +1229,8 @@ fn not_fetched(fetched: Waited, cycled: Waited, fork: bool) -> Vec<String> {
 /// the entry it was carried from: that is the key a record names.
 ///
 /// So are the values that Cordelia keeps itself and that one of `keys` set
-/// ([`values::arrivals_of`]): a removal can take those back.
+/// ([`values::arrivals_of`]): a removal can take those back. **A fault in them
+/// holds up no change,** which can be a removal: then they are not counted.
 fn received(
     state: &AppState,
     conn: &rusqlite::Connection,
@@ -1270,7 +1271,11 @@ fn received(
             counts(entry.device, at.timestamp());
         }
     }
-    for (key, at) in values::arrivals_of(conn, keys).map_err(refused)? {
+    let of_secrets = values::arrivals_of(conn, keys).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "secrets: could not read what arrived of each device");
+        Vec::new()
+    });
+    for (key, at) in of_secrets {
         counts(written(&key)?, at);
     }
     Ok(Some(
