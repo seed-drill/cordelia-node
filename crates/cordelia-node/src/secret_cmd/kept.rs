@@ -1,12 +1,13 @@
-//! `cordelia secret set` and `rm` (decision 2026-12-22 (native lock), rule 5; decision
-//! 2026-12-22 (secrets), rule 1): a value that Cordelia keeps itself, and the end of a name.
+//! The values that Cordelia keeps itself (decision 2026-12-22 (native lock), rule 5; decision
+//! 2026-12-22 (secrets), rules 1 and 8): `cordelia secret set` and `rm`, the yes to one that
+//! took the place of a vault's, and what a run opens ([`opened`]).
 //!
 //! **A value that Cordelia keeps stands nowhere else.** So whoever writes over one or removes
 //! one is shown it first, by its day and its device, and is told that it is the only copy. And
 //! the one call that does it carries what they were shown: the node compares, and changes
 //! nothing where another is there by then.
 //!
-//! What both do, in order:
+//! What `set` and `rm` do, in order:
 //!
 //! 1. The node says what is under the name, and how this device stands ([`Holds`]). What
 //!    cannot be done is refused here, before anything is typed.
@@ -21,12 +22,13 @@ use cordelia_api::secrets::NO_ROOM;
 use cordelia_core::protocol::{
     SECRET_NATIVE_VALUE_MAX_BYTES, SECRET_TYPED_VALUE_MAX_BYTES, SECRET_VALUE_PREFIX,
 };
+use cordelia_crypto::native_lock::NotOpened;
 use cordelia_crypto::native_lock::setup::Named;
 use zeroize::Zeroizing;
 
 use super::chip::{Chip, Refused};
 use super::places::{NotRead, all_of};
-use super::seed::{self, Seals};
+use super::seed::{self, Opens, Seals};
 use super::setup::not_kept_says;
 use super::*;
 
@@ -50,23 +52,110 @@ struct Holds {
 }
 
 /// A value that Cordelia keeps, as a person is shown it.
-struct KeptValue {
+pub(super) struct KeptValue {
     /// The hash of its record, in hex: by this the node knows what was shown.
     hash: String,
-    /// When it was set, and by which device, in words.
-    set: String,
-    is_of_a_newer_version: bool,
+    /// When it was set, in seconds.
+    date: i64,
+    by: SetBy,
+    pub(super) is_of_a_newer_version: bool,
+    /// The name was a vault's here, and no person has said yes to the value on this device: with
+    /// the place that it had, where that can be read.
+    pub(super) waits: Option<Option<Parts>>,
+    /// Its record, which is sealed: where a run asked for it, and empty elsewhere.
+    record: Vec<u8>,
+}
+
+/// Who set a value.
+pub(super) struct SetBy {
+    /// In a sentence, with the words of the device's key.
+    named: String,
+    /// The name that the person gave it. Empty where there is none, and for this device.
+    label: String,
+    /// A device that counts no more. What it set since is a thief's.
+    is_removed: bool,
+}
+
+impl SetBy {
+    pub(super) fn read(by: &Value) -> Option<Self> {
+        if by.is_null() {
+            return Some(Self {
+                named: "this device".into(),
+                label: String::new(),
+                is_removed: false,
+            });
+        }
+        Some(Self {
+            named: printable(by["named"].as_str()?),
+            label: printable(by["label"].as_str()?),
+            is_removed: by["removed"] == true,
+        })
+    }
+
+    pub(super) fn says(&self) -> String {
+        match self.is_removed {
+            true => format!("{} (removed)", self.named),
+            false => self.named.clone(),
+        }
+    }
+}
+
+impl KeptValue {
+    /// `None` where the node's answer cannot be read, and nothing where there is no value.
+    pub(super) fn read(value: &Value) -> Option<Option<Self>> {
+        if value.is_null() {
+            return Some(None);
+        }
+        let waits = value.get("waits").map(|waits| {
+            let at = serde_json::from_value::<Parts>(waits["at"].clone());
+            at.ok()
+        });
+        let record = match &value["record"] {
+            Value::String(text) => BASE64.decode(text).ok()?,
+            _ => Vec::new(),
+        };
+        Some(Some(Self {
+            hash: value["hash"].as_str()?.into(),
+            date: i64::try_from(value["date"].as_u64()?).ok()?,
+            by: SetBy::read(&value["set_by"])?,
+            is_of_a_newer_version: value["newer"].as_bool()?,
+            waits,
+            record,
+        }))
+    }
+
+    /// When it was set and by whom, in a sentence.
+    pub(super) fn set(&self, now: i64) -> String {
+        format!("set at {} by {}", when(self.date, now), self.by.says())
+    }
+
+    /// The same for the line of a run: the day, and the device by its name.
+    pub(super) fn set_shortly(&self, now: i64) -> String {
+        let moment = |at| chrono::DateTime::from_timestamp(at, 0);
+        let year = |at| moment(at).map(|at| at.format("%Y").to_string());
+        let form = match year(self.date) == year(now) {
+            true => "%-d %b",
+            false => "%-d %b %Y",
+        };
+        let day = moment(self.date).map_or("?".into(), |at| at.format(form).to_string());
+        let by = match self.by.label.is_empty() {
+            true => self.by.named.clone(),
+            false => format!("{:?}", self.by.label),
+        };
+        let removed = if self.by.is_removed { ", removed" } else { "" };
+        format!("set {day} on {by}{removed}")
+    }
 }
 
 /// Whether this device opens the secrets that Cordelia keeps (rule 3).
-enum Stands {
+pub(super) enum Stands {
     Opens(AsOpener),
     IsNotSetUp,
     HasNoPlace,
 }
 
-/// What this device signs a value with, as the node has it.
-struct AsOpener {
+/// What this device opens and signs values with, as the node has it.
+pub(super) struct AsOpener {
     block: Vec<u8>,
     phrase: [u8; 32],
     openers: Vec<Named>,
@@ -77,30 +166,13 @@ struct AsOpener {
 impl Holds {
     fn of_the_node(config_path: &str, name: &SecretName) -> anyhow::Result<Self> {
         let answer = asks(config_path, "value/held", json!({ "name": name.as_str() }))?;
-        Self::read(&answer, now()).ok_or_else(|| anyhow::anyhow!(NODE_NOT_UNDERSTOOD))
+        Self::read(&answer).ok_or_else(|| anyhow::anyhow!(NODE_NOT_UNDERSTOOD))
     }
 
-    fn read(answer: &Value, now: i64) -> Option<Self> {
-        let value = match &answer["value"] {
-            Value::Null => None,
-            value => Some(KeptValue {
-                hash: value["hash"].as_str()?.into(),
-                set: format!(
-                    "set at {} by {}",
-                    when(i64::try_from(value["date"].as_u64()?).ok()?, now),
-                    device_says(&value["set_by"])
-                ),
-                is_of_a_newer_version: value["newer"].as_bool()?,
-            }),
-        };
+    fn read(answer: &Value) -> Option<Self> {
         Some(Self {
-            stands: match answer["stands"].as_str()? {
-                "opens" => Stands::Opens(AsOpener::read(&answer["opener"])?),
-                "is_not_set_up" => Stands::IsNotSetUp,
-                "has_no_place" => Stands::HasNoPlace,
-                _ => return None,
-            },
-            value,
+            stands: Stands::read(answer)?,
+            value: KeptValue::read(&answer["value"])?,
             reference: kept_of(&answer["reference"]),
             is_full: answer["is_full"].as_bool()?,
             is_looked_for: answer["looked_for"].as_bool()?,
@@ -123,16 +195,31 @@ impl Holds {
     /// This device as one that signs, with the date of what it signs now, or why it does not.
     /// Its chip is not asked here.
     fn signs(&self) -> anyhow::Result<(&AsOpener, u64)> {
-        if let Err(why) = Chip::of_this_machine() {
-            anyhow::bail!(not_kept_says(why));
-        }
-        let opener = match &self.stands {
-            Stands::Opens(opener) => opener,
-            Stands::IsNotSetUp => anyhow::bail!(NOT_SET_UP),
-            Stands::HasNoPlace => anyhow::bail!(NO_PLACE),
-        };
+        let opener = self.stands.opens();
+        let opener = opener.map_err(|why| anyhow::anyhow!("{why}\n{NOTHING_CHANGED}"))?;
         let date = self.date.ok_or_else(|| anyhow::anyhow!(NO_CHECKED_CLOCK))?;
         Ok((opener, date))
+    }
+}
+
+impl Stands {
+    pub(super) fn read(answer: &Value) -> Option<Self> {
+        Some(match answer["stands"].as_str()? {
+            "opens" => Self::Opens(AsOpener::read(&answer["opener"])?),
+            "is_not_set_up" => Self::IsNotSetUp,
+            "has_no_place" => Self::HasNoPlace,
+            _ => return None,
+        })
+    }
+
+    /// This device as one that opens, or why it does not. Its chip is not asked here.
+    fn opens(&self) -> Result<&AsOpener, &'static str> {
+        Chip::of_this_machine().map_err(not_kept_says)?;
+        match self {
+            Self::Opens(opener) => Ok(opener),
+            Self::IsNotSetUp => Err(NOT_SET_UP),
+            Self::HasNoPlace => Err(NO_PLACE),
+        }
     }
 }
 
@@ -144,12 +231,13 @@ impl AsOpener {
             Some((one["name"].as_str()?.into(), bytes(&one["record"])?))
         };
         let devices = all.iter().filter_map(|one| one.get("device"));
+        let devices = devices.map(|one| Some(SetBy::read(one)?.says()));
         let phrase = hex::decode(opener["phrase"].as_str()?).ok()?;
         Some(Self {
             block: bytes(&opener["block"])?,
             phrase: phrase.try_into().ok()?,
             openers: all.iter().map(named).collect::<Option<_>>()?,
-            devices: devices.map(|one| device_says(&one["named"])).collect(),
+            devices: devices.collect::<Option<_>>()?,
         })
     }
 }
@@ -173,7 +261,10 @@ fn signed(
         date,
         value,
     });
-    let record = record.map_err(|why| anyhow::anyhow!(not_opened_says(why)))?;
+    let record = record.map_err(|why| {
+        let why = not_opened_says(why);
+        anyhow::anyhow!("{why}\n{NOTHING_CHANGED}")
+    })?;
     let shown = shown.map(|value| &value.hash);
     let in_its_place = json!({ "shown": shown, "record": BASE64.encode(record) });
     Ok((in_its_place, opener.devices.clone()))
@@ -280,6 +371,73 @@ fn a_value(value: Zeroizing<Vec<u8>>) -> anyhow::Result<SecretValue> {
     Ok(SecretValue::of(value))
 }
 
+// ── What a run opens ─────────────────────────────────────────────────
+
+/// The value of each of `all`, by **one question to the chip,** or why a run starts nothing:
+/// each reason with its next step (rule 5). `stands` is how the node says that this device does.
+pub(super) fn opened(
+    stands: &Stands,
+    all: &[(&SecretName, KeptValue)],
+) -> anyhow::Result<Vec<SecretValue>> {
+    let Some((first, _)) = all.first() else {
+        return Ok(Vec::new());
+    };
+    let opens = stands.opens().map_err(|why| not_started(first, why))?;
+    let named = |(name, value): &(&SecretName, KeptValue)| -> Named {
+        let entry = format!("{SECRET_VALUE_PREFIX}{name}");
+        (entry, value.record.clone())
+    };
+    let opened = seed::open(Opens {
+        block: opens.block.clone(),
+        phrase: opens.phrase,
+        records: all.iter().map(named).collect(),
+    });
+    let opened = opened.map_err(|why| not_started(first, not_opened_says(why)))?;
+    let mut values = Vec::with_capacity(all.len());
+    for ((name, _), value) in all.iter().zip(opened) {
+        let value = value.map_err(|why| match why {
+            NotOpened::NoCopy => not_started(name, &no_copy_says(name)),
+            NotOpened::DidNotOpen => not_started(name, &damaged_says(name)),
+            NotOpened::OfALaterVersion => Refusal::NeedsANewerVersion((*name).clone()).into(),
+        })?;
+        // A record that somebody planted can have one: no command sets such a value.
+        if value.bytes().contains(&0) {
+            return Err(not_started(name, &zero_byte_says(name)));
+        }
+        values.push(value);
+    }
+    Ok(values)
+}
+
+fn not_started(name: &SecretName, why: &str) -> anyhow::Error {
+    anyhow::anyhow!("{}\n{why}", not_read_says(name))
+}
+
+// ── accept ───────────────────────────────────────────────────────────
+
+/// A person says yes on this device to the value that Cordelia keeps under `name`, which was a
+/// vault's when this device last used it (rule 8 of the other record).
+pub(super) fn accept(
+    config_path: &str,
+    at: &Terminal,
+    name: &SecretName,
+    value: &KeptValue,
+) -> anyhow::Result<()> {
+    if value.is_of_a_newer_version {
+        return Err(Refusal::NeedsANewerVersion(name.clone()).into());
+    }
+    let Some(was) = &value.waits else {
+        anyhow::bail!(waits_for_nothing_says(name));
+    };
+    if !at.yes(&accepts_says(name, value, was.as_ref(), now()))? {
+        anyhow::bail!(NOT_ACCEPTED);
+    }
+    let asked = json!({ "name": name.as_str(), "value": value.hash });
+    asks(config_path, "accept", asked)?;
+    println!("{}", accepted_says(name));
+    Ok(())
+}
+
 // ── rm ───────────────────────────────────────────────────────────────
 
 /// `cordelia secret rm <name>`: at a terminal, a person deletes a name, and
@@ -339,27 +497,25 @@ pub fn rm(config_path: &str, name: &str) -> anyhow::Result<()> {
 
 /// Why this device opens nothing that Cordelia keeps (rule 3), with both ways on.
 const NOT_SET_UP: &str = "\
-This device is not set up to open the secrets that Cordelia keeps. Nothing was changed. A person \
-can set it up at a terminal:\n  cordelia secret setup\nOr run this command on a device that is set \
-up.";
+This device is not set up to open the secrets that Cordelia keeps. A person can set it up at a \
+terminal:\n  cordelia secret setup\nOr run this command on a device that is set up.";
 
 const NO_PLACE: &str = "\
-Seven other devices open your secrets, and there is no place for this one. Nothing was changed. \
-Run cordelia devices, and remove one that you no longer use. Or run this command on one of those \
-seven.";
+Seven other devices open your secrets, and there is no place for this one. Run cordelia devices, \
+and remove one that you no longer use. Or run this command on one of those seven.";
 
-/// Why the chip signed nothing, and the next step. Only where it works and does not open what
+/// Why the chip opened nothing, and the next step. Only where it works and does not open what
 /// this device keeps is `setup` the cure.
 fn not_opened_says(why: Refused) -> &'static str {
     match why {
         Refused::DoesNotOpen => {
             "The chip of this machine does not open what this device keeps for your secrets. It \
-             can be another chip, or somebody cleared it. Nothing was changed. A person can set \
-             this device up again, at a terminal:\n  cordelia secret setup"
+             can be another chip, or somebody cleared it. A person can set this device up again, \
+             at a terminal:\n  cordelia secret setup"
         }
         Refused::Failed => {
-            "The chip of this machine gave no answer. Nothing was changed. Run the same command \
-             again. If it says so again, update Cordelia."
+            "The chip of this machine gave no answer. Run the same command again. If it says so \
+             again, update Cordelia."
         }
         Refused::NotOnThisSystem
         | Refused::NoService
@@ -367,6 +523,51 @@ fn not_opened_says(why: Refused) -> &'static str {
         | Refused::NoChip
         | Refused::Busy => not_kept_says(why),
     }
+}
+
+/// Why this device cannot open one value, with the way first that needs no twelve words.
+fn no_copy_says(name: &SecretName) -> String {
+    format!(
+        "It has no copy for this device. A person can set it again, on a device that has one:\n  \
+         cordelia secret set {name}\nOr they can set this device up again, at a terminal:\n  \
+         cordelia secret setup"
+    )
+}
+
+fn damaged_says(name: &SecretName) -> String {
+    format!(
+        "Its copy for this device does not open. A person can set it again, at a terminal:\n  \
+         cordelia secret set {name}\nIf you did not set it last, run cordelia secret list. It \
+         says which device did."
+    )
+}
+
+fn zero_byte_says(name: &SecretName) -> String {
+    format!(
+        "It has a zero byte in it. No program can take that in a variable. Set it again in \
+         another form, such as base64:\n  cordelia secret set {name}"
+    )
+}
+
+/// What a person says yes to where a value that Cordelia keeps took the place of a vault's.
+fn accepts_says(name: &SecretName, value: &KeptValue, was: Option<&Parts>, now: i64) -> String {
+    let was = was.map_or("a place that this version cannot read".into(), place_of);
+    format!(
+        "The secret {name} was in a vault when this device last used it:\n  {was}\nCordelia \
+         keeps a value under this name itself now, {}.\nIf you did not set it, answer no. Then \
+         somebody else can have one of your devices: run cordelia devices.\nIf you say yes, every \
+         agent on this device that uses the name gets this value.",
+        value.set(now)
+    )
+}
+
+/// What `add` says of a name whose value Cordelia keeps: that value would count, and not the
+/// place.
+pub(super) fn is_kept_says(name: &SecretName) -> String {
+    format!(
+        "Cordelia keeps the value of the secret {name} itself, so nothing was added. Use another \
+         name. Or remove this one first:\n  cordelia secret rm {name}"
+    )
 }
 
 fn points_to_a_vault_says(name: &SecretName) -> String {
@@ -392,7 +593,7 @@ fn takes_its_place_says(name: &SecretName, over: &KeptValue) -> String {
     format!(
         "There is a secret {name} already, {}. The new value takes its place on all your \
          devices. Cordelia has the only copy of the old one. Nobody can get it back.",
-        over.set
+        over.set(now())
     )
 }
 
@@ -471,7 +672,7 @@ fn destroys_says(name: &SecretName, value: &KeptValue, also: Option<Option<&Part
         "This removes the secret {name} from all your devices. Its value was {}. {THE_ONLY_COPY} \
          {IF_SOMEBODY_SAW_IT}{also}\nThis device then does not look for the value in your memory \
          files and messages. Where it is in one, it goes out.",
-        value.set
+        value.set(now())
     )
 }
 

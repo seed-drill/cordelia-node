@@ -295,9 +295,18 @@ pub async fn held(
         }
         let of_the_lock = secret_names::sent_nowhere_of(&db, &state.identity, is_judged);
         let values = &holds.values;
+        // Of the others how many each device set, for a person: a thief can plant hundreds.
+        let mut more = Vec::new();
+        if !values.others.is_empty() {
+            let seen = super::values::seen(&db, &own).map_err(refused)?;
+            for (setter, count) in seen.iter().flat_map(|seen| seen.list().1) {
+                let set_by = super::values::who(&db, setter)?;
+                more.push(json!({ "set_by": set_by, "count": count }));
+            }
+        }
         let mut answer = json!({
             "device": hex::encode(own), "phrase": hex::encode(holds.follows),
-            "openers": openers, "count": values.first.len() + values.others.len(),
+            "openers": openers, "count": values.first.len() + values.others.len(), "more": more,
             "sent_nowhere": of_the_lock.map_err(refused)?,
         });
         if asked.values {

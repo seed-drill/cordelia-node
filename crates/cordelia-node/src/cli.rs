@@ -773,6 +773,9 @@ pub(crate) enum SecretCommand {
     /// that this one first saw the new place from. If you did not make the
     /// change, answer no. It is for this device only.
     ///
+    /// It is the same where a name was in a vault, and Cordelia keeps its value
+    /// itself now.
+    ///
     /// A name that never ran on this device, and was not added on it, waits
     /// for no yes.
     Accept {
@@ -792,7 +795,7 @@ pub(crate) enum SecretCommand {
     },
     /// Have Cordelia keep a secret's value itself, with no vault
     ///
-    /// Set each device up first: cordelia secret setup. Then run this in a terminal, and
+    /// Set this device up first: cordelia secret setup. Then run this in a terminal, and
     /// paste the value: one line of at most 4,000 bytes. Nothing that you type is shown.
     /// Cordelia has the only copy of it, so keep the value where you got it from, too.
     ///
@@ -806,8 +809,6 @@ pub(crate) enum SecretCommand {
     ///
     /// Whoever sets a value has seen it. Set a secret yourself, so that your agent does
     /// not see it.
-    // Shown, with `setup`, once a run takes such a secret.
-    #[command(hide = true)]
     Set {
         /// The name: small letters, digits, `-`, `_` and `.`, with a letter
         /// first
@@ -873,11 +874,19 @@ pub(crate) enum SecretCommand {
     ///
     /// It works with secrets off too.
     Removed,
-    /// Have the chip of this machine open the secrets that Cordelia keeps itself
+    /// Set this device up to open the secrets that Cordelia keeps itself
     ///
-    /// Run it in a terminal. It asks for your recovery phrase. It is not in the help until
-    /// there is a command that sets such a secret (decision 2026-12-22 (native lock)).
-    #[command(hide = true)]
+    /// You need this to use secrets with no vault. Run it in a terminal, once on each device
+    /// that is to use them. It asks for your recovery phrase.
+    ///
+    /// The chip of this machine, its TPM, then keeps what opens your secrets. A copy of the
+    /// disk opens none of them without that chip. A program that you run can open them, as it
+    /// can read anything of yours.
+    ///
+    /// It needs Linux with systemd 256 or later, and a chip. It does not work on a Mac yet, in
+    /// WSL2, or on Ubuntu 24.04. There an agent can use a vault: cordelia secret login.
+    ///
+    /// Run it again where the chip was cleared, or where a secret has no copy for this device.
     Setup,
     /// The short process that has the seed of this device as an opener of secrets
     ///
@@ -893,7 +902,8 @@ pub(crate) enum SecretCommand {
     /// prints a value, you see the secret's name in its place. So you do for
     /// the value in base64, in hex, URL encoded or in JSON, and for each
     /// line of 16 bytes or more of a value of several lines. Cordelia prints
-    /// one line first: the secrets, their vaults and the program.
+    /// one line first: each secret with its vault, or with the day it was set
+    /// and the device, and the program.
     ///
     /// This protects against accident. It does not protect against an agent
     /// that means to show a value, or that was told to: the agent chooses

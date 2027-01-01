@@ -19,9 +19,11 @@ use serde_json::{Value as Json, json};
 use crate::leaks::Known;
 use crate::native_lock::setup::its_block;
 use crate::native_lock::values::{
-    AsOpener, Change, Changed, Here, NO_CHECKED_CLOCK, changes, entry_of, here, is_full, under,
+    AsOpener, Change, Changed, Here, NO_CHECKED_CLOCK, changes, entry_of, here, seen, under,
 };
 use crate::secrets::{NEEDS_A_NEWER_VERSION, NO_ROOM, NOT_AS_SHOWN};
+
+mod uses;
 
 /// Long enough for a row on the disk.
 const VALUE: &str = "ghx_1b9Zk3vQe7RtYw2MnP5sLd8Hf0JcAuXg4TiO";
@@ -630,7 +632,8 @@ async fn a_name_past_the_128th_and_one_of_a_newer_version_are_said() {
         assert_eq!(kept.unwrap(), Kept::Yes);
         names.push(name);
     }
-    let full = |name: &SecretName| is_full(&s[0].conn, name).unwrap();
+    let all = seen(&s[0].conn, &s.key(0)).unwrap().unwrap();
+    let full = |name: &SecretName| all.is_full(name);
     assert!(full(&token()), "there are 128 others");
     assert!(!full(&names[0]), "it is one of them");
     let laptop = Laptop::of(s);

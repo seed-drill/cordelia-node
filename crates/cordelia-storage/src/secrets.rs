@@ -17,6 +17,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use cordelia_core::CordeliaError;
 use cordelia_core::secrets::SecretName;
 
+/// What a name stands for here whose value Cordelia keeps itself, as a person set it or said yes
+/// to it on this device (decision 2026-12-22 (native lock), rule 4). It is this table's alone: no
+/// entry of a channel that this version writes begins so, and none that does is ever run.
+pub const KEPT_ITSELF: &[u8] = &[0];
+
 fn storage(e: rusqlite::Error) -> CordeliaError {
     CordeliaError::Storage(e.to_string())
 }

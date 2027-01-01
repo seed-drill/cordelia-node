@@ -388,7 +388,7 @@ fn a_name_that_is_both_is_shown_as_both_and_goes_from_every_device() {
 }
 
 /// `set` and `rm` are refused on `device` before they ask for anything, for this reason, and
-/// what is there stays.
+/// what is there stays. A run starts nothing for it, and the list says that it is not set up.
 fn opens_nothing(person: &Person, device: &Node, why: &str) {
     for args in [
         ["secret", "set", "another"],
@@ -400,6 +400,20 @@ fn opens_nothing(person: &Person, device: &Node, why: &str) {
         assert!(!said.contains("Type yes") && !said.contains(ASKS), "{said}");
     }
     assert!(person.value_on(device, NAME).unwrap() == VALUE.as_bytes());
+    let env = format!("T={NAME}");
+    let ran = refusal(&runs(device, &person.chip, &[&env], &["true"]));
+    let why = why.replace('\r', "");
+    assert!(
+        ran.contains("so it started nothing.") && ran.contains(&why),
+        "{ran}"
+    );
+    let list = device.cli(&["secret", "list"]);
+    let is_the_ninth = why.contains("no place");
+    let says = match is_the_ninth {
+        true => "! Seven other devices open your secrets, and there is no place for this one.",
+        false => "! This device is not set up to open the secrets",
+    };
+    assert!(list.starts_with(says), "{list}");
 }
 
 /// **A device that does not open the secrets is told so before anything is asked** (rule 3), by

@@ -135,8 +135,8 @@ fn the_short_process_answers_nothing_else() {
         .output()
         .unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.contains("logout"), "{help}");
-    assert!(!help.contains("seed") && !help.contains("setup"), "{help}");
+    assert!(help.contains("setup") && help.contains("logout"), "{help}");
+    assert!(!help.contains("seed"), "{help}");
 }
 
 // ── `cordelia secret setup` ──────────────────────────────────────────

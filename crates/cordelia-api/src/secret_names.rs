@@ -35,7 +35,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use rusqlite::Connection;
 
 use cordelia_core::protocol::{
-    SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MAX, SECRETS_OTHERS_CARRIED_MAX,
+    SECRET_VALUE_PREFIX, SECRETS_CHANNEL_NAME, SECRETS_HELD_MAX, SECRETS_MAX,
+    SECRETS_OTHERS_CARRIED_MAX,
 };
 use cordelia_core::secrets::{Kept, NotOfItsSet, Reference, SecretName};
 use cordelia_crypto::derive;
@@ -579,9 +580,12 @@ pub fn has_any(conn: &Connection, channel: &[u8; 32]) -> Result<bool, PersonErro
 
 /// How many names, and deletes of one, this device wrote in the channel that no
 /// relay was sent: none of the person's other devices has them. What a relay had
-/// no room for is among them. This device's word is not counted.
+/// no room for is among them, and so are the values that Cordelia keeps itself. This
+/// device's word is not counted, and nor is an opener's record.
 pub fn sent_nowhere(conn: &Connection, identity: &NodeIdentity) -> Result<usize, PersonError> {
-    sent_nowhere_of(conn, identity, |name| SecretName::of(name).is_ok())
+    sent_nowhere_of(conn, identity, |name| {
+        SecretName::of(name).is_ok() || name.starts_with(SECRET_VALUE_PREFIX)
+    })
 }
 
 /// [`sent_nowhere`], of the names that `counts` says.

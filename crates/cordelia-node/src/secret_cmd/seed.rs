@@ -170,7 +170,6 @@ pub fn make() -> Result<Made, Refused> {
 }
 
 /// The values of `asked`, in the order of its records. Whoever asks has guarded itself first.
-#[expect(dead_code, reason = "a run is to ask it")]
 pub fn open(asked: Opens) -> Result<Opened, Refused> {
     opened_by(the_process()?, asked)
 }

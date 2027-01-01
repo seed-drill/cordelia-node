@@ -8,6 +8,8 @@
 //! No route here takes a value, and none has one to give. The command seals it, in the short
 //! process that has this device's seed.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use actix_web::{HttpRequest, HttpResponse, web};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -18,12 +20,13 @@ use serde_json::{Value as Json, json};
 use cordelia_core::protocol::{
     SECRET_ASKS_NOTHING, SECRET_VALUE_PREFIX, SECRETS_CHANNEL_NAME, SECRETS_MAX,
 };
-use cordelia_core::secrets::SecretName;
+use cordelia_core::secrets::{Kept as Points, SecretName};
 use cordelia_crypto::identity::NodeIdentity;
 use cordelia_crypto::native_lock::setup::Named;
 use cordelia_crypto::native_lock::{Judged, Native, Opener, What};
+use cordelia_storage::secrets as names_kept;
 
-use super::setup::{as_json, its_block};
+use super::setup::{ItsBlock, as_json, its_block};
 use super::{Held, Kept, Lock, When, keep};
 use crate::commands::refused;
 use crate::error::ApiError;
@@ -32,8 +35,8 @@ use crate::leaks::Whose;
 use crate::look;
 use crate::person::{PersonError, in_one};
 use crate::publish::Standing;
-use crate::secret_names;
-use crate::secrets::{OneName, Rows, has_a_row, is_on, known, not_of_its_set, shown};
+use crate::secret_names::{self, Done};
+use crate::secrets::{OneName, Parts, Rows, has_a_row, is_on, known, not_of_its_set, shown};
 use crate::state::AppState;
 
 /// The whole name of the entry that holds the value of `name`.
@@ -46,14 +49,13 @@ pub fn entry_of(name: &SecretName) -> String {
 /// Whether this device opens the secrets that Cordelia keeps itself: **the one answer** for
 /// `set`, `rm`, a run and `list`. The chip is not asked, so that it still opens what it kept is
 /// not said.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Here {
     Opens(AsOpener),
     /// Only `cordelia secret setup` helps. It has no opener under the phrase that the device
     /// follows, as where that is a new one. Or what its chip keeps is of another opener than
     /// the record has, as in an older database, or where another machine with this device's
     /// key was set up since.
-    #[default]
     IsNotSetUp,
     /// It was set up, and seven others were before it: nothing is sealed to it until there is
     /// a place.
@@ -72,8 +74,24 @@ pub struct AsOpener {
     pub openers: Vec<(Named, [u8; 32])>,
 }
 
-/// `read` of the lock as this device holds it: for one that follows no phrase, what is so where
-/// there is nothing.
+/// What counts under the lock's names on this device, read once for all that is asked of it:
+/// a thief can have filled some 1,800 places, and each is opened and its signatures checked.
+pub struct Seen {
+    /// Of the phrase that the device follows.
+    phrase_key: [u8; 32],
+    own: [u8; 32],
+    /// What this device's chip keeps, where it was set up.
+    its: Option<ItsBlock>,
+    /// Those held longest first.
+    all: Vec<Held>,
+    /// Whom a value is sealed to now.
+    sealed_to: Vec<Opener>,
+    /// The keys that count, of all that set something or whose an opener is.
+    counting: BTreeSet<[u8; 32]>,
+}
+
+/// `read` of the lock as this device holds it: nothing for one that follows no phrase, which has
+/// no value and no opener.
 fn of_the_lock<T: Default>(
     conn: &Connection,
     read: impl FnOnce(&Lock) -> Result<T, PersonError>,
@@ -87,43 +105,157 @@ fn of_the_lock<T: Default>(
     read(&Lock::of(&standing, &secret))
 }
 
-/// How the device whose key is `own` stands.
-pub fn here(conn: &Connection, own: &[u8; 32]) -> Result<Here, PersonError> {
-    let Some(its) = its_block(conn)? else {
-        return Ok(Here::IsNotSetUp);
-    };
+/// What the device whose key is `own` holds: `None` where it follows no phrase.
+pub fn seen(conn: &Connection, own: &[u8; 32]) -> Result<Option<Seen>, PersonError> {
+    let its = its_block(conn)?;
     of_the_lock(conn, |lock| {
         let all = lock.all(conn)?;
-        let is_its = |opener: &Opener| {
-            let word = opener.word();
-            word.device() == Some(own) && *word.opener() == its.key
+        let whose = all.iter().map(|one| one.stands.by);
+        Ok(Some(Seen {
+            phrase_key: lock.phrase_key,
+            own: *own,
+            sealed_to: lock.openers(&all, SECRET_ASKS_NOTHING),
+            counting: whose.filter(|key| lock.counting.counts(key)).collect(),
+            its,
+            all,
+        }))
+    })
+}
+
+/// How the device whose key is `own` stands.
+pub fn here(conn: &Connection, own: &[u8; 32]) -> Result<Here, PersonError> {
+    Ok(seen(conn, own)?.map_or(Here::IsNotSetUp, |seen| seen.here()))
+}
+
+impl Seen {
+    fn is_its(&self, opener: &Opener) -> bool {
+        let word = opener.word();
+        let its = self.its.as_ref().map(|its| its.key);
+        word.device() == Some(&self.own) && Some(*word.opener()) == its
+    }
+
+    fn held(&self, entry: &str) -> Option<&Held> {
+        self.all.iter().find(|one| one.version.name == entry)
+    }
+
+    /// How this device stands.
+    pub fn here(&self) -> Here {
+        let Some(its) = &self.its else {
+            return Here::IsNotSetUp;
         };
-        let sealed_to = lock.openers(&all, SECRET_ASKS_NOTHING);
-        if sealed_to.iter().any(is_its) {
-            let mut openers = Vec::new();
-            for opener in sealed_to {
-                let name = opener.word().entry_name(&lock.phrase_key)?;
-                let record = all.iter().find(|one| one.version.name == name);
-                let record = record.map(|one| one.version.value.bytes().to_vec());
-                openers.extend(record.map(|it| ((name, it), *opener.word().whose())));
-            }
-            return Ok(Here::Opens(AsOpener {
-                block: its.block,
-                follows: lock.phrase_key,
-                openers,
-            }));
+        if self.sealed_to.iter().any(|one| self.is_its(one)) {
+            let openers = self.sealed_to.iter().filter_map(|opener| {
+                let name = opener.word().entry_name(&self.phrase_key).ok()?;
+                let record = self.held(&name)?.version.value.bytes().to_vec();
+                Some(((name, record), *opener.word().whose()))
+            });
+            return Here::Opens(AsOpener {
+                block: its.block.clone(),
+                follows: self.phrase_key,
+                openers: openers.collect(),
+            });
         }
         let was_set_up = |one: &Held| {
             let (name, record) = (&one.version.name, one.version.value.bytes());
-            Opener::read(&lock.phrase_key, name, record).is_some_and(|it| is_its(&it))
+            Opener::read(&self.phrase_key, name, record).is_some_and(|it| self.is_its(&it))
         };
-        Ok(
-            match lock.counting.counts(own) && all.iter().any(was_set_up) {
-                true => Here::HasNoPlace,
-                false => Here::IsNotSetUp,
-            },
-        )
-    })
+        match self.counting.contains(&self.own) && self.all.iter().any(was_set_up) {
+            true => Here::HasNoPlace,
+            false => Here::IsNotSetUp,
+        }
+    }
+
+    /// What is under `name`.
+    pub fn under(&self, name: &SecretName) -> Option<Under> {
+        self.held(&entry_of(name)).and_then(Under::of)
+    }
+
+    /// The record of the value of `name`.
+    pub fn record(&self, name: &SecretName) -> Option<&[u8]> {
+        let held = self.held(&entry_of(name))?;
+        Some(held.version.value.bytes())
+    }
+
+    /// Every value, those held longest first.
+    fn values(&self) -> impl Iterator<Item = (SecretName, Under, &Held)> {
+        self.all.iter().filter_map(|held| {
+            let name = held.version.name.strip_prefix(SECRET_VALUE_PREFIX)?;
+            let under = Under::of(held).filter(|it| !it.is_removed)?;
+            Some((SecretName::of(name).ok()?, under, held))
+        })
+    }
+
+    /// Whether there are `SECRETS_MAX` values without one of `name`.
+    pub fn is_full(&self, name: &SecretName) -> bool {
+        self.values().filter(|(other, ..)| other != name).count() >= SECRETS_MAX
+    }
+
+    /// The first `SECRETS_MAX` values that are held, each with whether it has a copy for this
+    /// device. **Of the others only how many each device set,** the one with the most first: a
+    /// thief can plant hundreds, and a person cannot read past them to their own.
+    pub fn list(&self) -> (Vec<Listed>, Vec<(Setter, usize)>) {
+        let own = self.its.as_ref().map(|its| &its.key);
+        let (mut first, mut more) = (Vec::new(), BTreeMap::<[u8; 32], usize>::new());
+        for (name, under, held) in self.values() {
+            if first.len() >= SECRETS_MAX {
+                *more.entry(under.set_by).or_default() += 1;
+                continue;
+            }
+            let record = held.version.value.bytes();
+            let value = Native::read(&self.phrase_key, &held.version.name, record);
+            first.push(Listed {
+                name,
+                under,
+                has_a_copy: value.is_some_and(|it| it.sealed_to().any(|to| Some(to) == own)),
+            });
+        }
+        let more = more
+            .into_iter()
+            .map(|(by, count)| (self.setter(&by), count));
+        let mut more: Vec<_> = more.collect();
+        more.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        (first, more)
+    }
+
+    /// Whose `key` is, which set a value.
+    pub fn setter(&self, key: &[u8; 32]) -> Setter {
+        let is_the_persons =
+            |one: &Held| one.stands.what == What::Opener && one.stands.is_the_persons;
+        match key {
+            key if *key == self.own => Setter::ThisDevice,
+            key if *key == self.phrase_key => Setter::ThePhrase,
+            key if self.counting.contains(key) => Setter::Another(*key),
+            // A key of the person's own, which a later version can have set up, is no device.
+            key if self
+                .all
+                .iter()
+                .any(|one| one.stands.by == *key && is_the_persons(one)) =>
+            {
+                Setter::Another(*key)
+            }
+            key => Setter::Removed(*key),
+        }
+    }
+}
+
+/// One value, as `list` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: SecretName,
+    pub under: Under,
+    /// Whether it is sealed to this device's opener. That says not that the chip still opens it,
+    /// nor that a thief put no rubbish there.
+    pub has_a_copy: bool,
+}
+
+/// Who set a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Setter {
+    ThisDevice,
+    ThePhrase,
+    Another([u8; 32]),
+    /// A device that does not count any more. What it set since is a thief's.
+    Removed([u8; 32]),
 }
 
 // ── What is under a name ─────────────────────────────────────────────
@@ -160,7 +292,7 @@ impl Under {
     }
 }
 
-/// What is under `name`.
+/// What is under `name`: of one name, with no other read.
 pub fn under(conn: &Connection, name: &SecretName) -> Result<Option<Under>, PersonError> {
     of_the_lock(conn, |lock| {
         let held = lock.held(conn, &lock.slot_of(&entry_of(name))?)?;
@@ -173,15 +305,44 @@ pub fn is_kept(conn: &Connection, name: &SecretName) -> Result<bool, PersonError
     Ok(under(conn, name)?.is_some_and(|it| !it.is_removed))
 }
 
-/// Whether there are `SECRETS_MAX` values without one of `name`.
-pub fn is_full(conn: &Connection, name: &SecretName) -> Result<bool, PersonError> {
-    let name = entry_of(name);
-    of_the_lock(conn, |lock| {
-        let all = lock.all(conn)?;
-        let others = all.iter().filter(|one| one.version.name != name);
-        let values = others.filter(|one| one.stands.what == What::Value);
-        Ok(values.count() >= SECRETS_MAX)
-    })
+/// The names of all that is kept, those held longest first.
+pub fn names(conn: &Connection, own: &[u8; 32]) -> Result<Vec<SecretName>, PersonError> {
+    let seen = seen(conn, own)?;
+    let names = seen.iter().flat_map(Seen::values).map(|(name, ..)| name);
+    Ok(names.collect())
+}
+
+// ── A name that was a vault's here ───────────────────────────────────
+
+/// Whether the value of `name` waits for a person's yes: the name last ran here as a vault's, or
+/// was added as one, and has a kept value now (decision 2026-12-22 (secrets), rule 8). Else a
+/// thief who has a stolen opener would have each program of the person's get his value, with one
+/// line that says so.
+pub fn waits(conn: &Connection, name: &SecretName) -> Result<bool, PersonError> {
+    let here = names_kept::here(conn, name)?;
+    Ok(here.is_some_and(|here| here.entry != names_kept::KEPT_ITSELF))
+}
+
+/// A person says yes on this device to the value that Cordelia keeps under `name`, which they
+/// were shown by the hash of its record.
+pub fn accept(conn: &Connection, name: &SecretName, shown: &[u8; 32]) -> Result<Done, PersonError> {
+    let is_shown = under(conn, name)?.and_then(|it| it.shown()) == Some(*shown);
+    if !is_shown || !waits(conn, name)? {
+        return Ok(Done::NotAsShown);
+    }
+    is_the_yes(conn, name)?;
+    Ok(Done::Yes)
+}
+
+/// From here on the name stands for the value that Cordelia keeps, on this device. So it waits
+/// for a yes where it comes to point to a vault.
+fn is_the_yes(conn: &Connection, name: &SecretName) -> Result<(), PersonError> {
+    Ok(names_kept::stands_for(
+        conn,
+        name,
+        names_kept::KEPT_ITSELF,
+        false,
+    )?)
 }
 
 // ── A value that is set, or taken away ───────────────────────────────
@@ -293,55 +454,97 @@ pub async fn held(
 ) -> Result<HttpResponse, ApiError> {
     refuse_while_held(&req, &state)?;
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
-    let own = state.identity.public_key();
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let device = |whose: &[u8; 32]| -> Result<Json, ApiError> {
-        let is_another = *whose != own;
-        let named = is_another.then(|| look::device_shown(&db, whose));
-        Ok(json!(
-            named.transpose().map_err(refused)?.map(|it| it.named())
-        ))
+    let seen = seen(&db, &state.identity.public_key()).map_err(refused)?;
+    let under = seen.as_ref().and_then(|seen| seen.under(&name));
+    let value = match &seen {
+        Some(seen) => value_shown(&db, seen, &name)?,
+        None => Json::Null,
     };
-    let (stands, opener) = match here(&db, &own).map_err(refused)? {
-        Here::IsNotSetUp => ("is_not_set_up", Json::Null),
-        Here::HasNoPlace => ("has_no_place", Json::Null),
-        Here::Opens(it) => {
-            let mut openers = Vec::new();
-            for (named, whose) in &it.openers {
-                let mut opener = as_json(named);
-                // The phrase is no device, and is asked for no name.
-                if *whose != it.follows {
-                    opener["device"] = json!({ "named": device(whose)? });
-                }
-                openers.push(opener);
-            }
-            let opener = json!({
-                "block": BASE64.encode(&it.block), "phrase": hex::encode(it.follows),
-                "openers": openers,
-            });
-            ("opens", opener)
-        }
-    };
-    let under = under(&db, &name).map_err(refused)?;
-    let value = under.filter(|it| !it.is_removed || it.is_of_a_later_version);
-    let value = value.map(|it| -> Result<Json, ApiError> {
-        Ok(json!({
-            "hash": hex::encode(it.hash), "date": it.date, "set_by": device(&it.set_by)?,
-            "newer": it.is_of_a_later_version,
-        }))
-    });
     let reference = secret_names::of(&db, &name).map_err(refused)?;
     let reference = reference.map(|it| shown(&state, &db, &it)).transpose()?;
     let now = state.sync_control.checked_now();
     let date = now.and_then(|now| u64::try_from(now).ok());
     let after = under.map_or(0, |it| it.date.saturating_add(1));
-    Ok(HttpResponse::Ok().json(json!({
-        "stands": stands, "opener": opener, "value": value.transpose()?,
-        "reference": reference, "is_full": is_full(&db, &name).map_err(refused)?,
-        "date": date.map(|now| now.max(after)),
-        "looked_for": state.secrets.leaks.looks_for().contains(&Whose::Secret(name)),
-        "sync": secret_names::sync(&db).map_err(refused)?,
-    })))
+    let mut answer = stands(&db, seen.as_ref())?;
+    answer["value"] = value;
+    answer["reference"] = json!(reference);
+    answer["is_full"] = seen.is_some_and(|seen| seen.is_full(&name)).into();
+    answer["date"] = json!(date.map(|now| now.max(after)));
+    answer["looked_for"] = {
+        let whose = Whose::Secret(name);
+        state.secrets.leaks.looks_for().contains(&whose).into()
+    };
+    answer["sync"] = secret_names::sync(&db).map_err(refused)?.into();
+    Ok(HttpResponse::Ok().json(answer))
+}
+
+/// How this device stands, as a command reads it: `stands`, and `opener` where it opens.
+pub(crate) fn stands(conn: &Connection, seen: Option<&Seen>) -> Result<Json, ApiError> {
+    let it = match seen.map_or(Here::IsNotSetUp, Seen::here) {
+        Here::IsNotSetUp => return Ok(json!({ "stands": "is_not_set_up", "opener": null })),
+        Here::HasNoPlace => return Ok(json!({ "stands": "has_no_place", "opener": null })),
+        Here::Opens(it) => it,
+    };
+    let mut openers = Vec::new();
+    for (named, whose) in &it.openers {
+        let mut opener = as_json(named);
+        // The phrase is no device, and is asked for no name.
+        if *whose != it.follows {
+            let of = seen.map(|seen| seen.setter(whose));
+            opener["device"] = of.map(|of| who(conn, of)).transpose()?.into();
+        }
+        openers.push(opener);
+    }
+    Ok(json!({ "stands": "opens", "opener": {
+        "block": BASE64.encode(&it.block), "phrase": hex::encode(it.follows), "openers": openers,
+    } }))
+}
+
+/// The value under `name` as a command shows it: `null` where Cordelia keeps none. A newer
+/// version's removal of one is shown too, since no command of this version writes over it.
+///
+/// `waits` is there where the name was a vault's here, and a person has not said yes to the
+/// value: with the place that it had.
+pub(crate) fn value_shown(
+    conn: &Connection,
+    seen: &Seen,
+    name: &SecretName,
+) -> Result<Json, ApiError> {
+    let under = seen.under(name);
+    let Some(it) = under.filter(|it| !it.is_removed || it.is_of_a_later_version) else {
+        return Ok(Json::Null);
+    };
+    let mut shown = json!({
+        "hash": hex::encode(it.hash), "date": it.date, "set_by": who(conn, seen.setter(&it.set_by))?,
+        "newer": it.is_of_a_later_version,
+    });
+    if waits(conn, name).map_err(refused)? {
+        let here = names_kept::here(conn, name).map_err(PersonError::from);
+        let was = here.map_err(refused)?.map(|here| Points::read(&here.entry));
+        shown["waits"] = match was {
+            Some(Ok(Points::Vault(at))) => json!({ "at": Parts::of(&at) }),
+            _ => json!({}),
+        };
+    }
+    Ok(shown)
+}
+
+/// Who set a value, in words: `null` for this device. `named` has the words of the device's key,
+/// and `label` the name that the person gave it. `removed` is there for one that counts no more.
+pub(crate) fn who(conn: &Connection, setter: Setter) -> Result<Json, ApiError> {
+    let (key, is_removed) = match setter {
+        Setter::ThisDevice => return Ok(Json::Null),
+        Setter::ThePhrase => return Ok(json!({ "named": "your recovery phrase", "label": "" })),
+        Setter::Another(key) => (key, false),
+        Setter::Removed(key) => (key, true),
+    };
+    let shown = look::device_shown(conn, &key).map_err(refused)?;
+    let mut who = json!({ "named": shown.named(), "label": shown.label });
+    if is_removed {
+        who["removed"] = true.into();
+    }
+    Ok(who)
 }
 
 /// A record of a value, or that a name was removed, in the place of what the person was shown.
@@ -417,6 +620,8 @@ pub async fn set(
     }
     asked.value.changes(&state, &all, &name, Change::Sets)?;
     known(&state, &all, &asked.rows)?;
+    // A `set` here is the person's yes to it, where the name was a vault's.
+    is_the_yes(&all, &name).map_err(refused)?;
     let whose = Whose::Secret(name);
     state.secrets.leaks.is_kept(&all, &whose)?;
     if asked.value.shown.is_some() {

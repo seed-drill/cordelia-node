@@ -33,6 +33,9 @@ pub enum Refusal {
     /// The name stands for another place than when it last ran or was added
     /// here, and no person has said yes to that (rule 8).
     PointsElsewhere(SecretName),
+    /// Cordelia keeps the value of the name itself now. It was a vault's when it last ran
+    /// or was added here, and no person has said yes to that (rule 8).
+    IsKeptNow(SecretName),
     /// A `--env` is not a variable, `=` and a secret's name.
     NotAPair,
     /// Two `--env` name this variable.
@@ -190,9 +193,9 @@ impl fmt::Display for Refusal {
             ),
             Self::NoSuchSecret(name) => write!(
                 f,
-                "No secret has the name {name}. A person can add it at a terminal, with this \
-                 command:\n  cordelia secret add {name} --vault <vault> --path <path> --field \
-                 <field>"
+                "No secret has the name {name}. A person can set it at a terminal:\n  cordelia \
+                 secret set {name}\nIf its value is in a vault:\n  cordelia secret add {name} \
+                 --vault <vault> --path <path> --field <field>"
             ),
             Self::NeedsANewerVersion(name) => write!(
                 f,
@@ -209,6 +212,12 @@ impl fmt::Display for Refusal {
                 "The secret {name} points to another place than when this device last used it. So \
                  Cordelia started nothing. A person can look at both places at a terminal, and \
                  say yes to the new one:\n  cordelia secret accept {name}"
+            ),
+            Self::IsKeptNow(name) => write!(
+                f,
+                "The secret {name} was in a vault when this device last used it. Cordelia keeps a \
+                 value under that name itself now, so it started nothing. A person can look at \
+                 both at a terminal, and say yes to the new one:\n  cordelia secret accept {name}"
             ),
             Self::NotAPair => write!(
                 f,

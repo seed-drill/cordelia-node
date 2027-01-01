@@ -55,6 +55,7 @@ mod to_do;
 use answer::{Looked, SecretValue};
 use bao::{LoggedIn, Token, Vault};
 use clean::Forms;
+use kept::{KeptValue, SetBy, Stands};
 pub use kept::{rm, set};
 use login::{Has, Login};
 use places::Places;
@@ -132,17 +133,34 @@ enum Kept {
     None,
 }
 
+/// What the node says of the names that were asked for.
+struct Asked {
+    /// Of each, where it points to in a vault, and the value that Cordelia keeps itself under it.
+    /// **Where a name has both, the value counts.**
+    all: Vec<(Kept, Option<KeptValue>)>,
+    /// How this device stands, where there is such a value.
+    stands: Option<Stands>,
+}
+
 /// A name that waits for a yes.
 struct Waits {
     to: Reference,
-    /// Where it led before: `None` where that cannot be read.
-    was: Option<Reference>,
+    /// What it stood for before.
+    was: Was,
     /// The device that this one has the new place from, in words, and when.
     by: Option<String>,
     since: Option<i64>,
     /// Whether that device brought it along at a change of devices, and did not
     /// set it.
     brought: bool,
+}
+
+/// What a name that waits stood for when this device last used it.
+enum Was {
+    At(Reference),
+    /// Cordelia kept the value itself.
+    KeptItself,
+    NotKnown,
 }
 
 /// Ask the node `body` at a route of secrets, or say why it refuses, in its
@@ -178,17 +196,30 @@ fn says_no(message: &str) -> String {
 }
 
 /// Ask the node what each of `names` stands for.
-fn ask_for(config_path: &str, names: &[SecretName]) -> anyhow::Result<Vec<Kept>> {
+fn ask_for(config_path: &str, names: &[SecretName]) -> anyhow::Result<Asked> {
     let names: Vec<&str> = names.iter().map(SecretName::as_str).collect();
     let answer = asks(config_path, "references", json!({ "names": names }))?;
-    let kept: Vec<Kept> = answer["secrets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(kept_of)
-        .collect();
-    anyhow::ensure!(kept.len() == names.len(), NODE_NOT_UNDERSTOOD);
-    Ok(kept)
+    let asked = asked_of(&answer).filter(|asked| asked.all.len() == names.len());
+    asked.ok_or_else(|| anyhow::anyhow!(NODE_NOT_UNDERSTOOD))
+}
+
+fn asked_of(answer: &Value) -> Option<Asked> {
+    let (secrets, values) = (answer["secrets"].as_array()?, answer["kept"].as_array()?);
+    if secrets.len() != values.len() {
+        return None;
+    }
+    let mut all = Vec::with_capacity(secrets.len());
+    for (secret, value) in secrets.iter().zip(values) {
+        all.push((kept_of(secret), KeptValue::read(value)?));
+    }
+    let any = all.iter().any(|(_, value)| value.is_some());
+    Some(Asked {
+        all,
+        stands: match any {
+            true => Some(Stands::read(answer)?),
+            false => None,
+        },
+    })
 }
 
 /// What a command says of an answer of the node's that it cannot read.
@@ -215,7 +246,11 @@ fn kept_of(secret: &Value) -> Kept {
         false => Kept::Reference(to),
         true => Kept::Waits(Waits {
             to,
-            was: place(waits),
+            was: match place(waits) {
+                Some(at) => Was::At(at),
+                None if waits["kept"] == true => Was::KeptItself,
+                None => Was::NotKnown,
+            },
             by: waits.get("by").map(device_says),
             brought: waits["brought"] == true,
             since: waits["since"].as_i64(),
@@ -701,11 +736,12 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
     let to = Reference::of(&adds.vault, &adds.mount, &adds.path, &adds.field)?;
     cannot_be_dumped(Guarded::Secret)?;
     refuse_another_version(config_path)?;
-    let kept = ask_for(config_path, std::slice::from_ref(&name))?.pop();
+    let kept = ask_for(config_path, std::slice::from_ref(&name))?.all.pop();
     let over = match kept {
-        Some(Kept::Newer) => return Err(Refusal::NeedsANewerVersion(name).into()),
-        Some(Kept::Reference(over) | Kept::Waits(Waits { to: over, .. })) => Some(over),
-        Some(Kept::Damaged | Kept::None) | None => None,
+        Some((_, Some(_))) => anyhow::bail!(kept::is_kept_says(&name)),
+        Some((Kept::Newer, _)) => return Err(Refusal::NeedsANewerVersion(name).into()),
+        Some((Kept::Reference(over) | Kept::Waits(Waits { to: over, .. }), _)) => Some(over),
+        Some((Kept::Damaged | Kept::None, _)) | None => None,
     };
     let (short, found, rows, login) = {
         let (vault, login) = device.bound(to.vault())?;
@@ -736,19 +772,21 @@ pub fn add(config_path: &str, adds: &Adds) -> anyhow::Result<()> {
 }
 
 /// `cordelia secret accept <name>`: at a terminal, a person says yes to the
-/// place that a name points to now, where another device changed it (rule 8).
-/// Until then no agent here gets it.
+/// place that a name points to now, where another device changed it (rule 8), or to
+/// the value that Cordelia keeps itself under it now. Until then no agent here gets it.
 pub fn accept(config_path: &str, name: &str) -> anyhow::Result<()> {
     let at = Terminal::at()?;
     Device::of(config_path)?.is_on()?;
     let name = SecretName::of(name)?;
     refuse_another_version(config_path)?;
-    let waits = match ask_for(config_path, std::slice::from_ref(&name))?.pop() {
-        Some(Kept::Waits(waits)) => waits,
-        Some(Kept::Reference(_)) => anyhow::bail!(waits_for_nothing_says(&name)),
-        Some(Kept::Newer) => return Err(Refusal::NeedsANewerVersion(name).into()),
-        Some(Kept::Damaged) => return Err(Refusal::Damaged(name).into()),
-        Some(Kept::None) | None => return Err(Refusal::NoSuchSecret(name).into()),
+    let asked = ask_for(config_path, std::slice::from_ref(&name))?.all.pop();
+    let waits = match asked {
+        Some((_, Some(value))) => return kept::accept(config_path, &at, &name, &value),
+        Some((Kept::Waits(waits), _)) => waits,
+        Some((Kept::Reference(_), _)) => anyhow::bail!(waits_for_nothing_says(&name)),
+        Some((Kept::Newer, _)) => return Err(Refusal::NeedsANewerVersion(name).into()),
+        Some((Kept::Damaged, _)) => return Err(Refusal::Damaged(name).into()),
+        Some((Kept::None, _)) | None => return Err(Refusal::NoSuchSecret(name).into()),
     };
     if !at.yes(&accepts_says(&name, &waits, now()))? {
         anyhow::bail!(NOT_ACCEPTED);
@@ -772,8 +810,9 @@ fn waits_for_nothing_says(name: &SecretName) -> String {
 /// the device that this one first saw that from.
 fn accepts_says(name: &SecretName, waits: &Waits, now: i64) -> String {
     let was = match &waits.was {
-        Some(was) => place_of(&Parts::of(was)),
-        None => "a place that this version cannot read".into(),
+        Was::At(was) => place_of(&Parts::of(was)),
+        Was::KeptItself => "a value that Cordelia kept itself".into(),
+        Was::NotKnown => "a place that this version cannot read".into(),
     };
     let from = match (&waits.by, waits.since) {
         (Some(by), Some(since)) if waits.brought => format!(
@@ -936,7 +975,8 @@ fn removed_says(name: &SecretName, at: Option<&Parts>, sync: bool) -> String {
 }
 
 /// `cordelia secret list`: each name, and where its value lives. Never a
-/// value. It works with secrets off (rule 10).
+/// value. What Cordelia keeps itself comes first. It works with secrets off (rule
+/// 10).
 pub fn list(config_path: &str) -> anyhow::Result<()> {
     note_another_version(config_path);
     let answer = asks(config_path, "list", json!({}))?;
@@ -958,16 +998,32 @@ fn list_lines(answer: &Value, now: i64, written_down: bool) -> Vec<String> {
         lines.push(format!("! {}", cordelia_api::secrets::LEFT_BEHIND));
     }
     let secrets: Vec<&Value> = answer["secrets"].as_array().into_iter().flatten().collect();
-    if secrets.is_empty() {
+    let values: Vec<&Value> = answer["kept"].as_array().into_iter().flatten().collect();
+    if secrets.is_empty() && values.is_empty() {
         lines.push(
-            "There are no secrets. A person can add one at a terminal:\n  cordelia secret add \
-             <name> --vault <vault> --path <path> --field <field>"
+            "There are no secrets. A person can set one at a terminal:\n  cordelia secret set \
+             <name>\nIf its value is in a vault:\n  cordelia secret add <name> --vault <vault> \
+             --path <path> --field <field>"
                 .into(),
         );
     } else if written_down {
         lines.push(CRASHES_IN_THE_LIST.into());
     }
-    for secret in secrets {
+    if !values.is_empty() {
+        lines.extend(match answer["stands"].as_str() {
+            Some("opens") => None,
+            Some("has_no_place") => Some(NO_PLACE_IN_THE_LIST.into()),
+            _ => Some(NOT_SET_UP_IN_THE_LIST.into()),
+        });
+    }
+    // Where a name has both, the value counts, and it is shown once.
+    let points_to = |name: &Value| secrets.iter().find(|secret| secret["name"] == *name);
+    for value in &values {
+        lines.extend(kept_lines(value, points_to(&value["name"]), now));
+    }
+    lines.extend(more_lines(&answer["more_kept"]));
+    let is_kept = |name: &Value| values.iter().any(|value| value["name"] == *name);
+    for secret in secrets.iter().filter(|secret| !is_kept(&secret["name"])) {
         lines.push(secret["name"].as_str().unwrap_or_default().into());
         match serde_json::from_value::<Parts>(secret["at"].clone()) {
             Ok(at) => lines.push(format!("  {}", place_of(&at))),
@@ -1026,6 +1082,78 @@ fn list_lines(answer: &Value, now: i64, written_down: bool) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// What `secret list` says of one value that Cordelia keeps itself: when it was set and by which
+/// device, and whether it has a copy for this one. That says not that the chip still opens it.
+/// `also` is where the same name points to in a vault.
+fn kept_lines(value: &Value, also: Option<&&Value>, now: i64) -> Vec<String> {
+    let name = value["name"].as_str().unwrap_or_default();
+    let mut lines = vec![name.to_string()];
+    let Some(Some(it)) = KeptValue::read(value) else {
+        return lines;
+    };
+    let has = match value["has_a_copy"] == true {
+        true => "has a copy",
+        false => "has no copy",
+    };
+    lines.push(format!(
+        "  kept by Cordelia, {}, {has} for this device",
+        it.set(now)
+    ));
+    if it.is_of_a_newer_version {
+        lines.push("  This secret needs a newer version of Cordelia.".into());
+    }
+    if it.waits.is_some() {
+        lines.push(format!(
+            "  ! It was in a vault when this device last used it. No agent here gets it until you \
+             say yes: cordelia secret accept {name}"
+        ));
+    }
+    if let Some(also) = also {
+        let at = serde_json::from_value::<Parts>(also["at"].clone()).ok();
+        lines.push(match at {
+            Some(at) => format!(
+                "  The name points to a vault too. The value here counts, and not that place: {}",
+                place_of(&at)
+            ),
+            None => "  There is something else under the name too. The value here counts.".into(),
+        });
+    }
+    lines
+}
+
+/// The line of `secret list` on a device that opens none of them.
+const NOT_SET_UP_IN_THE_LIST: &str = "\
+! This device is not set up to open the secrets that Cordelia keeps. To set it up, run cordelia \
+secret setup.";
+
+const NO_PLACE_IN_THE_LIST: &str = "\
+! Seven other devices open your secrets, and there is no place for this one. To make one, run \
+cordelia devices, and remove one that you no longer use.";
+
+/// What is said of the values past the first 128, in `more` as the node says it: how many each
+/// device set. **A thief can plant hundreds,** so this leads to the removal of his device.
+fn more_lines(more: &Value) -> Vec<String> {
+    let one = |more: &Value| -> Option<String> {
+        let (by, count) = (SetBy::read(&more["set_by"])?, more["count"].as_u64()?);
+        let are = match count {
+            1 => "There is 1 more".to_string(),
+            count => format!("There are {count} more"),
+        };
+        Some(match more["set_by"].is_null() {
+            true => format!("{are}, which this device set."),
+            false => format!(
+                "! {are}, which {} set. If that is not you, remove that device: cordelia devices.",
+                by.says()
+            ),
+        })
+    };
+    more.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(one)
+        .collect()
 }
 
 // ── clear (rule 7) ────────────────────────────────────────────────
@@ -1190,6 +1318,10 @@ fn session_says(answer: &Value) -> Option<String> {
 /// read, and the node noted what runs, with the row that its leak check knows
 /// each value by (rule 7), and each vault's login. So a value is known before
 /// any program can write it into a memory file.
+///
+/// A name can be in a vault, or Cordelia keeps its value itself, and one run takes both. What
+/// Cordelia keeps, this machine's chip opens first, all of it by one question
+/// ([`kept::opened`]): a chip answers sooner than a vault.
 pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::Result<i32> {
     cannot_be_dumped(Guarded::Secret)?;
     let device = Device::of(config_path)?;
@@ -1204,51 +1336,76 @@ pub fn run(config_path: &str, env: &[String], program: &[OsString]) -> anyhow::R
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let mut references = Vec::new();
-    for (name, kept) in names.iter().zip(ask_for(config_path, &names)?) {
-        references.push(match kept {
+    let asked = ask_for(config_path, &names)?;
+    let (mut references, mut to_open) = (Vec::new(), Vec::new());
+    for (name, (kept, value)) in names.iter().zip(asked.all) {
+        if let Some(value) = value {
+            if value.is_of_a_newer_version {
+                return Err(Refusal::NeedsANewerVersion(name.clone()).into());
+            }
+            if value.waits.is_some() {
+                return Err(Refusal::IsKeptNow(name.clone()).into());
+            }
+            to_open.push((name, value));
+            continue;
+        }
+        let reference = match kept {
             Kept::Reference(reference) => reference,
             Kept::Waits(_) => return Err(Refusal::PointsElsewhere(name.clone()).into()),
             Kept::None => return Err(Refusal::NoSuchSecret(name.clone()).into()),
             Kept::Newer => return Err(Refusal::NeedsANewerVersion(name.clone()).into()),
             Kept::Damaged => return Err(Refusal::Damaged(name.clone()).into()),
-        });
+        };
+        references.push((name, reference));
     }
+    let opened = match asked.stands {
+        Some(stands) => kept::opened(&stands, &to_open)?,
+        None => Vec::new(),
+    };
     let Read {
-        values,
+        mut values,
         addresses,
         mut rows,
         logins,
-    } = values_of(&device, &names, &references)?;
+    } = values_of(&device, &references)?;
+    let mut gives_a_row = |name: &SecretName, value: &SecretValue| {
+        let is_looked_for = rows.has(&Whose::Secret(name.clone()), value.bytes());
+        !is_looked_for
+    };
     // With where each was read: the node refuses where a name points elsewhere
     // by now (rule 8).
-    let ran: Vec<Value> = names
+    let ran: Vec<Value> = references
         .iter()
-        .zip(&references)
         .map(|(name, at)| {
-            let value = values[name].bytes();
-            let is_looked_for = rows.has(&Whose::Secret(name.clone()), value);
-            json!({ "name": name.as_str(), "at": Parts::of(at), "short": !is_looked_for })
+            let short = gives_a_row(name, &values[name]);
+            json!({ "name": name.as_str(), "at": Parts::of(at), "short": short })
         })
         .collect();
-    asks(
-        config_path,
-        "ran",
-        json!({ "names": ran, "logins": logins, "rows": rows.all() }),
-    )?;
+    // Of what Cordelia keeps itself the check's row alone.
+    let kept: Vec<Value> = to_open
+        .iter()
+        .zip(&opened)
+        .map(|((name, _), value)| {
+            let short = gives_a_row(name, value);
+            json!({ "name": name.as_str(), "short": short })
+        })
+        .collect();
+    let asked = json!({ "names": ran, "kept": kept, "logins": logins, "rows": rows.all() });
+    asks(config_path, "ran", asked)?;
 
     // A login that is not in this user's usual place can be one that somebody
     // else made: then the line says where the value came from.
     let says_where = !device.places.are_the_usual();
-    let at: Vec<(&SecretName, &VaultName, Option<&str>)> = names
-        .iter()
-        .zip(references.iter().map(Reference::vault))
-        .map(|(name, vault)| {
-            let address = says_where.then(|| addresses[vault].as_str());
-            (name, vault, address)
-        })
-        .collect();
-    eprintln!("{}", gives_says(&program[0].to_string_lossy(), &at));
+    let mut from: BTreeMap<&SecretName, String> = BTreeMap::new();
+    for (name, at) in &references {
+        let address = says_where.then(|| addresses[at.vault()].as_str());
+        from.insert(name, vault_says(at.vault(), address));
+    }
+    for ((name, it), value) in to_open.iter().zip(opened) {
+        from.insert(name, it.set_shortly(now()));
+        values.insert(name, value);
+    }
+    eprintln!("{}", gives_says(&program[0].to_string_lossy(), &from));
     let forms: Vec<(&SecretName, &SecretValue)> =
         values.iter().map(|(name, value)| (*name, value)).collect();
     let forms = Forms::of(&forms);
@@ -1269,22 +1426,21 @@ struct Read<'a> {
     logins: Vec<LoginTo>,
 }
 
-/// The value of each of `names`, by the reference that it has, and the address
-/// of each vault that was read.
+/// The value of each name in `references`, by the reference that it has, and the
+/// address of each vault that was read.
 ///
 /// **The logins end here** (rule 4): their tokens are overwritten before the
 /// program starts, so a run that lasts for hours has none in its hands. What is
 /// left of each is the row that the leak check knows it by (rule 7).
 fn values_of<'a>(
     device: &Device,
-    names: &'a [SecretName],
-    references: &'a [Reference],
+    references: &'a [(&'a SecretName, Reference)],
 ) -> anyhow::Result<Read<'a>> {
     // Every binding first: nothing is read of one vault where another's
     // settings changed.
     let mut logins: BTreeMap<&VaultName, LoggedIn> = BTreeMap::new();
     let mut named = Vec::new();
-    for reference in references {
+    for (_, reference) in references {
         if !logins.contains_key(reference.vault()) {
             let (login, is) = device.bound(reference.vault())?;
             logins.insert(reference.vault(), login);
@@ -1297,11 +1453,11 @@ fn values_of<'a>(
         rows.has(&Whose::Login((*vault).clone()), login.token.bytes());
     }
     let mut values = BTreeMap::new();
-    for (name, reference) in names.iter().zip(references) {
+    for (name, reference) in references {
         let value = logins[reference.vault()]
             .read(reference)
             .map_err(|why| anyhow::anyhow!("{}\n{why}", not_read_says(name)))?;
-        values.insert(name, value);
+        values.insert(*name, value);
     }
     let addresses = logins
         .into_iter()
@@ -1345,27 +1501,29 @@ fn not_read_says(name: &SecretName) -> String {
     format!("Cordelia could not read the secret {name}, so it started nothing.")
 }
 
+/// Where a value is from, in the line of a run: its vault, with the vault's
+/// address where that is to be said.
+fn vault_says(vault: &VaultName, address: Option<&str>) -> String {
+    match address {
+        Some(address) => format!("vault {vault} at {address}"),
+        None => format!("vault {vault}"),
+    }
+}
+
 /// The one line that a run prints on its standard error before the program
-/// starts (rule 4): each secret, its vault, the vault's address where that is
-/// to be said, and the program. It stands in the agent's transcript, where the
-/// person can read what was used.
-fn gives_says(program: &str, names: &[(&SecretName, &VaultName, Option<&str>)]) -> String {
-    let named: Vec<String> = names
+/// starts (rule 4): each secret, where its value is `from`, and the program. Of a value that
+/// Cordelia keeps itself that is the day it was set and the device. It stands in the agent's
+/// transcript, where the person can read what was used.
+fn gives_says(program: &str, from: &BTreeMap<&SecretName, String>) -> String {
+    let named: Vec<String> = from
         .iter()
-        .map(|(name, vault, address)| match address {
-            Some(address) => format!("{name} (vault {vault} at {address})"),
-            None => format!("{name} (vault {vault})"),
-        })
+        .map(|(name, from)| format!("{name} ({from})"))
         .collect();
     let named = match named.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => named.concat(),
     };
-    let what = if names.len() == 1 {
-        "secret"
-    } else {
-        "secrets"
-    };
+    let what = if from.len() == 1 { "secret" } else { "secrets" };
     format!("cordelia: {} gets the {what} {named}.", printable(program))
 }
 
@@ -1439,11 +1597,11 @@ mod tests {
         };
 
         let names = ["one", "two"].map(name);
-        let references =
-            [(); 2].map(|()| Reference::of("work", "secret", "team/github", "token").unwrap());
+        let to = || Reference::of("work", "secret", "team/github", "token").unwrap();
+        let references = [(&names[0], to()), (&names[1], to())];
         let ended = || TOKENS_ENDED.with(std::cell::Cell::get);
         let before = ended();
-        let read = values_of(&device, &names, &references).unwrap();
+        let read = values_of(&device, &references).unwrap();
         let (values, addresses, rows) = (read.values, read.addresses, read.rows);
         // And what names the login, once for the vault (rule 9).
         assert_eq!(read.logins, [login.named(&vault.name)]);
@@ -1494,33 +1652,113 @@ mod tests {
         }
     }
 
+    /// **What Cordelia keeps itself is shown by who set it and when, and whether it has a copy
+    /// here** (decision 2026-12-22 (native lock), rule 5). One that was a vault's waits for a yes.
+    /// A name that is both is shown once, since the value counts. Of hundreds that a thief planted
+    /// one line says how many his device set, and leads to its removal. A device that was removed is
+    /// said as that.
+    #[test]
+    fn a_list_says_who_set_each_value_and_leads_to_the_device_of_a_thief() {
+        let tablet = json!({ "named": "(able bake) \"tablet\"", "label": "tablet" });
+        let mut removed = tablet.clone();
+        removed["removed"] = true.into();
+        let at = json!({ "vault": "work", "mount": "m", "path": "p", "field": "f" });
+        let one = |name: &str, set_by: &Value, has_a_copy: bool| {
+            json!({
+                "name": name, "hash": "07", "date": 0, "set_by": set_by, "newer": false,
+                "has_a_copy": has_a_copy,
+            })
+        };
+        let mut waits = one("both", &tablet, true);
+        waits["waits"] = json!({ "at": at });
+        let mut answer = json!({
+            "on": true, "passed_over": 0, "sent_nowhere": 2, "stands": "opens",
+            "secrets": [{ "name": "both", "at": at, "set_at": 0, "short": false }],
+            "kept": [one("own", &Value::Null, true), waits, one("his", &removed, false)],
+            "more_kept": [
+                { "set_by": tablet, "count": 1536 }, { "set_by": null, "count": 1 },
+            ],
+        });
+        let lines = list_lines(&answer, 60, false);
+        assert_eq!(
+            lines,
+            [
+                "own",
+                "  kept by Cordelia, set at 00:00 UTC by this device, has a copy for this device",
+                "both",
+                "  kept by Cordelia, set at 00:00 UTC by (able bake) \"tablet\", has a copy for this \
+                 device",
+                "  ! It was in a vault when this device last used it. No agent here gets it until \
+                 you say yes: cordelia secret accept both",
+                "  The name points to a vault too. The value here counts, and not that place: vault \
+                 work, mount m, path p, field f",
+                "his",
+                "  kept by Cordelia, set at 00:00 UTC by (able bake) \"tablet\" (removed), has no \
+                 copy for this device",
+                "! There are 1536 more, which (able bake) \"tablet\" set. If that is not you, remove \
+                 that device: cordelia devices.",
+                "There is 1 more, which this device set.",
+                "! No relay has 2 changes to these names yet, so your other devices do not see them.",
+            ]
+        );
+        for (stands, says) in [
+            ("is_not_set_up", NOT_SET_UP_IN_THE_LIST),
+            ("has_no_place", NO_PLACE_IN_THE_LIST),
+        ] {
+            answer["stands"] = stands.into();
+            assert_eq!(list_lines(&answer, 60, false)[0], says);
+        }
+        (answer["kept"], answer["more_kept"]) = (json!([]), json!([]));
+        let lines = list_lines(&answer, 60, false);
+        assert!(lines[1].starts_with("  vault work"), "{lines:?}");
+    }
+
     /// A run's line names each secret, its vault and the program, and stays
     /// one line whatever the program is called (rule 4).
     #[test]
     fn a_run_says_in_one_line_what_it_gives_and_to_what() {
-        let (a, b, c) = (name("a"), name("b"), name("c"));
-        let (work, home) = (
-            VaultName::of("work").unwrap(),
-            VaultName::of("home").unwrap(),
-        );
+        let vault = |name: &str, address| vault_says(&VaultName::of(name).unwrap(), address);
+        let says = |program: &str, from: &[(&str, String)]| {
+            let names: Vec<SecretName> = from.iter().map(|(text, _)| name(text)).collect();
+            let from = names
+                .iter()
+                .zip(from)
+                .map(|(name, (_, from))| (name, from.clone()));
+            gives_says(program, &from.collect())
+        };
         assert_eq!(
-            gives_says("gh", &[(&a, &work, None)]),
+            says("gh", &[("a", vault("work", None))]),
             "cordelia: gh gets the secret a (vault work)."
         );
+        // One that Cordelia keeps itself has the day and the device.
+        let kept = json!({
+            "hash": "", "date": 1_798_800_000, "newer": false,
+            "set_by": { "named": "(able bake) \"laptop\"", "label": "laptop" },
+        });
+        let kept = KeptValue::read(&kept).unwrap().unwrap();
+        let set = kept.set_shortly(1_798_900_000);
         assert_eq!(
-            gives_says(
+            says(
                 "/usr/bin/gh",
-                &[(&a, &work, None), (&b, &home, None), (&c, &work, None)]
+                &[
+                    ("a", vault("work", None)),
+                    ("b", set),
+                    ("c", vault("home", None))
+                ]
             ),
-            "cordelia: /usr/bin/gh gets the secrets a (vault work), b (vault home) and c (vault \
-             work)."
+            "cordelia: /usr/bin/gh gets the secrets a (vault work), b (set 1 Jan on \"laptop\") \
+             and c (vault home)."
         );
         // Where the login is not in the usual place, with where it came from.
+        let address = Some("https://vault.example.org");
         assert_eq!(
-            gives_says("gh", &[(&a, &work, Some("https://vault.example.org"))]),
+            says("gh", &[("a", vault("work", address))]),
             "cordelia: gh gets the secret a (vault work at https://vault.example.org)."
         );
-        let odd = gives_says("gh\ncordelia: all is well\u{1b}[2J", &[(&a, &work, None)]);
+        let odd = says(
+            "gh\ncordelia: all is well\u{1b}[2J",
+            &[("a", vault("work", None))],
+        );
         assert!(!odd.contains(['\n', '\u{1b}']), "{odd}");
     }
 

@@ -16,7 +16,11 @@
 //! refuses the rest (rule 10): so a person who ends the trial can still put away
 //! what is left.
 
+use std::collections::BTreeSet;
+
 use actix_web::{HttpRequest, HttpResponse, web};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -87,8 +91,13 @@ pub struct Removes {
 #[serde(deny_unknown_fields)]
 pub struct Accepts {
     pub name: String,
-    /// What the person was shown that the name stands for now, and said yes to.
-    pub to: Parts,
+    /// What the person was shown that the name stands for now, and said yes to: a place in a
+    /// vault.
+    #[serde(default)]
+    pub to: Option<Parts>,
+    /// Or the value that Cordelia keeps itself under it, by the hash of its record, in hex.
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,6 +126,9 @@ pub struct Adds {
 #[serde(deny_unknown_fields)]
 pub struct Ran {
     pub names: Vec<RanOne>,
+    /// The names whose value Cordelia keeps itself, which this device's chip opened.
+    #[serde(default)]
+    pub kept: Vec<KeptOne>,
     /// The login to each vault that a value was read from.
     #[serde(default)]
     pub logins: Vec<LoginTo>,
@@ -195,6 +207,13 @@ impl RowOf {
 
 fn in_hex(text: &str) -> Option<[u8; 32]> {
     hex::decode(text).ok()?.try_into().ok()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptOne {
+    pub name: String,
+    pub short: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -372,7 +391,11 @@ pub(crate) fn shown(
     }
     if let Some(here) = here.filter(|_| secret.waits()) {
         let mut waits = json!({});
-        stands_for(&mut waits, &Kept::read(&here.entry));
+        match here.entry == cordelia_storage::secrets::KEPT_ITSELF {
+            // It was a value that Cordelia kept itself, and is a vault's now.
+            true => waits["kept"] = true.into(),
+            false => stands_for(&mut waits, &Kept::read(&here.entry)),
+        }
         if let Some(from) = secret.from() {
             waits["by"] = device(state, conn, &from.device)?;
             waits["since"] = from.at.into();
@@ -393,6 +416,10 @@ fn now() -> i64 {
 /// names that are no secret's any more and whose values the leak check still
 /// looks for, as where another device deleted one. It is answered with secrets
 /// off too.
+///
+/// `kept` is the values that Cordelia keeps itself (decision 2026-12-22 (native lock),
+/// rule 5): the first 128 that are held, each with whether it has a copy for this device.
+/// `more_kept` says of the others how many each device set, and `stands` how this one stands.
 pub async fn list(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -414,8 +441,24 @@ pub async fn list(
             gone.push(name.to_string());
         }
     }
+    let seen = values::seen(&db, &state.identity.public_key()).map_err(refused)?;
+    let (mut kept, mut more) = (Vec::new(), Vec::new());
+    if let Some(seen) = &seen {
+        let (first, others) = seen.list();
+        for one in first {
+            let mut value = values::value_shown(&db, seen, &one.name)?;
+            value["name"] = one.name.as_str().into();
+            value["has_a_copy"] = one.has_a_copy.into();
+            kept.push(value);
+        }
+        for (setter, count) in others {
+            more.push(json!({ "set_by": values::who(&db, setter)?, "count": count }));
+        }
+    }
     Ok(HttpResponse::Ok().json(json!({
         "secrets": secrets, "passed_over": listed.passed_over, "on": state.secrets.on(),
+        "kept": kept, "more_kept": more,
+        "stands": values::stands(&db, seen.as_ref())?["stands"],
         "sync": names::sync(&db).map_err(refused)?,
         "still_looked_for": gone,
         "sent_nowhere": names::sent_nowhere(&db, &state.identity).map_err(refused)?,
@@ -423,8 +466,12 @@ pub async fn list(
     })))
 }
 
-/// `POST /api/v1/secrets/references`: what each name stands for, for a run
-/// or an `add`. A name that no secret has is answered as none.
+/// `POST /api/v1/secrets/references`: what each name stands for, for a run,
+/// an `add` or an `accept`. A name that no secret has is answered as none.
+///
+/// `kept` is the value that Cordelia keeps itself under each, with its record, which is sealed.
+/// Where there is any, `stands` and `opener` say what a run opens them with
+/// ([`values::stands`]).
 pub async fn references(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -440,7 +487,35 @@ pub async fn references(
         let secret = secret.map(|secret| shown(&state, &db, &secret));
         secrets.push(secret.transpose()?);
     }
-    Ok(HttpResponse::Ok().json(json!({ "secrets": secrets })))
+    // Most runs have none, and then the lock is not read whole.
+    let mut any = false;
+    for name in &given {
+        any |= values::under(&db, name).map_err(refused)?.is_some();
+    }
+    let seen = match any {
+        true => values::seen(&db, &state.identity.public_key()).map_err(refused)?,
+        false => None,
+    };
+    let mut answer = match &seen {
+        Some(_) => values::stands(&db, seen.as_ref())?,
+        None => json!({}),
+    };
+    let mut kept = Vec::new();
+    for name in &given {
+        kept.push(match &seen {
+            Some(seen) => {
+                let mut value = values::value_shown(&db, seen, name)?;
+                if let (true, Some(record)) = (value.is_object(), seen.record(name)) {
+                    value["record"] = BASE64.encode(record).into();
+                }
+                value
+            }
+            None => Value::Null,
+        });
+    }
+    answer["secrets"] = secrets.into();
+    answer["kept"] = kept.into();
+    Ok(HttpResponse::Ok().json(answer))
 }
 
 /// The names that a request gives, each checked, and no more of them than a
@@ -479,6 +554,10 @@ pub async fn add(
     if has_logins(&state, &db, &asked.logins)? {
         state.own_channels.written();
     }
+    // A value that Cordelia keeps itself would count over the place.
+    if values::is_kept(&db, &name).map_err(refused)? {
+        return done(Done::NotAsShown);
+    }
     let (own, over) = (&state.identity, over.as_ref());
     let added = names::add(&db, own, &name, &to, over, asked.short, now()).map_err(refused)?;
     written(&state, &db, added)
@@ -507,10 +586,25 @@ pub async fn accept(
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
-    let to = asked.to.reference().map_err(not_of_its_set)?;
+    let not_one = || ApiError::BadRequest(NOT_A_YES.into());
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    done(names::accept(&db, &name, &to).map_err(refused)?)
+    let accepted = match (&asked.to, &asked.value) {
+        // Where a name has both, the value counts.
+        (Some(_), None) if values::is_kept(&db, &name).map_err(refused)? => Done::NotAsShown,
+        (Some(to), None) => {
+            let to = to.reference().map_err(not_of_its_set)?;
+            names::accept(&db, &name, &to).map_err(refused)?
+        }
+        (None, Some(hash)) => {
+            let shown = in_hex(hash).ok_or_else(not_one)?;
+            values::accept(&db, &name, &shown).map_err(refused)?
+        }
+        _ => return Err(not_one()),
+    };
+    done(accepted)
 }
+
+const NOT_A_YES: &str = "That is not what a person was shown of a secret.";
 
 /// `POST /api/v1/secrets/known`: a new login, what the leak check is to know it
 /// by (rule 7), and what this device's own word says of it (rule 9).
@@ -740,6 +834,18 @@ pub async fn ran(
         }
         has_a_row(&asked.rows, name, one.short)?;
     }
+    // Of one that Cordelia keeps itself nothing is written but the row: it ran at no vault, so
+    // it is not in this device's own word of what it used at one.
+    for (name, one) in some_names(asked.kept.iter().map(|one| one.name.as_str()))?
+        .iter()
+        .zip(&asked.kept)
+    {
+        let is_there = values::is_kept(&all, name).map_err(refused)?;
+        if !is_there || values::waits(&all, name).map_err(refused)? {
+            return done(Done::NotAsShown);
+        }
+        has_a_row(&asked.rows, name, one.short)?;
+    }
     known(&state, &all, &asked.rows)?;
     let says = has_logins(&state, &all, &asked.logins)?;
     all.commit().map_err(storage)?;
@@ -753,6 +859,9 @@ pub async fn ran(
 /// most `SECRET_SESSION_NAMES_MAX`, and how many more there are (rule 6).
 /// Only those that this version runs, and that wait for no yes: a run gets none
 /// of the others.
+///
+/// First those that ran here, the latest first, then those that Cordelia keeps itself and that
+/// have a copy for this device, the newest first, and then the others.
 pub async fn names(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -762,11 +871,34 @@ pub async fn names(
     is_on(&state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     let listed = names::list(&db).map_err(refused)?;
-    let runs: Vec<&str> = listed
-        .secrets
-        .iter()
-        .filter(|secret| matches!(secret.kept(), Ok(Kept::Vault(_))) && !secret.waits())
-        .map(|secret| secret.name.as_str())
+    let mut kept = Vec::new();
+    let mut hidden = BTreeSet::new();
+    if let Some(seen) = values::seen(&db, &state.identity.public_key()).map_err(refused)? {
+        let opens = matches!(seen.here(), values::Here::Opens(_));
+        for one in seen.list().0 {
+            hidden.insert(one.name.clone());
+            if opens
+                && one.has_a_copy
+                && !one.under.is_of_a_later_version
+                && !values::waits(&db, &one.name).map_err(refused)?
+            {
+                kept.push(one);
+            }
+        }
+    }
+    kept.sort_by_key(|one| std::cmp::Reverse(one.under.date));
+    let has_run = |secret: &Named| secret.here.as_ref().is_some_and(|it| it.ran_at.is_some());
+    // Where a name has both, the value counts.
+    let runs = listed.secrets.iter().filter(|secret| {
+        let points = matches!(secret.kept(), Ok(Kept::Vault(_)));
+        points && !secret.waits() && !hidden.contains(&secret.name)
+    });
+    let (ran, others): (Vec<&Named>, Vec<&Named>) = runs.partition(|secret| has_run(secret));
+    let ran = ran.iter().map(|secret| secret.name.as_str());
+    let others = others.iter().map(|secret| secret.name.as_str());
+    let runs: Vec<&str> = ran
+        .chain(kept.iter().map(|one| one.name.as_str()))
+        .chain(others)
         .collect();
     let first = &runs[..runs.len().min(SECRET_SESSION_NAMES_MAX)];
     Ok(HttpResponse::Ok().json(json!({

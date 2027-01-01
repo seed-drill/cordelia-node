@@ -63,6 +63,11 @@ fn an_empty_value_a_long_one_and_one_with_a_zero_byte_are_refused() {
     }
 }
 
+/// Another device of the person's, as the node names it.
+fn desktop() -> Value {
+    json!({ "named": "(able bake) \"desktop\"", "label": "desktop" })
+}
+
 /// An answer of the node's, of a device that opens, with what `other` says.
 fn answer(other: Value) -> Value {
     let mut all = json!({
@@ -72,8 +77,8 @@ fn answer(other: Value) -> Value {
             "block": "AQI=", "phrase": "07".repeat(32),
             "openers": [
                 { "name": "opener/phrase", "record": "AQ==" },
-                { "name": "opener/a/1", "record": "Ag==", "device": { "named": null } },
-                { "name": "opener/b/1", "record": "Aw==", "device": { "named": "(able bake) \"desktop\"" } },
+                { "name": "opener/a/1", "record": "Ag==", "device": null },
+                { "name": "opener/b/1", "record": "Aw==", "device": desktop() },
             ],
         },
     });
@@ -84,7 +89,7 @@ fn answer(other: Value) -> Value {
 }
 
 fn held(other: Value) -> Holds {
-    Holds::read(&answer(other), 1_800_000_000).expect("it is read")
+    Holds::read(&answer(other)).expect("it is read")
 }
 
 /// **How this device stands is said before anything is asked for** (rule 3), and each refusal
@@ -115,10 +120,7 @@ fn a_device_that_signs_nothing_says_why_and_what_to_do() {
         json!({ "value": { "hash": "07" } }),
         json!({ "is_full": null }),
     ] {
-        assert!(
-            Holds::read(&answer(broken.clone()), 0).is_none(),
-            "{broken}"
-        );
+        assert!(Holds::read(&answer(broken.clone())).is_none(), "{broken}");
     }
 }
 
@@ -128,13 +130,12 @@ fn a_device_that_signs_nothing_says_why_and_what_to_do() {
 #[test]
 fn a_person_is_told_that_it_is_the_only_copy() {
     let value = json!({
-        "hash": "07".repeat(32), "date": 1_799_900_000, "set_by": "(able bake) \"desktop\"",
-        "newer": false,
+        "hash": "07".repeat(32), "date": 1_799_900_000, "set_by": desktop(), "newer": false,
     });
     let holds = held(json!({ "value": value }));
     let value = holds.value.as_ref().unwrap();
     let set = "set at 04:13 UTC on 2027-01-14 by (able bake) \"desktop\"";
-    assert_eq!(value.set, set);
+    assert_eq!(value.set(1_800_000_000), set);
     let over = takes_its_place_says(&token(), value);
     assert!(over.contains(set) && over.contains("Nobody can get it back."));
     let parts = Parts {

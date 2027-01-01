@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use super::chip::{self, Refused};
 use super::seed::{self, Made};
-use super::{Device, NODE_NOT_UNDERSTOOD, asks_within};
+use super::{Device, NODE_NOT_UNDERSTOOD, asks_within, more_lines};
 use crate::history_cmd::printable;
 use crate::local_api::refuse_before_a_phrase;
 use crate::person_cmd::typed_phrase;
@@ -47,7 +47,9 @@ pub fn setup(config_path: &str) -> anyhow::Result<()> {
     Holds::of_the_node(config_path, false)?;
 
     println!("{THE_CHIP_FIRST}");
-    let made = seed::make().map_err(|why| anyhow::anyhow!(not_kept_says(why)))?;
+    let made = seed::make();
+    let made =
+        made.map_err(|why| anyhow::anyhow!("{}\nNothing was changed.", not_kept_says(why)))?;
 
     println!("{}", reads_says());
     let not_read = reads_the_relays(config_path)?;
@@ -62,14 +64,15 @@ pub fn setup(config_path: &str) -> anyhow::Result<()> {
     }
     println!("{}", about_says(holds.count, &others));
 
-    let (records, left) = sealed_again(config_path, &at, &made)?;
+    let (records, left, more) = sealed_again(config_path, &at, &made)?;
     let opens = records.len() - 2;
     let (opens, left) = hands_over(config_path, &records, &made.block, opens, left)?;
-    println!("{}", done_says(opens, &left));
+    println!("{}", done_says(opens, &left, &more));
     println!("{}", sent_says(is_at_a_relay(config_path)));
     if !not_read.is_empty() {
         println!("{IF_ANOTHER_HAS_NONE}");
     }
+    println!("{THEN_SET_ONE}");
     Ok(())
 }
 
@@ -93,6 +96,8 @@ struct Holds {
     sent_nowhere: u64,
     /// The date for the phrase's words, and the values, where they were asked for.
     values: Option<(u64, Values)>,
+    /// What is said of the values past the first 128: how many each device set.
+    more: Vec<String>,
 }
 
 impl Holds {
@@ -130,6 +135,7 @@ impl Holds {
             count: answer["count"].as_u64()?,
             sent_nowhere: answer["sent_nowhere"].as_u64()?,
             values,
+            more: more_lines(&answer["more"]),
         })
     }
 
@@ -185,12 +191,13 @@ type DoNotOpen = Vec<(String, &'static str)>;
 
 /// Ask for the phrase, and make this device an opener with it, of what the node holds
 /// then. **The phrase is in this function and nowhere else:** it is dropped, and
-/// overwritten, as this returns.
+/// overwritten, as this returns. The records, what does not open, and what is said of the
+/// values past the first 128, which stay as they are.
 fn sealed_again(
     config_path: &str,
     at: &Terminal,
     made: &Made,
-) -> anyhow::Result<(Vec<Named>, DoNotOpen)> {
+) -> anyhow::Result<(Vec<Named>, DoNotOpen, Vec<String>)> {
     let phrase = typed_phrase(at)?;
     let holds = Holds::of_the_node(config_path, true)?;
     if phrase.public_key()? != holds.follows {
@@ -210,12 +217,12 @@ fn sealed_again(
         NotSetUp::NoPlace => anyhow::anyhow!(CHANGED_MEANWHILE),
         NotSetUp::NotUnderstood(_) => not_understood(),
     })?;
-    let left = its.left.into_iter();
-    Ok((
-        its.records,
-        left.map(|(name, why)| (name, not_opened_says(why)))
-            .collect(),
-    ))
+    let left = its.left.into_iter().filter_map(|(name, why)| match why {
+        Left::NotOpened(why) => Some((name, not_opened_says(why))),
+        // A thief can have planted hundreds: how many each device set is said, and no name.
+        Left::PastTheMost => None,
+    });
+    Ok((its.records, left.collect(), holds.more))
 }
 
 /// Hand all of it to the node in one call. How many values open here then, of the `opens`
@@ -280,8 +287,8 @@ macro_rules! carries_them_all_the_same {
     };
 }
 
-/// Why no chip kept the seed, and the next step (rule 2). `set` and `rm` say so too, where no
-/// chip can be asked.
+/// Why no chip kept the seed, and the next step (rule 2). `set`, `rm` and a run say so too, where
+/// no chip can be asked.
 pub fn not_kept_says(why: Refused) -> &'static str {
     match why {
         Refused::NotOnThisSystem => {
@@ -302,10 +309,10 @@ pub fn not_kept_says(why: Refused) -> &'static str {
              firmware's settings, as TPM, fTPM or PTT.\n",
             carries_them_all_the_same!()
         ),
-        Refused::Busy => "The chip is busy. Run the same command again. Nothing was changed.",
+        Refused::Busy => "The chip is busy. Run the same command again.",
         Refused::Failed | Refused::DoesNotOpen => {
-            "The chip did not keep what opens your secrets. Nothing was changed. Run cordelia \
-             secret setup again. If it says so again, update Cordelia."
+            "The chip did not keep what opens your secrets. Run cordelia secret setup again. If it \
+             says so again, update Cordelia."
         }
     }
 }
@@ -373,14 +380,11 @@ const NOT_KNOWN: &str = "So this command does not know if this device is set up 
                          secret setup again.";
 
 /// Why a value has no copy for this device: the phrase could not seal it again.
-fn not_opened_says(why: Left) -> &'static str {
+fn not_opened_says(why: NotOpened) -> &'static str {
     match why {
-        Left::NotOpened(NotOpened::OfALaterVersion) => A_NEWER_VERSION,
-        Left::NotOpened(NotOpened::DidNotOpen) => {
-            "your recovery phrase does not open it, so it is damaged."
-        }
-        Left::NotOpened(NotOpened::NoCopy) => "it has no copy for your recovery phrase.",
-        Left::PastTheMost => "you have more than 128 secrets, and it came after them.",
+        NotOpened::OfALaterVersion => A_NEWER_VERSION,
+        NotOpened::DidNotOpen => "your recovery phrase does not open it, so it is damaged.",
+        NotOpened::NoCopy => "it has no copy for your recovery phrase.",
     }
 }
 
@@ -402,8 +406,9 @@ fn left_says(why: &str) -> &'static str {
 
 const A_NEWER_VERSION: &str = "a newer version of Cordelia set it. Update Cordelia on this device.";
 
-/// How many secrets open here now, and each that does not, with why.
-fn done_says(opens: usize, left: &[(String, &'static str)]) -> String {
+/// How many secrets open here now, and each that does not, with why. Of those past the first 128
+/// `more` says how many each device set, and this device opens none of them.
+fn done_says(opens: usize, left: &[(String, &'static str)], more: &[String]) -> String {
     let mut says = match (opens, left) {
         (0, []) => "This device is set up. It opens each secret that you set from now on.".into(),
         (1, _) => "This device is set up. It opens 1 secret now.".into(),
@@ -416,8 +421,17 @@ fn done_says(opens: usize, left: &[(String, &'static str)]) -> String {
         let name = name.strip_prefix(SECRET_VALUE_PREFIX).unwrap_or(name);
         says.push_str(&format!("\n  {}: {why}", printable(name)));
     }
+    if !more.is_empty() {
+        says.push_str("\nThis device opens 128 secrets at most.");
+    }
+    for line in more {
+        says.push_str(&format!("\n{line}"));
+    }
     says
 }
+
+/// The next step, at the end: an agent learns of a secret once there is one.
+const THEN_SET_ONE: &str = "To set a secret, run this command:\n  cordelia secret set <name>";
 
 fn sent_says(is_at_a_relay: bool) -> &'static str {
     match is_at_a_relay {
