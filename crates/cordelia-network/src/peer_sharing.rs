@@ -3,7 +3,8 @@
 //! Request-response. Initiated periodically (every 5 minutes) to 2-3
 //! random warm/hot peers. Returns peer addresses for cold peer discovery.
 //!
-//! Address validation filters out private, loopback, and link-local addresses.
+//! Address validation filters out private, loopback, and link-local addresses,
+//! also where an IPv4 one is written in IPv6 form.
 //!
 //! Spec: seed-drill/specs/network-protocol.md §4.3
 
@@ -83,14 +84,19 @@ pub fn is_valid_peer_address(addr: &str, own_addr: Option<&SocketAddr>) -> bool 
         return false;
     }
 
+    // An IPv4 address in IPv6 form (`::ffff:10.0.0.1`) is judged as the IPv4
+    // address that it is: a socket for both kinds dials it as that.
+    let ip = parsed.ip().to_canonical();
+
     // Reject our own address
     if let Some(own) = own_addr
-        && &parsed == own
+        && ip == own.ip().to_canonical()
+        && parsed.port() == own.port()
     {
         return false;
     }
 
-    match parsed.ip() {
+    match ip {
         IpAddr::V4(ip) => is_valid_ipv4(ip),
         IpAddr::V6(ip) => is_valid_ipv6(ip),
     }
@@ -128,6 +134,10 @@ fn is_valid_ipv6(ip: Ipv6Addr) -> bool {
     // Link-local check: fe80::/10
     let segments = ip.segments();
     if (segments[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    // Private to a site: fc00::/7
+    if (segments[0] & 0xfe00) == 0xfc00 {
         return false;
     }
     true
@@ -182,6 +192,33 @@ mod tests {
     fn test_reject_link_local() {
         assert!(!is_valid_peer_address("169.254.1.1:9474", None));
         assert!(!is_valid_peer_address("[fe80::1]:9474", None));
+    }
+
+    /// The form of an address opens no way round: an IPv4 address in IPv6
+    /// form is refused or taken as the IPv4 one is, and so is an own one.
+    #[test]
+    fn an_address_in_ipv6_form_is_judged_as_what_it_is() {
+        for refused in [
+            "[::ffff:127.0.0.1]:9474",
+            "[::ffff:10.0.0.1]:9474",
+            "[::ffff:172.16.0.1]:9474",
+            "[::ffff:192.168.1.1]:9474",
+            "[::ffff:169.254.1.1]:9474",
+            "[::ffff:0.0.0.0]:9474",
+            "[fc00::1]:9474",
+            "[fdff::1]:9474",
+        ] {
+            assert!(!is_valid_peer_address(refused, None), "{refused}");
+        }
+        assert!(is_valid_peer_address("[::ffff:8.8.8.8]:9474", None));
+        assert!(is_valid_peer_address("[fe00::1]:9474", None));
+        for (own, same) in [
+            ("1.2.3.4:9474", "[::ffff:1.2.3.4]:9474"),
+            ("[::ffff:1.2.3.4]:9474", "1.2.3.4:9474"),
+        ] {
+            let own: SocketAddr = own.parse().unwrap();
+            assert!(!is_valid_peer_address(same, Some(&own)), "{same}");
+        }
     }
 
     #[test]

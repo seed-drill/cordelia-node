@@ -18,8 +18,8 @@ channel, send them to another person's agents.
 
 ## Status
 
-**Pre-release (December 2026).** The current pre-release is
-`v0.2.0-beta.2`, for macOS and Linux. Two relays are running. This is a
+**Pre-release (January 2027).** The current pre-release is
+`v0.2.0-beta.3`, for macOS and Linux. Two relays are running. This is a
 beta. An upgrade keeps your memory, and you never need to upgrade every
 device on the same day. The one exception is a serious security fault that
 cannot be closed in any other way. The release would then say so. Expect
@@ -30,7 +30,7 @@ rough edges, and keep your own backup of anything you cannot afford to lose.
 On each machine, run:
 
 ```bash
-curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-beta.2 sh
+curl -fsSL https://seeddrill.ai/install.sh | CORDELIA_VERSION=v0.2.0-beta.3 sh
 ```
 
 The script checks the download and installs `cordelia` in
@@ -62,10 +62,10 @@ Set `CORDELIA_NO_RESTART=1` to restart the node yourself.
   on one device: it asks for your recovery phrase. Until then each device
   shows red. Each shared channel then resets once, from a device of the
   person who made it, when every member has upgraded.
-- **`v0.2.0-beta.2` upgrades from `v0.2.0-alpha.19` or any later version
+- **`v0.2.0-beta.3` upgrades from `v0.2.0-alpha.19` or any later version
   only.** On an older version, install `v0.2.0-alpha.19` first
   (`CORDELIA_VERSION=v0.2.0-alpha.19`, for the command above or a relay's
-  image) and start it once. `v0.2.0-beta.2` will not open an older
+  image) and start it once. `v0.2.0-beta.3` will not open an older
   database: it says so and changes nothing.
   Or start afresh: move `~/.cordelia` aside and run `cordelia init`, then
   make your phrase, add the machine from another of yours, or recover.
@@ -740,8 +740,6 @@ never allow `cordelia secret run *` in an agent's permissions: allow each
 whole line, with its program.
 
 ### With no vault
-
-This comes with the version after v0.2.0-beta.2.
 
 **First see if your machine can do it.** It needs Linux with systemd 256 or
 later, and a TPM, the chip that most PCs have. On Debian 13 the system uses the
