@@ -12,11 +12,12 @@
 #
 #   1. Debian as its image comes has a chip and no library for it: `setup` refuses. The
 #      library is put in by the command that `setup` says. Then, on both systems: `setup`,
-#      from end to end. The block opens for its user, and for no other. With no service,
-#      `setup` refuses.
+#      from end to end. The block opens for its user, and for no other. With the service
+#      stopped, and with none, `setup` refuses, each in its own words.
 #   2. After a restart the block opens. Another user clears the chip. The block opens
 #      no more, and `setup` makes another.
-#   3. The same disk with another chip: the block does not open.
+#   3. The same disk with another chip: the block does not open. `setup` makes another
+#      there, so it is not that the service does not work.
 #   4. With no chip: `setup` refuses, and the block does not open.
 #
 # It needs qemu, swtpm, OVMF and genisoimage, and no root. It uses /dev/kvm where it may, and
@@ -24,6 +25,9 @@
 # downloads the system's image once, into CHIP_VM_DIR, and checks it against the hash below.
 # **Arch takes an image from its mirrors after about three months.** Then put a newer one
 # here, with the hash that is beside it.
+#
+# CI runs it on Debian where a pull request changes the lock. Before a release, run both by
+# hand (`chip.yml`). The images are pinned, so a run each night would show nothing new.
 set -euo pipefail
 
 case "${1:-}" in
@@ -112,7 +116,9 @@ case $boot in
   1)
     if command -v apt-get > /dev/null; then
       try alice "no library" "a chip that systemd cannot use is refused"
-      if (apt-get update && apt-get install -y libtss2-esys-3.0.2-0t64 libtss2-rc0t64) > /root/apt.log 2>&1; then
+      # The image can still be at its own updates, which hold the lock of the packages.
+      waits='-o DPkg::Lock::Timeout=300'
+      if (apt-get $waits update && apt-get $waits install -y libtss2-esys-3.0.2-0t64 libtss2-rc0t64) > /root/apt.log 2>&1; then
         says "ok: the command that it says puts the library in"
       else
         tail -5 /root/apt.log; says "FAILED: the command that it says puts the library in"
@@ -122,6 +128,8 @@ case $boot in
     try alice opens "the block opens for its user"
     try bob "does not open" "the block does not open for another user"
     systemctl stop systemd-creds.socket
+    try alice "a stopped service" "a service that was stopped is said as a failure"
+    rm -f /run/systemd/io.systemd.Credentials
     try alice "no service" "a machine with no service is refused"
     ;;
   2)
@@ -131,7 +139,10 @@ case $boot in
     try alice keeps "setup again makes another"
     try alice opens "the other opens"
     ;;
-  3) try alice "does not open" "the block does not open on another machine" ;;
+  3)
+    try alice "does not open" "the block does not open on another machine"
+    try alice keeps "setup makes another on the other machine"
+    ;;
   4)
     try alice "no chip" "a machine with no chip is refused"
     try alice "does not open" "the block does not open with no chip"
@@ -199,7 +210,7 @@ boots 4 none
 
 tr -d '\r' < <(cat "$work"/said-*.log) | grep '^CHIP ' > "$work/all"
 # The library, and what stands before it, are Debian's alone.
-case $system in debian) expected=14 ;; *) expected=12 ;; esac
+case $system in debian) expected=16 ;; *) expected=14 ;; esac
 passed=$(grep -c '^CHIP ok: ' "$work/all" || true)
 echo "$system: $passed of $expected steps passed, in $SECONDS seconds"
 ! grep '^CHIP FAILED' "$work/all" && [ "$passed" = "$expected" ]

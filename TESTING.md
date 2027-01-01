@@ -247,9 +247,10 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
 **The program as it ships, with systemd's own service and a chip that is a program,** is
 tried in a virtual machine by `scripts/test-chip-vm.sh`: the script says what each of its
-four boots tries. The workflow `chip.yml` runs it on Debian 13 and on Arch where a pull
-request changes the native lock, each night, and by hand before a release (`gh workflow run
-chip.yml --ref <branch>`). It needs qemu, swtpm, OVMF and genisoimage, no root, and the
+four boots tries. The workflow `chip.yml` runs it on Debian 13 where a pull request changes
+the native lock. By hand it runs on Debian 13 and on Arch, as before each release (`gh
+workflow run chip.yml --ref <branch>`). Nothing runs it each night: the images are pinned,
+so it would show nothing new. It needs qemu, swtpm, OVMF and genisoimage, no root, and the
 image of the system, which it downloads once (Debian's has 343 MB, Arch's 570 MB) and checks
 against the hash in the script. **Arch's mirrors keep an image for about three months:** then
 put a newer one in the script, with its hash. To run it here:

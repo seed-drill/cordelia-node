@@ -6,14 +6,15 @@ name: chip
 # tries is in scripts/test-chip-vm.sh. The other tests have a stand-in for the
 # service (ci.yml), and this holds the stand-in against the real one.
 #
-# It runs where a pull request changes the lock, each night on main, and by hand.
-# Before a release, run it on the release's branch:
+# A pull request that changes the lock runs it on Debian 13. Arch, and both before a
+# release, run by hand:
 #
 #   gh workflow run chip.yml --ref <branch>
 #
-# It downloads two images, 0.9 GB in all, each checked against the hash that the
-# script names. **Arch's mirrors keep an image for about three months.** Where this
-# fails at that download, put a newer one in the script.
+# **Nothing runs it each night:** both images are pinned, so it would try the same as
+# before. And Arch's mirrors keep an image for about three months: a night would turn
+# red by itself. Where a run fails at that download, put a newer image in the script.
+# Each is checked against the hash there. Debian's has 343 MB, and Arch's 570 MB.
 on:
   pull_request:
     branches: [main, 'feat/**']
@@ -21,14 +22,16 @@ on:
       - 'crates/cordelia-node/src/secret_cmd/chip**'
       - 'crates/cordelia-node/src/secret_cmd/seed**'
       - 'crates/cordelia-node/src/secret_cmd/setup**'
+      - 'crates/cordelia-node/src/secret_cmd/signals.rs'
+      - 'crates/cordelia-node/src/terminal.rs'
       - 'crates/cordelia-node/tests/common/chip.rs'
       - 'crates/cordelia-node/tests/secret_setup_e2e.rs'
       - 'crates/cordelia-api/src/native_lock**'
       - 'crates/cordelia-crypto/src/native_lock**'
+      # The four kinds of key, the name, the socket and the alarm.
+      - 'crates/cordelia-core/src/protocol.rs'
       - 'scripts/test-chip-vm.sh'
       - '.github/workflows/chip.yml'
-  schedule:
-    - cron: '50 3 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -45,7 +48,9 @@ env:
 jobs:
   machine:
     name: a machine with a chip
-    runs-on: ubuntu-latest
+    # Not the latest: the tests are built here and run in Debian 13, whose C library
+    # may be no older than the one that they were built with.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -66,12 +71,6 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
 
-      # Kept from main's runs only; a pull request reads main's.
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Build the program as release.yml does
         run: >-
           cargo build --release --locked --target x86_64-unknown-linux-musl
@@ -89,7 +88,7 @@ jobs:
           target/x86_64-unknown-linux-musl/release/cordelia "$RUNNER_TEMP/tests"
 
       - name: Arch
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
         run: >-
           scripts/test-chip-vm.sh arch
           target/x86_64-unknown-linux-musl/release/cordelia "$RUNNER_TEMP/tests"
