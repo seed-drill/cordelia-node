@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use super::chip::{Chip, Refused};
 use super::places::{NotRead, all_of};
-use super::seed::{self, Opens, Seals};
+use super::seed::{self, Opens, Seals, Turn};
 use super::setup::not_kept_says;
 use super::*;
 
@@ -243,7 +243,8 @@ impl AsOpener {
 }
 
 /// Have the chip sign `value` under `name`, or that the name is removed, by what the node says
-/// now. What the node is then to put in the place of what the person was `shown`, and the
+/// once this command has its turn at the chip: a device that was set up as it waited has a copy
+/// too. What the node is then to put in the place of what the person was `shown`, and the
 /// devices that have a copy.
 fn signed(
     config_path: &str,
@@ -251,6 +252,8 @@ fn signed(
     shown: Option<&KeptValue>,
     value: Option<SecretValue>,
 ) -> anyhow::Result<(Value, Vec<String>)> {
+    let not_signed = |why| anyhow::anyhow!("{}\n{NOTHING_CHANGED}", not_opened_says(why));
+    let turn = seed::turn(&Device::of(config_path)?.places).map_err(not_signed)?;
     let holds = Holds::of_the_node(config_path, name)?;
     let (opener, date) = holds.signs()?;
     let asked = Seals {
@@ -261,11 +264,7 @@ fn signed(
         date,
         value,
     };
-    let record = seed::seal(&Device::of(config_path)?.places, asked);
-    let record = record.map_err(|why| {
-        let why = not_opened_says(why);
-        anyhow::anyhow!("{why}\n{NOTHING_CHANGED}")
-    })?;
+    let record = seed::seal(&turn, asked).map_err(not_signed)?;
     let shown = shown.map(|value| &value.hash);
     let in_its_place = json!({ "shown": shown, "record": BASE64.encode(record) });
     Ok((in_its_place, opener.devices.clone()))
@@ -383,11 +382,16 @@ fn a_value(value: Zeroizing<Vec<u8>>) -> anyhow::Result<SecretValue> {
 
 // ── What a run opens ─────────────────────────────────────────────────
 
-/// The value of each of `all`, by **one question to the chip,** or why a run starts nothing:
-/// each reason with its next step (rule 5). `stands` is how the node says that this device does,
-/// and in `places` is the turn at its chip.
+/// The turn at the chip of a run that takes the secret `name`, or that it did not come.
+pub(super) fn turn(places: &Places, name: &SecretName) -> anyhow::Result<Turn> {
+    seed::turn(places).map_err(|why| not_started(name, not_opened_says(why)))
+}
+
+/// The value of each of `all`, by **one question to the chip** in this command's `turn`, or why
+/// a run starts nothing: each reason with its next step (rule 5). `stands` is how the node says
+/// that this device does.
 pub(super) fn opened(
-    places: &Places,
+    turn: &Turn,
     stands: &Stands,
     all: &[(&SecretName, KeptValue)],
 ) -> anyhow::Result<Vec<SecretValue>> {
@@ -404,7 +408,7 @@ pub(super) fn opened(
         phrase: opens.phrase,
         records: all.iter().map(named).collect(),
     };
-    let opened = seed::open(places, asked);
+    let opened = seed::open(turn, asked);
     let opened = opened.map_err(|why| not_started(first, not_opened_says(why)))?;
     let mut values = Vec::with_capacity(all.len());
     for ((name, _), value) in all.iter().zip(opened) {

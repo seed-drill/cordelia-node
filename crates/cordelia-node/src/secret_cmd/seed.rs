@@ -169,27 +169,18 @@ pub struct Made {
     pub kem: SignedKemKey,
 }
 
-/// Have a new seed made in a process of its own, and kept by the chip of this machine.
-pub fn make(places: &Places) -> Result<Made, Refused> {
-    let _turn = turn(places)?;
-    made_by(the_process()?)
+/// A command's turn at the chip of its device. **Whoever asks the chip shows it.** It ends as it
+/// is dropped, and with the process.
+pub struct Turn {
+    _lock: Option<File>,
 }
 
-/// The values of `asked`, in the order of its records. Whoever asks has guarded itself first.
-pub fn open(places: &Places, asked: Opens) -> Result<Opened, Refused> {
-    let _turn = turn(places)?;
-    opened_by(the_process()?, asked)
-}
-
-/// The record that `asked` is for.
-pub fn seal(places: &Places, asked: Seals) -> Result<Vec<u8>, Refused> {
-    let _turn = turn(places)?;
-    sealed_by(the_process()?, asked)
-}
-
-/// Wait for the turn of this command at the chip. It has it while this is held, and the short
-/// process's alarm begins only then. A person at a terminal is told that it waits.
-fn turn(places: &Places) -> Result<Option<File>, Refused> {
+/// Wait for the turn of this command at the chip. The short process's alarm begins only then. A
+/// person at a terminal is told that the command waits.
+///
+/// **What is to be opened or sealed is asked of the node after it,** and not before: while a
+/// command waits, a value can be replaced, and a device set up.
+pub fn turn(places: &Places) -> Result<Turn, Refused> {
     let says = || {
         if rustix::termios::isatty(rustix::stdio::stderr()) {
             eprintln!("{WAITS_FOR_ITS_TURN}");
@@ -197,10 +188,25 @@ fn turn(places: &Places) -> Result<Option<File>, Refused> {
     };
     let at_most = Duration::from_secs(SECRET_CHIP_TURN_MAX_SECS);
     let turn = places.turn_at_the_chip(at_most, says);
-    turn.map_err(|_| Refused::Busy)
+    turn.map(|_lock| Turn { _lock }).map_err(|_| Refused::Busy)
 }
 
 const WAITS_FOR_ITS_TURN: &str = "Another command uses the chip now. This one waits for its turn.";
+
+/// Have a new seed made in a process of its own, and kept by the chip of this machine.
+pub fn make(_: &Turn) -> Result<Made, Refused> {
+    made_by(the_process()?)
+}
+
+/// The values of `asked`, in the order of its records. Whoever asks has guarded itself first.
+pub fn open(_: &Turn, asked: Opens) -> Result<Opened, Refused> {
+    opened_by(the_process()?, asked)
+}
+
+/// The record that `asked` is for.
+pub fn seal(_: &Turn, asked: Seals) -> Result<Vec<u8>, Refused> {
+    sealed_by(the_process()?, asked)
+}
 
 fn the_process() -> Result<Command, Refused> {
     let program = this_program().map_err(|_| Refused::Failed)?;

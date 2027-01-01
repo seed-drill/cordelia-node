@@ -153,7 +153,6 @@ impl StandInChip {
                 let its = Arc::clone(&its);
                 std::thread::spawn(move || {
                     answers(connection, &does, &its);
-                    its.0.lock().unwrap().taken -= 1;
                 });
             }
         });
@@ -251,19 +250,30 @@ impl StandInChip {
     }
 }
 
-/// Answer the one question of `connection`.
+/// Answer the one question of `connection`. **It counts as answered before the answer goes:**
+/// whoever has that can ask at once, or let another ask.
 fn answers(mut connection: UnixStream, does: &Does, seen: &(Mutex<Seen>, Condvar)) {
+    let answer = answer_to(&mut connection, does, seen);
+    seen.0.lock().unwrap().taken -= 1;
+    if let Some(answer) = answer {
+        let _ = connection.write_all(&answer);
+    }
+}
+
+fn answer_to(
+    connection: &mut UnixStream,
+    does: &Does,
+    seen: &(Mutex<Seen>, Condvar),
+) -> Option<Vec<u8>> {
     if *does == Does::Closes {
-        return;
+        return None;
     }
     let mut question = Vec::new();
     let mut byte = [0];
     while connection.read(&mut byte).is_ok_and(|n| n == 1) && byte[0] != 0 {
         question.push(byte[0]);
     }
-    let Ok(question) = serde_json::from_slice::<Value>(&question) else {
-        return;
-    };
+    let question = serde_json::from_slice::<Value>(&question).ok()?;
     if matches!(does, Does::TakesAtOnce(_)) {
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -274,15 +284,13 @@ fn answers(mut connection: UnixStream, does: &Does, seen: &(Mutex<Seen>, Condvar
     now.asked.push(question.clone());
     changes.notify_all();
     let mut now = changes.wait_while(now, |now| now.is_held).unwrap();
-    let answer = match does {
-        Does::Closes | Does::ClosesUnanswered | Does::ClosesFirst(_) => return,
+    Some(match does {
+        Does::Closes | Does::ClosesUnanswered | Does::ClosesFirst(_) => return None,
         Does::Says(bytes) => bytes.clone(),
         Does::Keeps(kind) => said(&mut now, *kind, &question, false),
         Does::TakesAtOnce(_) => said(&mut now, kind(OF_A_CHIP[2].1), &question, false),
         Does::GivesAnother => said(&mut now, kind(OF_A_CHIP[2].1), &question, true),
-    };
-    drop(now);
-    let _ = connection.write_all(&answer);
+    })
 }
 
 /// What systemd 262 answers, as it was seen: its JSON, and a zero byte.

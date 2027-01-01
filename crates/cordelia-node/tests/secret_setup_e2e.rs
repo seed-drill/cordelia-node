@@ -18,6 +18,7 @@ use common::lock::*;
 use common::*;
 use cordelia_api::native_lock::setup::its_block;
 use cordelia_api::native_lock::{Kept, When, keep, openers, record};
+use cordelia_core::protocol::SECRET_CHIP_TIMEOUT_SECS;
 use cordelia_crypto::identity::{NodeIdentity, SignedKemKey};
 use cordelia_crypto::native_lock::{Native, NotOpened, Opener};
 use cordelia_crypto::phrase::Phrase;
@@ -93,7 +94,7 @@ fn a_chip_that_gives_no_answer_ends_the_process_by_its_alarm() {
         if let Some(ended) = process.try_wait().unwrap() {
             break ended;
         }
-        if began.elapsed() > Duration::from_secs(20) {
+        if began.elapsed() > Duration::from_secs(SECRET_CHIP_TIMEOUT_SECS + 20) {
             let _ = process.kill();
             let _ = process.wait();
             panic!("no alarm ended it");
@@ -101,7 +102,7 @@ fn a_chip_that_gives_no_answer_ends_the_process_by_its_alarm() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(ended.signal(), Some(libc::SIGALRM));
-    assert!(began.elapsed() >= Duration::from_secs(9));
+    assert!(began.elapsed() >= Duration::from_secs(SECRET_CHIP_TIMEOUT_SECS - 1));
     let mut said = Vec::new();
     process
         .stdout

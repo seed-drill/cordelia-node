@@ -48,7 +48,7 @@ pub fn setup(config_path: &str) -> anyhow::Result<()> {
     Holds::of_the_node(config_path, false)?;
 
     println!("{THE_CHIP_FIRST}");
-    let made = seed::make(&device.places);
+    let made = seed::turn(&device.places).and_then(|turn| seed::make(&turn));
     let made =
         made.map_err(|why| anyhow::anyhow!("{}\nNothing was changed.", not_kept_says(why)))?;
 
