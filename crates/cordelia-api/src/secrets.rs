@@ -593,20 +593,29 @@ pub async fn accept(
     is_on(&state)?;
     let name = SecretName::of(&asked.name).map_err(not_of_its_set)?;
     let not_one = || ApiError::BadRequest(NOT_A_YES.into());
-    let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut db = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let storage = |e: rusqlite::Error| ApiError::Internal(e.to_string());
+    let all = db.transaction().map_err(storage)?;
     let accepted = match (&asked.to, &asked.value) {
         // Where a name has both, the value counts.
-        (Some(_), None) if values::is_kept(&db, &name).map_err(refused)? => Done::NotAsShown,
+        (Some(_), None) if values::is_kept(&all, &name).map_err(refused)? => Done::NotAsShown,
         (Some(to), None) => {
             let to = to.reference().map_err(not_of_its_set)?;
-            names::accept(&db, &name, &to).map_err(refused)?
+            names::accept(&all, &name, &to).map_err(refused)?
         }
         (None, Some(hash)) => {
             let shown = in_hex(hash).ok_or_else(not_one)?;
-            values::accept(&db, &name, &shown).map_err(refused)?
+            let accepted = values::accept(&all, &name, &shown).map_err(refused)?;
+            if accepted == Done::Yes {
+                // The vault's value is often this very one, and its row leaves the disk.
+                let whose = Whose::Secret(name);
+                state.secrets.leaks.is_kept(&all, &whose)?;
+            }
+            accepted
         }
         _ => return Err(not_one()),
     };
+    all.commit().map_err(storage)?;
     done(accepted)
 }
 
@@ -789,21 +798,26 @@ pub async fn remove(
     if !matches!(removed, Done::Yes | Done::NoSuchSecret) {
         return done(removed);
     }
+    let sync = removed == Done::Yes && names::sync(&all).map_err(refused)?;
+    all.commit().map_err(storage)?;
+    // **Only now that it is done is anything forgotten or deleted.** Where the commit fails, as
+    // on a full disk, the value is there as before: a check that had forgotten it would let it
+    // out in a memory file.
+    if sync {
+        state.own_channels.written();
+    }
     if removed == Done::Yes {
         // Going back to the version before would bring back the name, and what
         // the check knew of its values (decision 2026-12-24 (a copy before a
         // step), rule 3).
-        cordelia_storage::before_step::taken_away(&all);
+        cordelia_storage::before_step::taken_away(&db);
     }
     // Also where there is no such name: the check knows the value of an `add`
     // that then set none, and of a name that another device deleted.
     let whose = Whose::Secret(name);
     let knew = state.secrets.leaks.looks_for().contains(&whose);
-    state.secrets.leaks.forget(&all, &whose)?;
-    let sync = removed == Done::Yes && names::sync(&all).map_err(refused)?;
-    all.commit().map_err(storage)?;
-    if sync {
-        state.own_channels.written();
+    if let Err(why) = state.secrets.leaks.forget(&db, &whose) {
+        return Err(ApiError::Conflict(format!("{why}. {STILL_LOOKED_FOR}")));
     }
     match removed {
         Done::NoSuchSecret if !knew => done(Done::NoSuchSecret),
@@ -813,6 +827,10 @@ pub async fn remove(
         }
     }
 }
+
+/// What is said where a name was removed, and the leak check could not forget its values.
+const STILL_LOOKED_FOR: &str = "The secret is removed, but this device still looks for its value \
+                                in your memory files and messages. Run the same command again.";
 
 /// `POST /api/v1/secrets/ran`: these names run here now, all of them or
 /// none, each with where its value was read, whether that is too short to be

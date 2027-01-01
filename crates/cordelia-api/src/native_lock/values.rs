@@ -629,10 +629,11 @@ pub async fn set(
     is_the_yes(&all, &name).map_err(refused)?;
     let whose = Whose::Secret(name);
     state.secrets.leaks.is_kept(&all, &whose)?;
-    if asked.value.shown.is_some() {
-        cordelia_storage::before_step::taken_away(&all);
-    }
     all.commit().map_err(storage)?;
     state.own_channels.written();
+    // Only now that it is done: a commit can fail, and then the old value is there as before.
+    if asked.value.shown.is_some() {
+        cordelia_storage::before_step::taken_away(&db);
+    }
     Ok(HttpResponse::Ok().json(json!({})))
 }

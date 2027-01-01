@@ -5420,6 +5420,7 @@ mod tests {
                 "const NEEDS_A_NEWER_VERSION:",
                 "const NO_SUCH_SECRET:",
                 "const TOO_MANY:",
+                "const STILL_LOOKED_FOR:",
                 "const NOT_A_ROW:",
                 "const NOT_A_LOGIN:",
                 "const NOT_A_DEVICE:",

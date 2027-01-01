@@ -367,6 +367,37 @@ async fn a_new_phrase_takes_the_kept_values_and_is_told_which() {
     assert!(seen_names(&db, &own).is_empty());
 }
 
+/// **The row of a vault's value leaves the disk at the yes** (rule 5), where the person moved that
+/// very value to Cordelia on another device: from then on a copy of this disk says nothing of it.
+/// The check goes on looking for it. What is refused changes nothing.
+#[actix_web::test]
+async fn a_vaults_row_leaves_the_disk_at_the_yes() {
+    let laptop = Laptop::new();
+    laptop.points_to_a_vault();
+    laptop.knows_of_a_vault(VALUE);
+    std::fs::write(laptop.copy(), "what it had").unwrap();
+    {
+        let db = laptop.state.db.lock().unwrap();
+        let own = laptop.state.identity.public_key();
+        let Here::Opens(it) = here(&db, &own).unwrap() else {
+            panic!("it is set up");
+        };
+        let now = chrono::Utc::now().timestamp();
+        let record = signed(&it, &chip(0), &token(), now as u64, Some(VALUE));
+        let kept = keep(&db, &laptop.state.identity, TOKEN, record, agreed(now));
+        assert_eq!(kept.unwrap(), Kept::Yes);
+    }
+    let hash = laptop.held().await["value"]["hash"].clone();
+    let yes = |hash: Json| json!({ "name": NAME, "value": hash });
+    let (status, _) = laptop.asks("accept", yes(json!("07".repeat(32)))).await;
+    assert_eq!(status, 409);
+    assert_eq!(laptop.looks_for(VALUE), (true, 1));
+    assert!(laptop.copy().exists());
+    assert_eq!(laptop.asks("accept", yes(hash)).await.0, 200);
+    assert_eq!(laptop.looks_for(VALUE), (true, 0));
+    assert!(!laptop.copy().exists(), "it has the row too");
+}
+
 fn seen_names(db: &Connection, own: &[u8; 32]) -> Vec<SecretName> {
     crate::native_lock::values::names(db, own).unwrap()
 }
