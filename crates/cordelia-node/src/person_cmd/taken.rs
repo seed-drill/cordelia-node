@@ -5,15 +5,16 @@
 //! **Such a value stands nowhere else.** The cut of a removal takes back what the removed device
 //! set, where it came here in the last ten minutes. On a new machine that is everything which
 //! the old one ever set, so a person who replaces a laptop is told to wait.
+//!
+//! **Every name is shown, however many there are.** The person is to act on each, and no order of
+//! them is safe from a thief: with a bound he would push theirs past it by names that he plants.
+//! What else is to be read before the yes stands below them: the devices, and the question.
 
 use cordelia_api::carry::naming_words;
 use cordelia_core::protocol::{LEFT_SECRET_KEPT_DAYS, REMOVAL_TAKEN_MARGIN_SECS, SECRETS_MAX};
 use cordelia_core::secrets::SecretName;
 
 use super::*;
-
-/// The most names that one line says. A thief can have set hundreds.
-const NAMES_SHOWN: usize = 20;
 
 // What the words below say of the margin.
 const _: () = assert!(REMOVAL_TAKEN_MARGIN_SECS == 600);
@@ -97,18 +98,18 @@ impl Taken {
         let goes = |one: &TakenBack| one.then != Then::Again;
         let mut says = Vec::new();
         for (device, names) in self.by_device(|one| goes(one) && one.stays_later) {
-            says.push(goes_now_says(&named(&device), &names_shown(&names)));
+            says.push(goes_now_says(&named(&device), &names.join(", ")));
         }
         for (device, names) in self.by_device(|one| goes(one) && !one.stays_later) {
-            says.push(goes_whenever_says(&named(&device), &names_shown(&names)));
+            says.push(goes_whenever_says(&named(&device), &names.join(", ")));
         }
         for (device, names) in self.by_device(|one| !goes(one)) {
-            says.push(comes_back_says(&named(&device), &names_shown(&names)));
+            says.push(comes_back_says(&named(&device), &names.join(", ")));
         }
         let past = self.past.iter().map(|(name, by)| (*by, name.to_string()));
         let past: Vec<String> = grouped(past)
             .iter()
-            .map(|(device, names)| format!("  set by {}: {}", named(device), names_shown(names)))
+            .map(|(device, names)| format!("  set by {}: {}", named(device), names.join(", ")))
             .collect();
         if !past.is_empty() {
             says.push(stays_behind_says(&past.join("\n")));
@@ -125,13 +126,13 @@ impl Taken {
     ) -> Vec<String> {
         let mut says = Vec::new();
         for (device, names) in self.by_device(|one| one.then == Then::Nothing) {
-            let names = names_shown(&names);
+            let names = names.join(", ");
             says.push(went_says(&named(&device), &names, &device, now));
         }
         let older = self.back.iter().filter(|one| one.then == Then::Older);
         let older: Vec<String> = older.map(|one| one.name.to_string()).collect();
         if !older.is_empty() {
-            says.push(older_says(&names_shown(&older)));
+            says.push(older_says(&older.join(", ")));
         }
         says
     }
@@ -169,7 +170,7 @@ pub(crate) fn left_out_lines(found: &Value) -> Vec<String> {
     let all = grouped(all.collect::<Vec<_>>().into_iter());
     let says = all.iter().map(|(device, names)| {
         let label = labels.get(device).map_or("", String::as_str);
-        let went = went_says(&named(label, device), &names_shown(names), device, now);
+        let went = went_says(&named(label, device), &names.join(", "), device, now);
         format!("\n{went}\n{SET_THEM_AGAIN}")
     });
     says.collect()
@@ -185,16 +186,6 @@ fn grouped(all: impl Iterator<Item = ([u8; 32], String)>) -> Vec<([u8; 32], Vec<
         }
     }
     of
-}
-
-/// The first names, and how many more there are.
-fn names_shown(names: &[String]) -> String {
-    let first = names.iter().take(NAMES_SHOWN).cloned();
-    let mut shown: Vec<String> = first.collect();
-    if let more @ 1.. = names.len().saturating_sub(NAMES_SHOWN) {
-        shown.push(format!("and {more} more"));
-    }
-    shown.join(", ")
 }
 
 // ── The words ────────────────────────────────────────────────────────

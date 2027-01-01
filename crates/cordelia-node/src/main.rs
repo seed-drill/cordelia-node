@@ -4819,7 +4819,6 @@ mod tests {
             &[
                 "fn by_device(",
                 "pub(super) fn before_the_yes(",
-                "fn names_shown(",
                 "fn goes_now_says(",
                 "fn goes_whenever_says(",
                 "const IF_SOMEBODY_HAS_IT",

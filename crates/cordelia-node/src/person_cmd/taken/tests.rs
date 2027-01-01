@@ -59,16 +59,40 @@ fn a_person_reads_what_a_change_takes_before_the_yes() {
         .map(|n| of(&format!("a{n:02}"), &TABLET, "", false))
         .collect();
     past.insert(3, of("old", &LAPTOP, "", false));
-    let first: Vec<String> = (0..20).map(|n| format!("a{n:02}")).collect();
+    let all: Vec<String> = (0..32).map(|n| format!("a{n:02}")).collect();
     assert_eq!(
         before(&read(vec![], past)),
         [format!(
             "This device takes 128 secrets along to the new change. These stay behind:\n  set by \
-             (e f g h) \"tablet\": {}, and 12 more\n  set by (a b c d) \"laptop\": old\nIf you \
+             (e f g h) \"tablet\": {}\n  set by (a b c d) \"laptop\": old\nIf you \
              need one of them, set it again after the change.",
-            first.join(", ")
+            all.join(", ")
         )]
     );
+}
+
+/// **No name is left out, however many a thief planted beside it** (rule 4): before the yes, after
+/// the change, and where a recovery did not copy them in.
+#[test]
+fn every_name_is_shown() {
+    let all: Vec<String> = (0..300).map(|n| format!("a{n:03}")).collect();
+    let back = |then: &str| {
+        let one = |name: &String| of(name, &LAPTOP, then, true);
+        read(all.iter().map(one).collect(), vec![])
+    };
+    let gone = json!({ "secrets_left": all.iter().map(|name| json!({
+        "name": name, "key": hex::encode(LAPTOP), "label": "laptop",
+    })).collect::<Vec<_>>() });
+    for says in [
+        back("nothing").before_the_yes(&named),
+        back("again").before_the_yes(&named),
+        back("nothing").once_it_is_made(&named, 0),
+        left_out_lines(&gone),
+    ] {
+        assert!(says.len() == 1 && says[0].contains(&all.join(", ")));
+    }
+    let older = back("older").once_it_is_made(&named, 0);
+    assert!(older.len() == 1 && older[0].contains(&all.join(", ")));
 }
 
 /// Once the change is made, the line that brings back what went, for each device, and until when.
