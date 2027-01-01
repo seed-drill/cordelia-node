@@ -5302,7 +5302,7 @@ mod tests {
         (
             "cordelia-node/src/secret_cmd/seed.rs",
             include_str!("secret_cmd/seed.rs"),
-            &["pub fn answers("],
+            &["const FOR_CORDELIA_ITSELF"],
         ),
         (
             "cordelia-node/src/secret_cmd/setup.rs",

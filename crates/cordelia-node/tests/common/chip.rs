@@ -85,6 +85,12 @@ pub enum Does {
     Closes,
     /// It reads the question, and closes the connection.
     ClosesUnanswered,
+    /// It closes the first so many connections, and then it is a chip: as where others ask
+    /// at the same time.
+    ClosesFirst(usize),
+    /// It is a chip that takes this many connections at once, and closes each other one before
+    /// it reads anything. It takes a tenth of a second for an answer.
+    TakesAtOnce(usize),
     /// It says these bytes, and closes the connection.
     Says(Vec<u8>),
 }
@@ -102,7 +108,11 @@ struct Seen {
     asked: Vec<Value>,
     /// Each seed that it keeps. A block has the place of one here, and nothing of it.
     seeds: Vec<Vec<u8>>,
+    /// What is in each block of its own: that of another chip it does not open.
+    mark: Vec<u8>,
     connections: usize,
+    /// Of those, the ones that it answers now.
+    taken: usize,
     is_held: bool,
 }
 
@@ -116,14 +126,30 @@ impl StandInChip {
     pub fn that(does: Does) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let service = UnixListener::bind(folder.path().join("io.systemd.Credentials")).unwrap();
-        let seen = Arc::new((Mutex::new(Seen::default()), Condvar::new()));
+        let seen = Seen {
+            mark: folder.path().as_os_str().as_encoded_bytes().to_vec(),
+            ..Seen::default()
+        };
+        let seen = Arc::new((Mutex::new(seen), Condvar::new()));
         let its = Arc::clone(&seen);
         std::thread::spawn(move || {
             for connection in service.incoming() {
                 let Ok(connection) = connection else { return };
-                its.0.lock().unwrap().connections += 1;
-                let (does, its) = (does.clone(), Arc::clone(&its));
-                std::thread::spawn(move || answers(connection, &does, &its));
+                let mut seen = its.0.lock().unwrap();
+                seen.connections += 1;
+                let does = match does {
+                    Does::ClosesFirst(most) if seen.connections <= most => Does::Closes,
+                    Does::ClosesFirst(_) => Does::as_a_chip(),
+                    Does::TakesAtOnce(most) if seen.taken >= most => Does::Closes,
+                    _ => does.clone(),
+                };
+                seen.taken += 1;
+                drop(seen);
+                let its = Arc::clone(&its);
+                std::thread::spawn(move || {
+                    answers(connection, &does, &its);
+                    its.0.lock().unwrap().taken -= 1;
+                });
             }
         });
         Self { folder, seen }
@@ -223,15 +249,19 @@ fn answers(mut connection: UnixStream, does: &Does, seen: &(Mutex<Seen>, Condvar
     let Ok(question) = serde_json::from_slice::<Value>(&question) else {
         return;
     };
+    if matches!(does, Does::TakesAtOnce(_)) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let (its, changes) = seen;
     let mut now = its.lock().unwrap();
     now.asked.push(question.clone());
     changes.notify_all();
     let mut now = changes.wait_while(now, |now| now.is_held).unwrap();
     let answer = match does {
-        Does::Closes | Does::ClosesUnanswered => return,
+        Does::Closes | Does::ClosesUnanswered | Does::ClosesFirst(_) => return,
         Does::Says(bytes) => bytes.clone(),
         Does::Keeps(kind) => said(&mut now, *kind, &question, false),
+        Does::TakesAtOnce(_) => said(&mut now, kind(OF_A_CHIP[2].1), &question, false),
         Does::GivesAnother => said(&mut now, kind(OF_A_CHIP[2].1), &question, true),
     };
     drop(now);
@@ -247,13 +277,17 @@ fn said(seen: &mut Seen, kind: [u8; 16], question: &Value, another: bool) -> Vec
         Some("io.systemd.Credentials.Encrypt") => {
             let place = seen.seeds.len() as u8;
             seen.seeds.push(bytes("data").unwrap());
-            let block = [&kind[..], &[place], b"what a chip made of a seed"].concat();
+            let block = [&kind[..], &[place], &seen.mark].concat();
             json!({ "parameters": { "blob": BASE64.encode(block) } })
         }
         Some("io.systemd.Credentials.Decrypt") => {
             let block = bytes("blob").unwrap_or_default();
+            let its = block.get(17..) == Some(&seen.mark[..]);
             let place = block.get(16).map(|place| usize::from(*place));
-            match place.and_then(|place| seen.seeds.get(place)) {
+            match place
+                .filter(|_| its)
+                .and_then(|place| seen.seeds.get(place))
+            {
                 Some(_) if another => {
                     json!({ "parameters": { "data": BASE64.encode([7; 32]) } })
                 }

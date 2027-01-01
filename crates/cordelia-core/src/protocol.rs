@@ -3850,6 +3850,10 @@ pub const SECRET_CHIP_KIND_ON_THE_DISK: [u8; 16] =
 /// alarm ends it then, and the chip is said to be busy.
 pub const SECRET_CHIP_TIMEOUT_SECS: u64 = 10;
 
+/// How long that process waits before it asks the chip again, where the service cut the
+/// connection (rule 2): it takes 16 of one user at once.
+pub const SECRET_CHIP_AGAIN_MS: u64 = 250;
+
 /// The most bytes of what the chip gives back for a seed (rule 2): the block that the node
 /// keeps.
 pub const SECRET_CHIP_BLOCK_MAX_BYTES: usize = 8_192;
@@ -5939,6 +5943,8 @@ mod tests {
         let on_the_disk = u128::from_be_bytes(SECRET_CHIP_KIND_ON_THE_DISK);
         assert_eq!(on_the_disk, 0x55b9ed1d38594d43a8319d2ebb332ac6);
         assert_eq!(SECRET_CHIP_TIMEOUT_SECS, 10);
+        assert_eq!(SECRET_CHIP_AGAIN_MS, 250);
+        const { assert!(20 * SECRET_CHIP_AGAIN_MS < 1000 * SECRET_CHIP_TIMEOUT_SECS) };
         assert_eq!(SECRET_CHIP_BLOCK_MAX_BYTES, 8192);
         // A removed name's record is 246 bytes. A value adds 60 and itself, and
         // each copy 1,212.

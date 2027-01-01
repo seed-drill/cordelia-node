@@ -5,9 +5,16 @@
 //! both, and never the value. This process reads the value, through the
 //! vault's own program ([`bao`]), and only for as long as one command runs.
 //!
-//! **No command prints a value.** There is none that reveals one, and no
-//! error says what was read ([`refusal`]). The types that hold one have no
-//! `Debug` ([`answer::SecretValue`]).
+//! Or it is a value that Cordelia keeps itself (decision 2026-12-22 (native
+//! lock)), sealed to the devices that were set up. The chip of one opens it, in
+//! a short process of its own ([`seed`]).
+//!
+//! **No command prints a value to a person or an agent.** There is none that
+//! reveals one, and no error says what was read ([`refusal`]). The types that
+//! hold one have no `Debug` ([`answer::SecretValue`]). That short process
+//! writes values to the pipe of the run that started it, and not to a terminal.
+//! Any program of the person's can start it too, and learns by it nothing that it
+//! could not ask the chip for (T17, T22).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -216,6 +223,13 @@ fn device_says(by: &Value) -> String {
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
+}
+
+/// Standard input, with no buffer of the program's own before it, which nothing
+/// overwrites: for a value that comes by a pipe.
+fn standard_input() -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsFd;
+    Ok(std::io::stdin().as_fd().try_clone_to_owned()?.into())
 }
 
 // ── login and logout (rule 2) ─────────────────────────────────────

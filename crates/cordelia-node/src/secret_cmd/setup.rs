@@ -280,8 +280,9 @@ macro_rules! carries_them_all_the_same {
     };
 }
 
-/// Why no chip kept the seed, and the next step (rule 2).
-fn not_kept_says(why: Refused) -> &'static str {
+/// Why no chip kept the seed, and the next step (rule 2). `set` and `rm` say so too, where no
+/// chip can be asked.
+pub fn not_kept_says(why: Refused) -> &'static str {
     match why {
         Refused::NotOnThisSystem => {
             "This version of Cordelia keeps no secrets on a Mac yet. This Mac still carries your \
@@ -294,15 +295,15 @@ fn not_kept_says(why: Refused) -> &'static str {
         Refused::ChipNotUsed => {
             "This machine has a chip, but systemd cannot use it. To see what is missing, run \
              systemd-analyze has-tpm2. On Debian 13, run this command:\n  sudo apt install \
-             libtss2-esys-3.0.2-0t64 libtss2-rc0t64\nThen run cordelia secret setup again."
+             libtss2-esys-3.0.2-0t64 libtss2-rc0t64\nThen run the same command again."
         }
         Refused::NoChip => concat!(
             "This machine has no chip that Cordelia can use. On a PC it can be off in the \
              firmware's settings, as TPM, fTPM or PTT.\n",
             carries_them_all_the_same!()
         ),
-        Refused::Busy => "The chip is busy. Nothing was changed. Run cordelia secret setup again.",
-        Refused::Failed => {
+        Refused::Busy => "The chip is busy. Run the same command again. Nothing was changed.",
+        Refused::Failed | Refused::DoesNotOpen => {
             "The chip did not keep what opens your secrets. Nothing was changed. Run cordelia \
              secret setup again. If it says so again, update Cordelia."
         }

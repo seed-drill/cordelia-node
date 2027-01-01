@@ -87,6 +87,23 @@ pub fn flush() -> io::Result<()> {
     as_it_is("")
 }
 
+/// Write `bytes` on standard output, after what was said so far, with nothing in them
+/// escaped and **through no buffer of the program's own, which nothing overwrites:** for
+/// what is secret. It is in no memory here but the caller's.
+#[cfg(unix)]
+pub fn straight(bytes: &[u8]) -> io::Result<()> {
+    flush()?;
+    let mut left = bytes;
+    while !left.is_empty() {
+        match rustix::io::write(rustix::stdio::stdout(), left) {
+            Ok(written) => left = &left[written..],
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Whether what is printed goes to a terminal.
 #[allow(clippy::disallowed_methods)]
 pub fn is_a_terminal() -> bool {

@@ -111,8 +111,11 @@ fn each_refusal_of_the_chip_says_what_to_do() {
         ),
         (Refused::NoChip, "TPM, fTPM or PTT"),
         (Refused::NoChip, "This machine still carries your secrets"),
-        (Refused::Busy, "The chip is busy."),
-        (Refused::Busy, again),
+        (Refused::ChipNotUsed, "Then run the same command again."),
+        (
+            Refused::Busy,
+            "The chip is busy. Run the same command again.",
+        ),
         (Refused::Failed, "did not keep what opens"),
         (Refused::Failed, again),
         (Refused::Failed, "If it says so again, update Cordelia."),

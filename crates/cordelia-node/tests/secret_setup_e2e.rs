@@ -8,42 +8,19 @@ mod common;
 
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::chip::{Does, StandInChip};
+use common::lock::*;
 use common::*;
 use cordelia_api::native_lock::setup::its_block;
 use cordelia_api::native_lock::{Kept, When, keep, openers, record};
 use cordelia_crypto::identity::{NodeIdentity, SignedKemKey};
 use cordelia_crypto::native_lock::{Native, NotOpened, Opener};
 use cordelia_crypto::phrase::Phrase;
-
-/// Start `command`, ask it `question`, and close its input.
-fn asked(mut command: Command, question: &[u8]) -> Child {
-    let mut process = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    process.stdin.take().unwrap().write_all(question).unwrap();
-    process
-}
-
-/// Whether `bytes` have `seed` in them, as it is, in hex or in base64.
-fn has(bytes: &[u8], seed: &[u8]) -> bool {
-    [
-        seed.to_vec(),
-        hex::encode(seed).into_bytes(),
-        // Without its last character, which says less than the others.
-        BASE64.encode(seed).as_bytes()[..42].to_vec(),
-    ]
-    .iter()
-    .any(|form| bytes.windows(form.len()).any(|at| at == form))
-}
 
 /// **The process that has a seed cannot be dumped or attached to, and says nothing of the
 /// seed** (rule 2): not in its answer, and not beside it. It is seen while the stand-in holds
@@ -78,11 +55,14 @@ fn the_process_that_has_the_seed_is_guarded_and_tells_nothing_of_it() {
         "the search finds it"
     );
     assert!(!has(&ended.stdout, &seed) && !has(&ended.stderr, &seed));
-    let answer: serde_json::Value = serde_json::from_slice(&ended.stdout).unwrap();
-    let bytes = |part: &str| hex::decode(answer["made"][part].as_str().unwrap()).unwrap();
+    let answer = parts_of(&ended.stdout);
+    let [block, key, kem] = &answer[..] else {
+        panic!("it answered {} parts", answer.len());
+    };
     let opener = NodeIdentity::from_seed(seed).unwrap();
-    assert_eq!(bytes("key"), opener.public_key());
-    let kem = SignedKemKey::from_bytes(&bytes("kem")).unwrap();
+    assert!(chip.gave(block));
+    assert_eq!(key[..], opener.public_key());
+    let kem = SignedKemKey::from_bytes(kem).unwrap();
     assert!(kem.key_of(&opener.public_key()).is_some());
     assert_eq!(chip.connections(), 2);
 }
@@ -133,10 +113,10 @@ fn a_chip_that_gives_no_answer_ends_the_process_by_its_alarm() {
     assert_eq!(chip.connections(), 1);
 }
 
-/// It answers one question, and takes no other. No help shows it.
+/// It answers three questions, and takes no other, and none that is cut. No help shows it.
 #[test]
 fn the_short_process_answers_nothing_else() {
-    for question in [&b""[..], b"open", b"make ", &[b'm'; 100_000]] {
+    for question in [&b""[..], b"open", b"seal", b"make ", &[b'm'; 100_000]] {
         let mut process = Command::new(BIN)
             .args(["secret", "seed"])
             .env_clear()
@@ -164,46 +144,6 @@ fn the_short_process_answers_nothing_else() {
 const TOKEN: &str = "value/github-token";
 const VALUE: &[u8] = b"an invented value";
 
-/// A device with secrets on, which `relay` knows, started with `vars`.
-fn with_secrets_on(name: &'static str, relay: &Node, vars: &[(&str, &str)]) -> Node {
-    started_with_secrets_on(node(name, "personal", Some(relay.p2p)), vars)
-}
-
-/// `device`, with secrets on, started with `vars`.
-fn started_with_secrets_on(mut device: Node, vars: &[(&str, &str)]) -> Node {
-    let mut config = std::fs::read_to_string(device.config()).unwrap();
-    config.push_str("[secrets]\nenabled = true\n");
-    std::fs::write(device.config(), config).unwrap();
-    device.start_given(vars);
-    wait_for("healthy", &[&device], 30, || healthy(&device));
-    device
-}
-
-/// `cordelia secret setup` on `device` at a terminal, by the program at `program`, with `chip`
-/// in the place of the service.
-fn sets_up(device: &Node, chip: &StandInChip, program: &str, vars: &[(&str, &str)]) -> AtTerminal {
-    let own = device.command_for(vars, &["secret", "setup"]);
-    let arguments: Vec<&str> = own.get_args().map(|one| one.to_str().unwrap()).collect();
-    let mut command = chip.in_the_place_of_the_service(program, &arguments);
-    for (variable, value) in own.get_envs() {
-        match value {
-            Some(value) => command.env(variable, value),
-            None => command.env_remove(variable),
-        };
-    }
-    AtTerminal::running(device.name, command, &[], None)
-}
-
-fn db_of(device: &Node) -> rusqlite::Connection {
-    cordelia_storage::db::open(&device.data_dir().join("cordelia.db")).unwrap()
-}
-
-/// The opener whose seed `chip` was given last.
-fn opener_of(chip: &StandInChip) -> NodeIdentity {
-    let seed: [u8; 32] = chip.seeds().last().unwrap()[..].try_into().unwrap();
-    NodeIdentity::from_seed(seed).unwrap()
-}
-
 /// What `opener` reads of the value on `device`.
 fn opens(device: &Node, phrase: &Phrase, opener: &NodeIdentity) -> Result<Vec<u8>, NotOpened> {
     let record = record(&db_of(device), TOKEN).unwrap().unwrap();
@@ -216,20 +156,6 @@ fn named_on(device: &Node, opener: &NodeIdentity) -> Option<Opener> {
     let named = openers(&db_of(device)).unwrap().into_iter();
     let mut its = named.filter(|one| *one.word().opener() == opener.public_key());
     its.next()
-}
-
-/// The processes that `pid` started, with the command line of each.
-fn started_by(pid: u32) -> Vec<(u32, String)> {
-    let of = Command::new("ps")
-        .args(["-o", "pid=,args=", "--ppid", &pid.to_string()])
-        .output()
-        .unwrap();
-    let said = String::from_utf8(of.stdout).unwrap();
-    let one = |line: &str| {
-        let (pid, args) = line.trim().split_once(' ')?;
-        Some((pid.parse().ok()?, args.trim().to_string()))
-    };
-    said.lines().filter_map(one).collect()
 }
 
 /// Send `signal` to the process of `node`, which this test started.
@@ -373,19 +299,6 @@ fn a_second_laptop_whose_clock_is_behind_is_set_up() {
     assert_eq!(opens(&laptop, &phrase, &first).unwrap(), VALUE);
 }
 
-/// The record of an opener of the person's own that opens unasked, by hand, as no version
-/// makes one yet: the phrase `signs` for it. It stands for a device of theirs, and takes a place.
-fn of_the_persons_own(signs: &NodeIdentity, n: u8) -> (String, Vec<u8>) {
-    let own = NodeIdentity::from_seed([100 + n; 32]).unwrap();
-    let key = own.public_key();
-    let mut word = [&1u64.to_be_bytes()[..], &key, &[2, 9, 1], &key].concat();
-    let label = cordelia_core::protocol::LABEL_OPENER;
-    word.extend(signs.sign(&[label, &word].concat()));
-    let record = [&[1][..], &word, &own.signed_kem_key().unwrap().to_bytes()].concat();
-    let key = cordelia_crypto::bech32::encode_public_key(&key).unwrap();
-    (format!("opener/{key}/1"), record)
-}
-
 /// **Seven others that open the secrets stop a `setup` before the phrase** (rule 3), and it
 /// names them and what to do. And where the node's answer to the last call is lost, the command
 /// says that it does not know what became of it: the node has done it, and a second run goes
@@ -441,27 +354,6 @@ fn a_setup_with_no_place_stops_before_the_phrase_and_one_with_no_answer_says_so(
     assert!(said.contains("Run cordelia devices"), "{said}");
     assert!(!said.contains("recovery phrase"), "{said}");
     assert_eq!(its_block(&db_of(&laptop)).unwrap().unwrap(), first);
-}
-
-/// Put `record` in the store under `name`, as an entry that came from a relay does.
-fn plants(
-    db: &rusqlite::Connection,
-    own: &NodeIdentity,
-    name: &str,
-    record: Vec<u8>,
-    now: i64,
-) -> bool {
-    use cordelia_crypto::entry::{Entry, Inside, Value};
-    use cordelia_storage::entries::{self, Outcome};
-    let secret = cordelia_api::native_lock::channel_secret(db).unwrap();
-    let inside = Inside {
-        name: name.into(),
-        value: Value::Other(record),
-        chain: Some(Vec::new()),
-    };
-    let entry = Entry::seal(&secret, own, 1, &inside).unwrap();
-    let entry = entry.check().unwrap();
-    entries::store(db, &entry, now).unwrap() == Outcome::Stored
 }
 
 /// **Each relay that was not read is named, and at the end what to do about it** (rule 3): what

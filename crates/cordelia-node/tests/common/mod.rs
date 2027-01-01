@@ -17,6 +17,8 @@ use cordelia_network::messages::{Protocol, WireMessage};
 use cordelia_node::api_socket::{self, Answered};
 
 pub mod chip;
+#[cfg(target_os = "linux")]
+pub mod lock;
 
 /// The usual hold written into each node's configuration: how many messages
 /// between two agents, unread by a person, stop sending. The tests take

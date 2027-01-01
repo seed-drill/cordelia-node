@@ -281,17 +281,8 @@ fn act(sequence: &'static str) -> anyhow::Result<()> {
 /// here but the caller's, which the caller overwrites.
 #[cfg(unix)]
 fn say_unbuffered(shown: &str) -> anyhow::Result<()> {
-    // What was said before it comes first.
-    out::flush()?;
-    let mut left = shown.as_bytes();
-    while !left.is_empty() {
-        match rustix::io::write(rustix::stdio::stdout(), left) {
-            Ok(written) => left = &left[written..],
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(e) => anyhow::bail!("could not write to the terminal: {e}"),
-        }
-    }
-    Ok(())
+    out::straight(shown.as_bytes())
+        .map_err(|e| anyhow::anyhow!("could not write to the terminal: {e}"))
 }
 
 #[cfg(not(unix))]
