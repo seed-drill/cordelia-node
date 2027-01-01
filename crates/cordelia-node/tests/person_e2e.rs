@@ -479,7 +479,7 @@ fn a_device_is_added_by_two_commands_and_each_device_shows_it_until_it_is_cleare
     let accepted = at.done();
     println!("{accepted}");
     assert!(
-        accepted.contains("\nThis device joined") && accepted.contains("It is up to date"),
+        accepted.contains("\nThis device joined.") && !accepted.contains("up to date"),
         "{accepted}"
     );
 
@@ -1506,7 +1506,7 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     let printed = at.done();
     if !printed.contains("Nothing was received yet") {
         assert!(
-            printed.ends_with("\nThis device received a change, and it is up to date.\r\n"),
+            printed.ends_with("\nThis device received a change.\r\n"),
             "{printed:?}"
         );
     }
@@ -1515,7 +1515,7 @@ fn a_renewal_lists_who_stays_and_a_record_that_arrives_after_the_prompt_restarts
     let said = became_of_the_key(&tablet, &laptop_key, printed);
     assert!(
         said.to_lowercase()
-            .contains("this device received a change, and it is up to date"),
+            .contains("this device received a change"),
         "{said}"
     );
     let seen = look(&tablet);

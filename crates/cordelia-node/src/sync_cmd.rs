@@ -1443,6 +1443,9 @@ pub(crate) fn print_sync_scope(config_path: &str, since: Option<u64>) -> anyhow:
         ]));
     }
     print_columns(&rows);
+    if let Some(says) = first_read_says(&folders) {
+        println!("  {says}");
+    }
     // Each folder's subscriptions to shared channels (decision 2026-10-10
     // §5.1), where it subscribes to any.
     let shared =
@@ -1637,6 +1640,16 @@ fn no_check_key_says(folder: &std::path::Path, os: &str) -> String {
 fn checking_says(file: &str) -> String {
     let file = short_path(&history_cmd::printable(file));
     format!("Cordelia is checking a file for secrets: {file}")
+}
+
+/// What `cordelia sync status` says under the `folders` of a report while one
+/// of them is read for the first time, and some of its files came (#489): how
+/// long that takes, by what a relay gives a device in a minute. So nothing is
+/// said of a folder that was just mapped to a name with no memory yet.
+pub(crate) fn first_read_says(folders: &[serde_json::Value]) -> Option<String> {
+    let megabytes = cordelia_core::protocol::PUSH_BYTES_PER_PEER_PER_MINUTE / (1024 * 1024);
+    let came = folders.iter().any(|f| f["files_so_far"].as_u64() > Some(0));
+    came.then(|| format!("It takes about a minute to fetch {megabytes} MB of memory."))
 }
 
 /// What a folder's row in `cordelia sync status` says of it, from its

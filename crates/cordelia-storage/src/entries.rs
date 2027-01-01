@@ -254,6 +254,21 @@ pub fn slots_held(conn: &Connection, channel: &[u8; 32]) -> Result<usize, Cordel
     .map_err(storage)
 }
 
+/// How many files this node holds of a channel of memory: the slots whose
+/// entry at the highest revision is no delete. So it is how many came so far
+/// of a channel that is read for the first time (#489). The entries are not
+/// checked: it is a number to show.
+pub fn files_held(conn: &Connection, channel: &[u8; 32]) -> Result<usize, CordeliaError> {
+    conn.one_row(
+        "SELECT COUNT(*) FROM (
+             SELECT is_delete, MAX(rev) FROM entries WHERE channel_id = ?1 GROUP BY slot
+         ) WHERE is_delete = 0",
+        params![channel.as_slice()],
+        |row| row.get(0),
+    )
+    .map_err(storage)
+}
+
 /// Whether this node holds an entry in `slot` of a channel.
 pub fn slot_is_held(
     conn: &Connection,
@@ -1606,6 +1621,32 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// A channel's files are counted by slot: one with two entries is one
+    /// file, and another channel's are not counted (#489). One that was
+    /// deleted is no file, though the text of another author still stands
+    /// there under the delete.
+    #[test]
+    fn test_the_files_held_of_a_channel_are_counted_without_its_deletes() {
+        let conn = db::open_in_memory().unwrap();
+        let count = || files_held(&conn, &channel()).unwrap();
+        let keep = |entry: &CheckedEntry| {
+            assert_eq!(store(&conn, entry, NOW).unwrap(), Outcome::Stored);
+        };
+        assert_eq!(count(), 0);
+        keep(&text(1, 1, "a.md", "a text"));
+        keep(&text(1, 1, "b.md", "a text"));
+        keep(&text(2, 1, "b.md", "another text"));
+        assert_eq!(count(), 2);
+        keep(&made(&SECRET, 1, 1, "gone.md", Value::Delete));
+        keep(&made(&OTHER_SECRET, 1, 1, "c.md", Value::Text("x".into())));
+        assert_eq!(count(), 2);
+        keep(&made(&SECRET, 2, 2, "a.md", Value::Delete));
+        assert_eq!(count(), 1);
+        // Written again after the delete.
+        keep(&text(1, 3, "a.md", "a text again"));
+        assert_eq!(count(), 2);
     }
 
     /// A device's sweep takes of a slot only its old deletes (decision

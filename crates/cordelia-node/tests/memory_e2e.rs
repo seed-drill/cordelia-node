@@ -295,6 +295,121 @@ fn a_phrase_is_made_its_folders_are_published_and_a_second_devices_folders_meet_
     assert_eq!(files(&a_mem).len(), 4);
 }
 
+/// While a new device reads a folder for the first time, `cordelia status`
+/// says how many files came so far, before what is to send, and says nothing
+/// that sounds as if the memory were all here (#489). `cordelia sync status`
+/// says how long it takes, and the menu's first row says the line.
+///
+/// The laptop is added at a relay. Then it has two stand-ins for relays in the
+/// place of that one. The first holds the read half way: it gives one file a
+/// second, and never says that there are no more. The second answers no push,
+/// so what the first gave waits to go there.
+#[test]
+fn a_first_read_held_half_way_says_how_far_it_is() {
+    const FILES: usize = 40;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (slow, mute) = rt.block_on(async { (stand_in_relay(), stand_in_relay()) });
+    let relay = relay_started();
+    let desktop = device_started("desktop", &relay);
+    let mut laptop = device_started("laptop", &relay);
+    let (there, memory_there) = notes_of(&desktop);
+    for n in 0..FILES {
+        let text = format!("the file {n}\n");
+        std::fs::write(memory_there.join(format!("{n}.md")), text).unwrap();
+    }
+    makes_a_phrase(&desktop, "desktop");
+    syncs_notes_as_lab(&desktop, &there);
+    let (_, accepted) = adds(&desktop, &laptop, "laptop");
+    assert!(accepted.contains("his device joined"), "{accepted}");
+    has_applied(&laptop, 1, &[&relay, &desktop, &laptop]);
+    // That it was added is amber until then, and takes the line.
+    clears_what_it_tells(&laptop);
+    wait_for("the desktop holds its files", &[&desktop], 90, || {
+        (held(&desktop).len() == FILES).then_some(())
+    });
+
+    let db = rusqlite::Connection::open_with_flags(
+        desktop.data_dir().join("cordelia.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let lab = cordelia_storage::person::channel_of_name(&db, "lab");
+    let lab = lab.unwrap().unwrap();
+    let entries = cordelia_storage::entries::channel_stored(&db, &lab).unwrap();
+    let entries: Vec<_> = entries.into_iter().map(|held| held.entry).collect();
+    slow.serves(lab, &entries);
+    slow.script.lock().unwrap().stalls = Some(std::time::Duration::from_secs(1));
+    mute.script.lock().unwrap().says_nothing_of = usize::MAX;
+    laptop.stop();
+    let config = std::fs::read_to_string(laptop.config()).unwrap();
+    let at = |port: u16| format!("\"127.0.0.1:{port}\"");
+    assert!(config.contains(&at(relay.p2p)), "{config}");
+    let config = config.replace(&at(relay.p2p), &at(slow.port));
+    std::fs::write(laptop.config(), config).unwrap();
+    laptop.add_relay(&format!("127.0.0.1:{}", mute.port), None);
+    laptop.start();
+    wait_for("the laptop is healthy", &[&laptop], 30, || healthy(&laptop));
+    let (here, memory_here) = notes_of(&laptop);
+    syncs_notes_as_lab(&laptop, &here);
+
+    // How many files the line says came so far, where it says it.
+    let files_so_far = |status: &str| -> Option<usize> {
+        let line = status.lines().find(|line| line.contains("Memory:"))?;
+        let says = line.split_once("1 folder to fetch, ")?.1;
+        let (files, rest) = says.split_once(' ')?;
+        assert!(["file so far", "files so far"].contains(&rest), "{line}");
+        files.parse().ok()
+    };
+    let mut before = 0;
+    for _ in 0..2 {
+        let (files, status) = wait_for("the line says how far it is", &[&laptop], 60, || {
+            let status = laptop.cli(&["status"]);
+            let files = files_so_far(&status).filter(|files| *files > before)?;
+            Some((files, status))
+        });
+        assert!(files <= FILES, "{status}");
+        assert!(status.contains(": this device joined\n"), "{status}");
+        assert!(!status.contains("up to date"), "{status}");
+        before = files;
+    }
+    // Something waits to go to the other relay, and the line says what is to
+    // fetch.
+    let s = wait_for("something is to send", &[&laptop], 30, || {
+        let s = state(&laptop);
+        (s["outbox_waiting"].as_u64() > Some(0)).then_some(s)
+    });
+    let summary = s["summary"].as_str().unwrap().to_string();
+    assert!(summary.starts_with("memory: 1 folder to fetch, "), "{s}");
+    assert_eq!(s["state"], "syncing", "{s}");
+    let menu: Value = serde_json::from_str(&laptop.cli(&["menu", "--json"])).unwrap();
+    let title = menu["rows"][0]["title"].as_str().unwrap();
+    assert!(title.starts_with("Memory: 1 folder to fetch, "), "{menu}");
+    let said = laptop.cli(&["sync", "status"]);
+    assert!(
+        said.contains("waits for its channel from a relay"),
+        "{said}"
+    );
+    const TAKES: &str = "\n  It takes about a minute to fetch 2 MB of memory.\n";
+    assert!(said.contains(TAKES), "{said}");
+    let said = laptop.cli(&["devices"]);
+    assert!(said.contains(": received: this device joined\n"), "{said}");
+    // None of it is in the folder before the whole channel was read.
+    assert!(files(&memory_here).is_empty());
+
+    slow.script.lock().unwrap().stalls = None;
+    mute.script.lock().unwrap().says_nothing_of = 0;
+    wait_for("the files are in the folder", &[&laptop], 120, || {
+        (files(&memory_here) == files(&memory_there)).then_some(())
+    });
+    wait_for(
+        "the line says that memory is synced",
+        &[&laptop],
+        90,
+        || (state(&laptop)["summary"] == "memory synced").then_some(()),
+    );
+    assert!(!laptop.cli(&["sync", "status"]).contains("It takes about"));
+}
+
 /// Three devices of one person, each syncing its folder `notes` under
 /// the name `lab`, with the files of `texts` on the first: the first
 /// makes the phrase and adds the two others. It comes back once the

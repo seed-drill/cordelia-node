@@ -2387,10 +2387,20 @@ fn accepting(conn: &Connection, now: i64) -> Result<Vec<Accepting>, PersonError>
             taken,
             taken_at: typed.taken_at,
             asking,
-            said: typed.said,
+            said: typed.said.map(without_up_to_date),
         });
     }
     Ok(all)
+}
+
+/// What is kept of a key that was taken, `said`, without the last words that
+/// 0.2.0-beta.2 and the versions before it kept with it. They sound as if
+/// they were about memory, and what was kept is shown for a day, after an
+/// upgrade too (#489).
+fn without_up_to_date(said: String) -> String {
+    let last = [". It is up to date", ", and it is up to date"];
+    let without = last.iter().find_map(|last| said.strip_suffix(last));
+    without.map(str::to_string).unwrap_or(said)
 }
 
 impl Accepting {
@@ -3587,6 +3597,40 @@ mod tests {
         );
         // A day on, it is said no more.
         assert!(seen_at(s.now + 24 * 3600).is_empty());
+    }
+
+    /// What a version before kept of a joining, or of a change received, is
+    /// said without "up to date": a person reads that as said of their
+    /// memory, which can still be on its way (#489). So it is on the day of an
+    /// upgrade too. Anything else that is kept is said as it is.
+    #[test]
+    fn what_was_kept_of_a_joining_is_said_without_up_to_date() {
+        for (kept, says) in [
+            ("this device joined. It is up to date", "this device joined"),
+            (
+                "this device left the recovery phrase that it was alone under, and joined. It is \
+                 up to date",
+                "this device left the recovery phrase that it was alone under, and joined",
+            ),
+            (
+                "this device received a change, and it is up to date",
+                "this device received a change",
+            ),
+            ("this device joined", "this device joined"),
+        ] {
+            let mut s = Several::of_one_person(2);
+            let now = s.tick();
+            let from = s.key(0);
+            acts::type_key(&s[1].conn, &from, "no_phrase", now).unwrap();
+            acts::spend_typed_key(&s[1].conn, &from, now, now, kept).unwrap();
+            let look = seen(&s, 1);
+            assert_eq!(look.accepting[0].said.as_deref(), Some(says));
+            let line = format!(
+                "accepted the device ({}): {says}",
+                fingerprint::shown(&from)
+            );
+            assert!(look.says.contains(&line), "{:?}", look.says);
+        }
     }
 
     /// What became of a typed key that was taken ("this device has
