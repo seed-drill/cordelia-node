@@ -252,8 +252,8 @@ fn a_list_shows_the_first_values_and_counts_the_others() {
     }
 }
 
-/// **A session's line has the kept names after those that ran, the newest first** (rule 6 of the
-/// other record), and none that a run here would refuse: one with no copy for this device, one of
+/// **A session's line has the kept names after those that ran** (rule 6 of the other record), in
+/// the order of the list, and none that a run here would refuse: one with no copy for this device, one of
 /// a newer version, one that waits. A name that is both is there once. What no relay was sent is
 /// counted for both kinds.
 #[actix_web::test]
@@ -299,7 +299,7 @@ async fn a_session_starts_with_the_kept_names_that_this_device_opens() {
     let said = laptop.asks("names", json!({})).await.1;
     assert_eq!(
         said,
-        json!({ "names": ["ran", "new", "old", "added"], "more": 0 })
+        json!({ "names": ["ran", "old", "new", "added"], "more": 0 })
     );
 
     let listed = laptop.asks("list", json!({})).await.1;

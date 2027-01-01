@@ -370,12 +370,21 @@ impl<'a> Lock<'a> {
             || entries::slots_held(conn, &channel)? < SECRETS_HELD_MAX + SECRETS_LOCKED_MAX)
     }
 
-    /// Everything that counts under a name of the lock's, those held longest first.
+    /// Everything that counts under a name of the lock's, as it came here. **Not where only the
+    /// first count** ([`Self::in_order`]).
     fn all(&self, conn: &Connection) -> Result<Vec<Held>, PersonError> {
         let mut all = Vec::new();
         for slot in entries::channel_slots(conn, &self.channel()?)? {
             all.extend(self.held(conn, &slot)?);
         }
+        Ok(all)
+    }
+
+    /// The same, in the one order that says which values are the first `SECRETS_MAX` on the
+    /// device whose key is `own` ([`is_behind`]).
+    fn in_order(&self, conn: &Connection, own: &[u8; 32]) -> Result<Vec<Held>, PersonError> {
+        let mut all = self.all(conn)?;
+        all.sort_by_key(|held| is_behind(&held.stands, own));
         Ok(all)
     }
 
@@ -390,6 +399,18 @@ impl<'a> Lock<'a> {
         let of_one = all.iter().filter(|one| counts(&one.stands));
         Opener::for_what_asks(asks, of_one.filter_map(read))
     }
+}
+
+/// **Which values are the first, wherever there can be more than `SECRETS_MAX`:** what the
+/// device whose key is `own` set itself goes first, and then what was held longest. Whether
+/// `stands` is behind what the device set. A change of devices goes by it, `cordelia secret
+/// setup` and `list`, and the line that a session starts with.
+///
+/// What is held longest is no order by itself. A value that is set again, or sealed again, comes
+/// to stand behind all others. So a thief who planted names would push out each that the person
+/// sets after. Who set a value nobody but the phrase can say of another.
+fn is_behind(stands: &Stands, own: &[u8; 32]) -> bool {
+    stands.what == What::Value && stands.by != *own
 }
 
 /// Said once a minute at most: a device that was taken over can sign thousands.
@@ -423,8 +444,9 @@ impl Lock<'_> {
     ///
     /// - **A value goes along whoever set it,** also a device that is removed now: it
     ///   stands by the phrase's key alone (rule 1). At most `SECRETS_MAX`. What a removed
-    ///   device set goes last, and else what was held longest goes first. So a stolen device
-    ///   that filled the places pushes out nothing of the person's.
+    ///   device set goes last, and else what this one, whose key is `own`, set itself goes
+    ///   first ([`is_behind`]). So a stolen device that filled the places pushes out nothing
+    ///   of the person's: each device brings its own, and they meet after.
     /// - **Of the removed names, as many, the last ones go first,** and so of the openers
     ///   that are gone. A device that was off can have what was taken away last, and would
     ///   bring it back.
@@ -434,6 +456,7 @@ impl Lock<'_> {
     pub(crate) fn goes_along(
         &self,
         conn: &Connection,
+        own: &[u8; 32],
         statement: &Statement,
         cuts: &Cuts,
         cut: &mut BTreeMap<[u8; 32], FileCut>,
@@ -448,13 +471,16 @@ impl Lock<'_> {
             cut.extend(its_cut.map(|its| (slot, its)));
             all.extend(left.map(|stands| (held.version.name, stands)));
         }
-        // The lower first, and of two that are equal the one that was held longest.
+        // The lower first, and of two that are equal the one that came first.
         let in_its_kind = |stands: &Stands| match stands.what {
             What::Removed | What::Gone => u64::MAX - stands.place.1,
             What::Opener if stands.by != self.phrase_key => stands.place.1,
             What::Opener | What::Value => 0,
         };
-        all.sort_by_key(|(_, stands)| (statement.removes(&stands.by), in_its_kind(stands)));
+        all.sort_by_key(|(_, stands)| {
+            let is_removed = statement.removes(&stands.by);
+            (is_removed, is_behind(stands, own), in_its_kind(stands))
+        });
         let mut goes: BTreeMap<What, BTreeSet<String>> = BTreeMap::new();
         for (name, stands) in all {
             let goes = goes.entry(stands.what).or_default();

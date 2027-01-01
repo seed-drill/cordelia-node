@@ -54,14 +54,15 @@ pub enum Left {
 /// count in two ways, and what the node gives has a bound, however many names a thief planted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Values {
-    /// The first `SECRETS_MAX` values, in the order in which they are held.
+    /// The first `SECRETS_MAX` values, in the order that the node gives: what its device set
+    /// itself, and then what it has held longest.
     pub first: Vec<Named>,
     /// The names of the entries of all others, in the same order.
     pub others: Vec<String>,
 }
 
 impl Values {
-    /// Of `held`, in the order in which it is held, for the phrase whose public key is
+    /// Of `held`, in the order that the node gives, for the phrase whose public key is
     /// `follows`. A removed name is passed over, and counts for nothing. Refused where a
     /// record does not stand under this phrase.
     pub fn of(

@@ -418,7 +418,8 @@ fn now() -> i64 {
 /// off too.
 ///
 /// `kept` is the values that Cordelia keeps itself (decision 2026-12-22 (native lock),
-/// rule 5): the first 128 that are held, each with whether it has a copy for this device.
+/// rule 5): the first 128, those that this device set before all others, each with whether it
+/// has a copy for this device.
 /// `more_kept` says of the others how many each device set, and `stands` how this one stands.
 pub async fn list(
     req: HttpRequest,
@@ -427,7 +428,8 @@ pub async fn list(
 ) -> Result<HttpResponse, ApiError> {
     held::refuse_while_held(&req, &state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let listed = names::list(&db).map_err(refused)?;
+    let seen = values::seen(&db, &state.identity.public_key()).map_err(refused)?;
+    let listed = names::list(&db, &slots_of(&seen)).map_err(refused)?;
     let mut secrets = Vec::new();
     for secret in &listed.secrets {
         secrets.push(shown(&state, &db, secret)?);
@@ -441,7 +443,6 @@ pub async fn list(
             gone.push(name.to_string());
         }
     }
-    let seen = values::seen(&db, &state.identity.public_key()).map_err(refused)?;
     let (mut kept, mut more) = (Vec::new(), Vec::new());
     if let Some(seen) = &seen {
         let (first, others) = seen.list();
@@ -464,6 +465,11 @@ pub async fn list(
         "sent_nowhere": names::sent_nowhere(&db, &state.identity).map_err(refused)?,
         "left_behind": !crate::person::secrets_left_behind(&db).map_err(refused)?.is_empty(),
     })))
+}
+
+/// What was read of the lock is not read again for the names.
+fn slots_of(seen: &Option<values::Seen>) -> BTreeSet<[u8; 32]> {
+    seen.as_ref().map(values::Seen::slots).unwrap_or_default()
 }
 
 /// `POST /api/v1/secrets/references`: what each name stands for, for a run,
@@ -861,7 +867,9 @@ pub async fn ran(
 /// of the others.
 ///
 /// First those that ran here, the latest first, then those that Cordelia keeps itself and that
-/// have a copy for this device, the newest first, and then the others.
+/// have a copy for this device, and then the others. **Those kept are in the order of `list`,
+/// and never by their dates:** a thief with a stolen device dates twenty a day ahead, and
+/// else none of the person's would be left in the line.
 pub async fn names(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -870,10 +878,11 @@ pub async fn names(
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    let listed = names::list(&db).map_err(refused)?;
+    let seen = values::seen(&db, &state.identity.public_key()).map_err(refused)?;
+    let listed = names::list(&db, &slots_of(&seen)).map_err(refused)?;
     let mut kept = Vec::new();
     let mut hidden = BTreeSet::new();
-    if let Some(seen) = values::seen(&db, &state.identity.public_key()).map_err(refused)? {
+    if let Some(seen) = seen {
         let opens = matches!(seen.here(), values::Here::Opens(_));
         for one in seen.list().0 {
             hidden.insert(one.name.clone());
@@ -886,7 +895,6 @@ pub async fn names(
             }
         }
     }
-    kept.sort_by_key(|one| std::cmp::Reverse(one.under.date));
     let has_run = |secret: &Named| secret.here.as_ref().is_some_and(|it| it.ran_at.is_some());
     // Where a name has both, the value counts.
     let runs = listed.secrets.iter().filter(|secret| {

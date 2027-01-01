@@ -30,7 +30,7 @@ pub(super) fn chip(n: u8) -> NodeIdentity {
 
 /// What the command makes on device `n` of what the node holds there, with the opener `chip`.
 fn made(s: &Several, n: usize, chip: &NodeIdentity, when: When) -> SetUp {
-    let holds = holds(&s[n].conn, when).unwrap();
+    let holds = holds(&s[n].conn, &s.key(n), when).unwrap();
     let new = NewOpener {
         device: s.key(n),
         keeper: SECRET_KEEPER_TPM,
@@ -106,9 +106,15 @@ fn a_second_laptop_whose_clock_is_behind_opens_every_value() {
     s.meet(&[0, 1]);
     assert_eq!(opens(&s, 1, names[0], &chips[1]), Err(NotOpened::NoCopy));
 
-    let latest = holds(&s[0].conn, agreed(0)).unwrap().date.unwrap();
+    let latest = holds(&s[0].conn, &s.key(0), agreed(0))
+        .unwrap()
+        .date
+        .unwrap();
     sets_up(&mut s, 1, &chips[1], 240);
-    let after = holds(&s[1].conn, agreed(0)).unwrap().date.unwrap();
+    let after = holds(&s[1].conn, &s.key(1), agreed(0))
+        .unwrap()
+        .date
+        .unwrap();
     assert_eq!(
         after,
         latest + 1,
@@ -180,7 +186,7 @@ fn what_a_setup_is_given_is_what_counts() {
     let back = planted(&s, 0, 1, 9, &name, Value::Other(record));
     assert!(matches!(given(&s, 0, &back), Taken::Own { .. }));
 
-    let holds = |agreed| holds(&s[0].conn, When { now: 1, agreed }).unwrap();
+    let holds = |agreed| holds(&s[0].conn, &s.key(0), When { now: 1, agreed }).unwrap();
     let it = holds(Some(50));
     let names: BTreeSet<&str> = it.openers.iter().map(|((name, _), _)| &name[..]).collect();
     let of = |n: usize| openers.record(n).0;
@@ -242,7 +248,7 @@ fn a_setup_that_is_refused_changes_nothing() {
     let mut s = start();
     let back = agreed(s.now - 2 * DAY);
     let records = made(&s, 0, &chip(1), back).records;
-    let date = holds(&s[0].conn, back).unwrap().date.unwrap();
+    let date = holds(&s[0].conn, &s.key(0), back).unwrap().date.unwrap();
     let by = s.phrase.public_key().unwrap();
     let why = Kept::Not(Judged::NotYet { date, by });
     refused(&s, records, BLOCK, back, not("opener/phrase", why));

@@ -82,7 +82,7 @@ pub struct Seen {
     own: [u8; 32],
     /// What this device's chip keeps, where it was set up.
     its: Option<ItsBlock>,
-    /// Those held longest first.
+    /// In the one order ([`super::is_behind`]): the first values are this device's own.
     all: Vec<Held>,
     /// Whom a value is sealed to now.
     sealed_to: Vec<Opener>,
@@ -109,7 +109,7 @@ fn of_the_lock<T: Default>(
 pub fn seen(conn: &Connection, own: &[u8; 32]) -> Result<Option<Seen>, PersonError> {
     let its = its_block(conn)?;
     of_the_lock(conn, |lock| {
-        let all = lock.all(conn)?;
+        let all = lock.in_order(conn, own)?;
         let whose = all.iter().map(|one| one.stands.by);
         Ok(Some(Seen {
             phrase_key: lock.phrase_key,
@@ -176,7 +176,12 @@ impl Seen {
         Some(held.version.value.bytes())
     }
 
-    /// Every value, those held longest first.
+    /// The slots of all that is held, for a reading of the channel's other names beside this.
+    pub fn slots(&self) -> BTreeSet<[u8; 32]> {
+        self.all.iter().map(|held| held.entry.slot).collect()
+    }
+
+    /// Every value, those that this device set first.
     fn values(&self) -> impl Iterator<Item = (SecretName, Under, &Held)> {
         self.all.iter().filter_map(|held| {
             let name = held.version.name.strip_prefix(SECRET_VALUE_PREFIX)?;
@@ -190,9 +195,9 @@ impl Seen {
         self.values().filter(|(other, ..)| other != name).count() >= SECRETS_MAX
     }
 
-    /// The first `SECRETS_MAX` values that are held, each with whether it has a copy for this
-    /// device. **Of the others only how many each device set,** the one with the most first: a
-    /// thief can plant hundreds, and a person cannot read past them to their own.
+    /// The first `SECRETS_MAX` values, each with whether it has a copy for this device. **Of the
+    /// others only how many each device set,** the one with the most first: a thief can plant
+    /// hundreds, and a person cannot read past them to their own.
     pub fn list(&self) -> (Vec<Listed>, Vec<(Setter, usize)>) {
         let own = self.its.as_ref().map(|its| &its.key);
         let (mut first, mut more) = (Vec::new(), BTreeMap::<[u8; 32], usize>::new());
@@ -305,7 +310,7 @@ pub fn is_kept(conn: &Connection, name: &SecretName) -> Result<bool, PersonError
     Ok(under(conn, name)?.is_some_and(|it| !it.is_removed))
 }
 
-/// The names of all that is kept, those held longest first.
+/// The names of all that is kept, those that the device whose key is `own` set first.
 pub fn names(conn: &Connection, own: &[u8; 32]) -> Result<Vec<SecretName>, PersonError> {
     let seen = seen(conn, own)?;
     let names = seen.iter().flat_map(Seen::values).map(|(name, ..)| name);

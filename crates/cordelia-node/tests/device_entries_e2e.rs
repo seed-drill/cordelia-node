@@ -15502,7 +15502,9 @@ impl Device {
 
     /// The secrets it lists, in order of name.
     fn secrets(&self) -> Vec<String> {
-        let listed = secret_names::list(&self.db()).unwrap().secrets;
+        let listed = secret_names::list(&self.db(), &Default::default())
+            .unwrap()
+            .secrets;
         let mut names: Vec<String> = listed.iter().map(|one| one.name.to_string()).collect();
         names.sort();
         names

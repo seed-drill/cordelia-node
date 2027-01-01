@@ -3835,7 +3835,7 @@ fn secrets_come_along(
             number: carry.statement,
             counting,
         };
-        let of_the_lock = lock.goes_along(conn, statement, cuts, &mut cut)?;
+        let of_the_lock = lock.goes_along(conn, &own, statement, cuts, &mut cut)?;
         let goes = |version: &Version| match is_judged(&version.name) {
             true => of_the_lock.contains(&version.name),
             false => goes(version),
