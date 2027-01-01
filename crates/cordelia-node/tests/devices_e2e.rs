@@ -856,6 +856,58 @@ fn a_silent_peer_shows_idle_before_its_connection_is_closed() {
     laptop.stop();
 }
 
+/// Where a show is not answered, the device's log says why its connection was
+/// closed: how long the show waited, and how many packets the relay sent
+/// meanwhile. So a person who reads it can tell a way that was gone from one
+/// stream that was held up. The relay stands still here (SIGSTOP), and sends
+/// none. Once it goes on, the device reaches it again.
+#[test]
+fn a_show_that_is_not_answered_says_why_in_the_log() {
+    use cordelia_core::protocol::{QUIC_MAX_IDLE_TIMEOUT_SECS, STREAM_TIMEOUT_SECS};
+    let relay = relay_started();
+    let laptop = device_started("laptop", &relay);
+    makes_a_phrase(&laptop, "laptop");
+    wait_for("it has sent all it has", &[&relay, &laptop], 60, || {
+        (laptop.get("/api/v1/status")?["outbox_waiting"] == 0).then_some(())
+    });
+    let signal = |name: &str| {
+        let pid = relay.child.as_ref().unwrap().id().to_string();
+        let done = Command::new("kill")
+            .args([&format!("-{name}"), &pid])
+            .status()
+            .unwrap();
+        assert!(done.success(), "kill -{name}");
+    };
+    signal("STOP");
+    // Before QUIC would close the connection by itself.
+    let line = wait_for(
+        "the log says that a show failed",
+        &[&laptop],
+        QUIC_MAX_IDLE_TIMEOUT_SECS - 5,
+        || {
+            let log = std::fs::read_to_string(laptop.log()).unwrap();
+            let mut lines = log.lines();
+            let line = lines.find(|line| line.contains("a show failed, and its connection"))?;
+            Some(line.to_string())
+        },
+    );
+    signal("CONT");
+    let of = |field: &str| -> u64 {
+        let value = line.split_once(&format!("{field}=")).expect(field).1;
+        value.split(' ').next().unwrap().parse().unwrap()
+    };
+    assert_eq!(of("packets_in"), 0, "{line}");
+    let waited = of("waited_ms") / 1000;
+    assert!(
+        (STREAM_TIMEOUT_SECS..STREAM_TIMEOUT_SECS + 5).contains(&waited),
+        "{line}"
+    );
+    assert!(line.contains(" INFO "), "{line}");
+    wait_for("the relay is reached again", &[&relay, &laptop], 90, || {
+        has_hot_peer(&laptop)
+    });
+}
+
 /// `cordelia channels` names no command that does not exist: a relay that
 /// holds no channel says how many it holds, and nothing more (decision
 /// 2026-11-10 (older kind), rule 3).

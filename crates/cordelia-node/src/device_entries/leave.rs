@@ -388,11 +388,42 @@ impl Link {
     /// show there, and to have leave without the removal. A new connection
     /// is handed every head again. At a relay that does not name the role,
     /// nothing is remembered of what it handed, and the connection stays.
-    pub fn drop_after_a_failed_show(&self) {
-        if self.heads {
-            self.conn.close(0u32.into(), b"a show failed");
+    ///
+    /// The log says `why`, how long the show waited, and how many packets
+    /// came from the relay meanwhile. With none the way to it was gone, or
+    /// the relay stood still. With some, this one stream was held up.
+    fn drop_after_a_failed_show(&self, why: &str, begun: &ShowBegun) {
+        if !self.heads {
+            return;
+        }
+        if self.is_open() {
+            let now = self.conn.stats();
+            tracing::info!(
+                relay = self.name(),
+                error = why,
+                waited_ms = begun.at.elapsed().as_millis(),
+                packets_in = now.udp_rx.datagrams.saturating_sub(begun.packets_in),
+                rtt_ms = now.path.rtt.as_millis(),
+                "a show failed, and its connection is closed"
+            );
+        }
+        self.conn.close(0u32.into(), b"a show failed");
+    }
+
+    /// A show begins on this connection now.
+    fn show_begins(&self) -> ShowBegun {
+        ShowBegun {
+            at: Instant::now(),
+            packets_in: self.conn.stats().udp_rx.datagrams,
         }
     }
+}
+
+/// When a show began, and how many packets had come in on its connection
+/// by then ([`Link::drop_after_a_failed_show`]).
+struct ShowBegun {
+    at: Instant,
+    packets_in: u64,
 }
 
 impl std::fmt::Debug for Link {
@@ -1044,15 +1075,17 @@ impl Leave {
         // anything, and a drop would only cost the device its open
         // streams and its proofs again, against the same rates (the
         // review of the fixes of the whole build, its M3).
+        let begun = link.show_begins();
         let answer = match self.ask_counted(link, Protocol::EntryShow, &request).await {
             Ok(WireMessage::EntryShown(shown)) => shown.answer,
             Ok(_) => {
-                link.drop_after_a_failed_show();
-                return Err("a show was not answered as one".into());
+                const WHY: &str = "a show was not answered as one";
+                link.drop_after_a_failed_show(WHY, &begun);
+                return Err(WHY.into());
             }
             Err(failed) => {
                 if !failed.refused_for_now {
-                    link.drop_after_a_failed_show();
+                    link.drop_after_a_failed_show(&failed.why, &begun);
                 }
                 return Err(failed.why);
             }
