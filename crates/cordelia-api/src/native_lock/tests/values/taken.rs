@@ -110,7 +110,7 @@ fn what_a_person_is_told_of_a_change_is_what_it_takes() {
     assert_eq!(told(&s, 0, &renews, 0), Takes::default());
 
     let (_, made) = s.changes(0, &[0, 1], &[2]);
-    assert_eq!(sorted(made.secrets), all);
+    assert_eq!(sorted(made.secrets.unwrap()), all);
     let counts = |of: &str| {
         let said = openers.counts(&s[0], &format!("value/{of}"));
         said.map(|(_, said)| said)
@@ -228,7 +228,7 @@ async fn what_a_device_set_itself_is_first_everywhere() {
     let his = |one: &(SecretName, [u8; 32])| one.1 == s.key(2) && one.0.as_str().starts_with('a');
     assert!(takes.past.iter().all(his));
     let (change, made) = s.changes(0, &[0, 1, 2], &[]);
-    assert_eq!(made.secrets, takes);
+    assert_eq!(made.secrets, Some(takes));
     given(&s, 1, &change);
     s.meet(&[0, 1]);
     for n in [0, 1] {
@@ -266,7 +266,8 @@ fn what_arrived_of_a_device_counts_its_values() {
 
 /// **A fault in the secrets holds up no removal** (decision 2026-12-22 (secrets), rule 8). A row that
 /// a removal goes by is damaged. A command that makes a change is answered all the same, and is
-/// told that what the change takes is not known. The removal is made.
+/// told that what the change takes is not known. The removal is made, and says that no secret came
+/// along.
 #[actix_web::test]
 async fn a_damaged_row_of_the_secrets_holds_up_no_removal() {
     let mut s = two_laptops();
@@ -284,8 +285,8 @@ async fn a_damaged_row_of_the_secrets_holds_up_no_removal() {
     s[0].conn
         .execute(copies, [before.to_str().unwrap()])
         .unwrap();
-    s.change(0, &[0], &[1]);
-    assert_eq!(s[0].number(), 2);
+    let (_, made) = s.changes(0, &[0], &[1]);
+    assert_eq!((s[0].number(), made.secrets), (2, None), "none came along");
     assert!(!s[0].counts(&s.key(1)));
 
     // As it was before the change, asked as the command asks.

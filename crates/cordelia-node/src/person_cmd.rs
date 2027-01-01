@@ -3157,10 +3157,8 @@ fn change(config_path: &str, at: &Terminal, which: &Which) -> anyhow::Result<()>
                 for line in access_says(&handed, &signs) {
                     println!("{}", crate::history_cmd::printable(&line));
                 }
-                // Where the answer was lost, what the node said before stands.
-                let took = Taken::read(&made["secrets"]).or(takes.ok());
                 let now = chrono::Utc::now().timestamp();
-                for says in took.iter().flat_map(|it| it.once_it_is_made(&set_by, now)) {
+                for says in taken::after_the_change(&made, takes.ok(), &set_by, now) {
                     println!("\n{}", crate::history_cmd::for_a_terminal(&says));
                 }
                 if removes_any(&handed, &signs) {

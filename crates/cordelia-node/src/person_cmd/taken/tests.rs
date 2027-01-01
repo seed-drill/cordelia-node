@@ -105,6 +105,22 @@ fn a_person_reads_how_to_get_back_what_went() {
     assert!(read(vec![], vec![]).once_it_is_made(&named, now).is_empty());
 }
 
+/// Where the change brought no secret along, that is what is said, with the line that brings them,
+/// and nothing of what would have gone. Where the node's answer was lost, what it said before the
+/// yes stands.
+#[test]
+fn a_person_reads_that_no_secret_came_along() {
+    let before = || Some(read(vec![of("a", &LAPTOP, "nothing", true)], vec![]));
+    let says = |made: Value| after_the_change(&made, before(), &named, 1_798_761_600);
+    let none = says(json!({ "change": 2, "secrets": null }));
+    assert!(none.len() == 1 && none[0].contains("run cordelia sync carry :secrets."));
+    assert!(none[0].contains("did not come along"), "{none:?}");
+    let lost = says(json!({ "change": 2 }));
+    assert!(lost.len() == 1 && lost[0].contains("\"laptop\" set: a."));
+    let took = json!({ "change": 2, "secrets": { "back": [], "past": [] } });
+    assert!(says(took).is_empty());
+}
+
 /// An answer that this command cannot read is none, and it says so. So is no answer.
 #[test]
 fn an_answer_that_cannot_be_read_is_not_taken_for_nothing() {

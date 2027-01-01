@@ -1740,7 +1740,7 @@ mod tests {
                 carried: 0,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             }
         );
         // Until it is added, a device follows no phrase.
@@ -1755,7 +1755,7 @@ mod tests {
                     carried: 0,
                     no_version: Vec::new(),
                     not_carried: Vec::new(),
-                    secrets: Takes::default(),
+                    secrets: Some(Takes::default()),
                 })
             );
         }
@@ -2014,7 +2014,7 @@ mod tests {
                     carried: 3,
                     no_version: Vec::new(),
                     not_carried: Vec::new(),
-                    secrets: Takes::default(),
+                    secrets: Some(Takes::default()),
                 })),
                 "{n}"
             );

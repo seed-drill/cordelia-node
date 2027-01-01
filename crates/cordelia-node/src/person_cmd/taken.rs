@@ -137,6 +137,23 @@ impl Taken {
     }
 }
 
+/// What is said of the secrets once the change is `made`, which is what the node answered. Where that
+/// answer was lost, what it said `before` stands. Where no secret came along, it is said in the
+/// words that `cordelia secret list` and the status have for it.
+pub(super) fn after_the_change(
+    made: &Value,
+    before: Option<Taken>,
+    named: &dyn Fn(&[u8; 32]) -> String,
+    now: i64,
+) -> Vec<String> {
+    let took = match made.get("secrets") {
+        Some(Value::Null) => return vec![cordelia_api::secrets::LEFT_BEHIND.into()],
+        Some(said) => Taken::read(said),
+        None => before,
+    };
+    took.map_or(Vec::new(), |it| it.once_it_is_made(named, now))
+}
+
 /// What the look of a recovery says of the secrets that it did not copy in: a device that may be
 /// in someone else's hands set them. Nobody is told of these before the yes, since they are read
 /// after it.

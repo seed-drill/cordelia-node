@@ -1763,7 +1763,8 @@ pub async fn change_make(
         "carried": applied.carried,
         "no_version": applied.no_version,
         "not_carried": not_carried(&applied),
-        "secrets": taken_said(&applied.secrets)?,
+        // `null` where none came along.
+        "secrets": applied.secrets.as_ref().map(taken_said).transpose()?,
     })))
 }
 

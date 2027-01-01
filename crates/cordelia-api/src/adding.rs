@@ -1603,7 +1603,7 @@ mod tests {
             carried: 0,
             no_version: Vec::new(),
             not_carried: Vec::new(),
-            secrets: Takes::default(),
+            secrets: Some(Takes::default()),
         }
     }
 
@@ -4205,7 +4205,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!(s[1].secret(), s[0].secret());
@@ -4362,7 +4362,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
         let back = &s[2];
@@ -4427,7 +4427,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!((s[1].state(), s[1].secret()), (State::Applied, secret));

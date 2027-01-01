@@ -1621,8 +1621,9 @@ pub struct Applied {
     /// this device's own, or, where the channel has a version of that
     /// name, its text is kept beside it.
     pub not_carried: Vec<(String, String)>,
-    /// What it took of the secrets that Cordelia keeps itself.
-    pub secrets: Takes,
+    /// What it took of the secrets that Cordelia keeps itself. `None` where no secret came
+    /// along, since their carry failed.
+    pub secrets: Option<Takes>,
 }
 
 /// A head that a device sets aside, opened as the device opens it
@@ -3153,7 +3154,7 @@ fn come_to(
         carried: 0,
         no_version: Vec::new(),
         not_carried: Vec::new(),
-        secrets: Takes::default(),
+        secrets: Some(Takes::default()),
     };
     if let Some(before) = before {
         let leaving = &before.statement.statement;
@@ -3875,8 +3876,8 @@ pub(crate) fn by_itself<T>(
 /// the command that copies the names from the relays. A name that no relay had
 /// is lost then.
 ///
-/// Returns what the change took of the values that Cordelia keeps itself: nothing where the
-/// carry failed, which is said as that.
+/// Returns what the change took of the values that Cordelia keeps itself, and `None` where the
+/// carry failed: then all of them stayed behind.
 fn secrets_come_along(
     conn: &Connection,
     carry: &Carry,
@@ -3884,7 +3885,7 @@ fn secrets_come_along(
     counting: &Counting,
     removes: &[[u8; 32]],
     cuts: &crate::cut::Cuts,
-) -> Result<Takes, PersonError> {
+) -> Result<Option<Takes>, PersonError> {
     let counts = |key: &[u8; 32]| counting.counts(key);
     let carried = by_itself(conn, || {
         let old = derive::own_secret(&from.secret, SECRETS_CHANNEL_NAME)?;
@@ -3907,7 +3908,7 @@ fn secrets_come_along(
         Ok(takes)
     })?;
     let why = match carried {
-        Ok(takes) => return Ok(takes),
+        Ok(takes) => return Ok(Some(takes)),
         Err(why) => why,
     };
     tracing::error!(
@@ -3927,7 +3928,7 @@ fn secrets_come_along(
     if let Err(e) = noted {
         tracing::error!(error = %e, "secrets: could not note that the names were left behind");
     }
-    Ok(Takes::default())
+    Ok(None)
 }
 
 /// The entry that carries `version` into the channel whose secret is `to`
@@ -6327,7 +6328,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
 
@@ -6416,7 +6417,7 @@ mod tests {
                     carried: 4,
                     no_version: Vec::new(),
                     not_carried: Vec::new(),
-                    secrets: Takes::default(),
+                    secrets: Some(Takes::default()),
                 }),
                 "{behind}"
             );
@@ -6873,7 +6874,7 @@ mod tests {
                 carried: 1,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!(state(&conn), State::Applied);
@@ -7533,7 +7534,7 @@ mod tests {
                 carried: 6,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
     }
@@ -7945,7 +7946,7 @@ mod tests {
                 carried: 3,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
         let new = own(3, "team");
@@ -8016,7 +8017,7 @@ mod tests {
                 carried: 2,
                 no_version: vec!["both".to_string(), "team".to_string()],
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
         assert_eq!(applied_number(&conn), 3);
@@ -8366,7 +8367,7 @@ mod tests {
                 carried: 4,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             })
         );
         let new = personal(3);
@@ -8693,7 +8694,7 @@ mod tests {
                 carried: 0,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             }
         );
         let counting = who_counts(&conn).unwrap();
@@ -8936,7 +8937,7 @@ mod tests {
                 carried: 0,
                 no_version: Vec::new(),
                 not_carried: Vec::new(),
-                secrets: Takes::default(),
+                secrets: Some(Takes::default()),
             }
         );
 
