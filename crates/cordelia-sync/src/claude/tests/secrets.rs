@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::memory_md::INDEX_FILE as INDEX;
-use cordelia_api::leaks::{Given, Whose};
+use cordelia_api::leaks::{Given, Known, Whose};
 use cordelia_crypto::leak::{CheckKey, Row};
 
 const TOKEN: &str = "ghx_1b9Zk3vQe7RtYw2MnP5sLd8Hf0JcAuXg4TiO";
@@ -26,11 +26,13 @@ fn starts(st: &AppState) {
 /// `value` runs on `st` as the secret `name`.
 fn ran(st: &AppState, name: &str, value: &str) {
     let db = st.db.lock().unwrap();
-    let rows = [(
-        Whose::read(name).unwrap(),
-        Row::of(&key(), value.as_bytes()).unwrap(),
-    )];
-    let given = st.secrets.leaks.given(&db, &key().id(), &rows, now());
+    let known = Known {
+        whose: Whose::read(name).unwrap(),
+        row: Row::of(&key(), value.as_bytes()).unwrap(),
+        ran_at: now(),
+        in_memory_alone: false,
+    };
+    let given = st.secrets.leaks.given(&db, &key().id(), &[known]);
     assert_eq!(given.unwrap(), Given::Taken);
 }
 

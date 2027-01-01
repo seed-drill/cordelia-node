@@ -2,9 +2,11 @@
 //! 7): schema step 42's tables.
 //!
 //! **No value is here, and no row of one under `SECRET_ROW_DISK_MIN_BYTES`.**
-//! Such a row could be guessed from: [`on_disk`] says which row may be
-//! written, the functions here ask it, and the table itself refuses the
-//! rest.
+//! Such a row could be guessed from. **And nothing of a value that Cordelia
+//! keeps itself** (decision 2026-12-22 (native lock), rule 5): with its row,
+//! whoever has a copy of the disk could try guesses at it without the chip.
+//! [`on_disk`] says what may be written of a value, and each function here that
+//! writes asks it. The table itself refuses a row that is too short.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -66,12 +68,16 @@ pub struct Known {
     pub row: Row,
     /// When it last ran here, in seconds.
     pub ran_at: i64,
+    /// Whether the node knows it in memory alone: Cordelia keeps a value of that
+    /// name itself.
+    pub in_memory_alone: bool,
 }
 
-/// Whether `row` may be written to the disk: whoever gets the disk could
-/// guess a shorter value from it.
-pub fn on_disk(row: &Row) -> bool {
-    row.length as usize >= SECRET_ROW_DISK_MIN_BYTES
+/// Whether the row of `known`, or its hash, may be written to the disk: of no
+/// value that is known in memory alone, and of none that is so short that
+/// whoever gets the disk could guess it.
+pub fn on_disk(known: &Known) -> bool {
+    !known.in_memory_alone && known.row.length as usize >= SECRET_ROW_DISK_MIN_BYTES
 }
 
 /// Every row that is kept. One that cannot be read is passed over.
@@ -90,6 +96,7 @@ pub fn rows(conn: &Connection) -> Result<Vec<Known>, CordeliaError> {
                 whose,
                 row: row_of,
                 ran_at,
+                in_memory_alone: false,
             }))
         })?
         .filter_map(Result::transpose)
@@ -101,7 +108,7 @@ pub fn rows(conn: &Connection) -> Result<Vec<Known>, CordeliaError> {
 /// Keep the row of a value that runs here, or note that it ran again. A row
 /// that is not [`on_disk`] is not written.
 pub fn keep(conn: &Connection, known: &Known) -> Result<(), CordeliaError> {
-    if !on_disk(&known.row) {
+    if !on_disk(known) {
         return Ok(());
     }
     conn.execute(
@@ -210,13 +217,12 @@ pub fn refused(conn: &Connection) -> Result<Vec<(File, Refused)>, CordeliaError>
         .map_err(storage)
 }
 
-/// Note that the check stops `file`, for the value whose row is `row`. The
-/// hash of one that is not [`on_disk`] is not written.
+/// Note that the check stops `file`, for the value `known`. The hash of one
+/// that is not [`on_disk`] is not written.
 pub fn refuse(
     conn: &Connection,
     file: &File,
-    whose: &Whose,
-    row: &Row,
+    known: &Known,
     why: Why,
 ) -> Result<(), CordeliaError> {
     conn.execute(
@@ -225,8 +231,8 @@ pub fn refuse(
         params![
             file.folder,
             file.name,
-            whose.kept(),
-            on_disk(row).then_some(row.hash),
+            known.whose.kept(),
+            on_disk(known).then_some(known.row.hash),
             why as i64
         ],
     )
@@ -272,15 +278,15 @@ pub fn cleared(conn: &Connection) -> Result<Vec<(File, [u8; 32])>, CordeliaError
         .map_err(storage)
 }
 
-/// Note that a person let the value of `row` go in `file`. One that is not
+/// Note that a person let the value `known` go in `file`. One that is not
 /// [`on_disk`] is not written.
-pub fn clear(conn: &Connection, file: &File, row: &Row) -> Result<(), CordeliaError> {
-    if !on_disk(row) {
+pub fn clear(conn: &Connection, file: &File, known: &Known) -> Result<(), CordeliaError> {
+    if !on_disk(known) {
         return Ok(());
     }
     conn.execute(
         "INSERT OR REPLACE INTO secret_cleared (folder, file, hash) VALUES (?1, ?2, ?3)",
-        params![file.folder, file.name, row.hash],
+        params![file.folder, file.name, known.row.hash],
     )
     .map(|_| ())
     .map_err(storage)
@@ -309,6 +315,7 @@ mod tests {
             whose: Whose::read(whose).unwrap(),
             row,
             ran_at,
+            in_memory_alone: false,
         }
     }
 
@@ -371,10 +378,10 @@ mod tests {
         let conn = db();
         let short = known("pin", row(23, 0xab), 10);
         keep(&conn, &short).unwrap();
-        clear(&conn, &file("a.md"), &short.row).unwrap();
+        clear(&conn, &file("a.md"), &short).unwrap();
         assert_eq!(count(&conn, "secret_rows"), 0);
         assert_eq!(count(&conn, "secret_cleared"), 0);
-        refuse(&conn, &file("a.md"), &short.whose, &short.row, Why::Holds).unwrap();
+        refuse(&conn, &file("a.md"), &short, Why::Holds).unwrap();
         let stops = Refused {
             whose: short.whose.clone(),
             hash: None,
@@ -394,6 +401,33 @@ mod tests {
         assert!(by_hand(least).is_ok());
     }
 
+    /// **Nothing of a value that is known in memory alone reaches the disk,**
+    /// however long it is, by any of the three functions that write: not its
+    /// row, not its hash where it stops a file or the copy of one, and not its
+    /// hash where a person let it go.
+    #[test]
+    fn nothing_of_a_value_that_is_known_in_memory_alone_reaches_the_disk() {
+        let conn = db();
+        let kept = Known {
+            in_memory_alone: true,
+            ..known("token", row(90, 0xab), 10)
+        };
+        keep(&conn, &kept).unwrap();
+        clear(&conn, &file("a.md"), &kept).unwrap();
+        for table in ["secret_rows", "secret_cleared"] {
+            assert_eq!(count(&conn, table), 0, "{table}");
+        }
+        refuse(&conn, &file("a.md"), &kept, Why::Holds).unwrap();
+        refuse_copy(&conn, &file("a.md"), "b.md").unwrap();
+        let stops = Refused {
+            whose: kept.whose,
+            hash: None,
+            why: Why::Holds,
+        };
+        let both = ["a.md", "b.md"].map(|name| (file(name), stops.clone()));
+        assert_eq!(refused(&conn).unwrap(), both);
+    }
+
     /// What stops a file is one thing at a time, and goes with the file. What
     /// a person let go goes with its row.
     #[test]
@@ -402,7 +436,7 @@ mod tests {
         let (one, two) = (known("one", row(24, 1), 10), known("two", row(30, 2), 11));
         keep(&conn, &one).unwrap();
         for (of, why) in [(&one, Why::Holds), (&two, Why::TookTooLong)] {
-            refuse(&conn, &file("a.md"), &of.whose, &of.row, why).unwrap();
+            refuse(&conn, &file("a.md"), of, why).unwrap();
             let stops = Refused {
                 whose: of.whose.clone(),
                 hash: Some(of.row.hash),
@@ -422,17 +456,10 @@ mod tests {
         assert_eq!(count(&conn, "secret_refused"), 0);
 
         keep(&conn, &two).unwrap();
-        clear(&conn, &file("a.md"), &one.row).unwrap();
-        clear(&conn, &file("a.md"), &two.row).unwrap();
+        clear(&conn, &file("a.md"), &one).unwrap();
+        clear(&conn, &file("a.md"), &two).unwrap();
         for of in [&one, &two] {
-            refuse(
-                &conn,
-                &file(&of.whose.kept()),
-                &of.whose,
-                &of.row,
-                Why::Holds,
-            )
-            .unwrap();
+            refuse(&conn, &file(&of.whose.kept()), of, Why::Holds).unwrap();
         }
         // Of a row that is forgotten, no table has the hash.
         forget(&conn, |known| known.whose == two.whose).unwrap();

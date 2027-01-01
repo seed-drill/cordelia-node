@@ -26,7 +26,7 @@ use cordelia_crypto::bech32::decode_public_key;
 use crate::commands::refused;
 use crate::error::ApiError;
 use crate::held;
-use crate::leaks::{Given, Row, Whose, Why};
+use crate::leaks::{self, Given, Row, Whose, Why};
 use crate::look;
 use crate::person::PersonError;
 use crate::secret_devices::{self, AtAPlace};
@@ -165,13 +165,18 @@ impl RowOf {
         }
     }
 
-    fn read(&self) -> Option<(Whose, Row)> {
+    fn read(&self, ran_at: i64, in_memory_alone: bool) -> Option<leaks::Known> {
         let row = Row {
             length: self.length,
             last: self.last,
             hash: in_hex(&self.hash)?,
         };
-        Some((Whose::read(&self.whose)?, row))
+        Some(leaks::Known {
+            whose: Whose::read(&self.whose)?,
+            row,
+            ran_at,
+            in_memory_alone,
+        })
     }
 }
 
@@ -241,16 +246,23 @@ fn has_a_row(rows: &Rows, name: &SecretName, short: bool) -> Result<(), ApiError
 
 /// Have the leak check know these values from now on (rule 7), or refuse: a
 /// value that it does not know can reach every device in a memory file.
-fn known(state: &AppState, conn: &Connection, rows: &Rows) -> Result<(), ApiError> {
+/// `in_memory_alone` is for values that Cordelia keeps itself.
+fn known(
+    state: &AppState,
+    conn: &Connection,
+    rows: &Rows,
+    in_memory_alone: bool,
+) -> Result<(), ApiError> {
     let not = || ApiError::BadRequest(NOT_A_ROW.into());
     // A run gives a row of each value, and one of each vault's login.
     if rows.rows.len() > 2 * SECRETS_MAX {
         return Err(ApiError::BadRequest(TOO_MANY.into()));
     }
     let key = in_hex(&rows.key).ok_or_else(not)?;
-    let each = rows.rows.iter().map(RowOf::read);
-    let each: Vec<(Whose, Row)> = each.collect::<Option<_>>().ok_or_else(not)?;
-    match state.secrets.leaks.given(conn, &key, &each, now())? {
+    let (rows, now) = (rows.rows.iter(), now());
+    let each = rows.map(|row| row.read(now, in_memory_alone));
+    let each: Vec<leaks::Known> = each.collect::<Option<_>>().ok_or_else(not)?;
+    match state.secrets.leaks.given(conn, &key, &each)? {
         Given::Taken => Ok(()),
         Given::OfAnotherKey => Err(ApiError::Conflict(other_key_says(std::env::consts::OS))),
     }
@@ -442,7 +454,7 @@ pub async fn add(
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
     has_a_row(&asked.rows, &name, asked.short)?;
     // Also where the name is then not set: the command has read the value.
-    known(&state, &db, &asked.rows)?;
+    known(&state, &db, &asked.rows, false)?;
     if has_logins(&state, &db, &asked.logins)? {
         state.own_channels.written();
     }
@@ -489,7 +501,7 @@ pub async fn know(
     held::refuse_while_held(&req, &state)?;
     is_on(&state)?;
     let db = state.db.lock().unwrap_or_else(|e| e.into_inner());
-    known(&state, &db, &asked.rows)?;
+    known(&state, &db, &asked.rows, false)?;
     if has_logins(&state, &db, std::slice::from_ref(&asked.login))? {
         state.own_channels.written();
     }
@@ -693,7 +705,7 @@ pub async fn ran(
         }
         has_a_row(&asked.rows, name, one.short)?;
     }
-    known(&state, &all, &asked.rows)?;
+    known(&state, &all, &asked.rows, false)?;
     let says = has_logins(&state, &all, &asked.logins)?;
     all.commit().map_err(storage)?;
     if says {
